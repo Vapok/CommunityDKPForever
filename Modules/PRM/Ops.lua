@@ -342,40 +342,114 @@ local function Build(teamId, a, s, p, L, ts, rv, ok, x)
 	return op
 end
 
--- AD-38 §6.7: consecutive slices of at most 80 players (fewer if a slice still does not fit), one op each.
-local function BuildDecaySlices(teamId, a, s, p, L, ts, rv, x)
+------------------------------------------------
+-- AD-38 §6.8 R1: large payloads become several ops. A plan is { count = units, part = function(first, n, k) } where
+-- part returns the payload of slice k holding units first .. first + n - 1. head: the first slice also carries
+-- something that is not a unit (the by-slot defaults) and may carry nothing else.
+------------------------------------------------
+local function Shallow(t)
+	local out = {}
+	for k, v in pairs(t) do out[k] = v end
+	return out
+end
+
+local function Range(list, first, n)
+	local out = {}
+	for i = 1, n do out[i] = list[first + i - 1] end
+	return out
+end
+
+local function PlayerPlan(x, indexBase)
+	if type(x.players) ~= "string" and type(x.players) ~= "table" then return nil end
 	local names = PlayerList(x.players)
-	if type(x.dkpL) ~= "table" or #x.dkpL ~= #names then return nil, "dkp_align" end
+	if x.dkpL ~= nil and (type(x.dkpL) ~= "table" or #x.dkpL ~= #names) then return nil end
 	local asString = type(x.players) == "string"
-	local index = x.index or (a .. "-" .. ts)
-	local built, first, size = {}, 1, MAX_PLAYERS
-	while first <= #names do
-		local count = math.min(size, #names - first + 1)
-		local slicePlayers, sliceDkp = {}, {}
-		for i = 1, count do
-			slicePlayers[i] = names[first + i - 1]
-			sliceDkp[i] = x.dkpL[first + i - 1]
+	local index = type(x.index) == "string" and x.index or indexBase
+	return { count = #names, part = function(first, n, k)
+		local part = Shallow(x)
+		local slice = Range(names, first, n)
+		part.players = asString and (concat(slice, ",") .. ",") or slice
+		if x.dkpL ~= nil then part.dkpL = Range(x.dkpL, first, n) end
+		part.index = index .. "#" .. k
+		return part
+	end }
+end
+
+local function ListPlan(field, appends)
+	return function(x)
+		local list = x[field]
+		if type(list) ~= "table" then return nil end
+		return { count = #list, part = function(first, n, k)
+			local part = Shallow(x)
+			part[field] = Range(list, first, n)
+			if appends and k > 1 then part.more = true end
+			return part
+		end }
+	end
+end
+
+-- Only this team's bucket is folded, so only its items are cut up; item keys are kept as they are.
+local function PricePlan(x)
+	local v = x.v
+	if (x.g ~= "minbid" and x.g ~= "maxbid") or type(v) ~= "table" or type(v[2]) ~= "table" then return nil end
+	local items
+	for _, k in ipairs(SortedKeys(v[2])) do
+		local info = v[2][k]
+		if type(info) == "table" and tostring(info[1]) == BUCKET and type(info[2]) == "table" then
+			items = info[2]
+			break
 		end
-		local part = {}
-		for k, v in pairs(x) do part[k] = v end
-		part.players = asString and (concat(slicePlayers, ",") .. ",") or slicePlayers
-		part.dkpL = sliceDkp
-		part.index = index .. "#" .. (#built + 1)
+	end
+	if not items then return nil end
+	local keys = SortedKeys(items)
+	local bySlot = type(v[1]) == "table" and v[1] or false
+	return { count = #keys, head = bySlot ~= false, part = function(first, n, k)
+		local slice = {}
+		for i = first, first + n - 1 do slice[keys[i]] = items[keys[i]] end
+		local part = Shallow(x)
+		part.v = { k == 1 and bySlot, { { BUCKET, slice } } }
+		return part
+	end }
+end
+
+local PLANS = {
+	AWARD = PlayerPlan,
+	ADJUST = PlayerPlan,
+	DECAY = PlayerPlan,
+	DEL_HIST = PlayerPlan,
+	ROSTER_ADD = ListPlan("rows"),
+	ROSTER_DEL = ListPlan("pl"),
+	STANDBY = ListPlan("list", true),
+	SETTINGS = PricePlan,
+}
+
+local function TooLarge(why)
+	return why == "size" or why == "nodes"
+end
+
+-- Consecutive slices of at most 80 units (fewer if a slice still does not fit). Nothing is stored here: all or none.
+local function BuildSlices(teamId, a, s, p, L, ts, rv, ok, plan)
+	local built, first, size = {}, 1, MAX_PLAYERS
+	repeat
+		local count = math.max(0, math.min(size, plan.count - first + 1))
 		local n = #built
-		local op, why = Build(teamId, a, s + n, n > 0 and built[n].h or p, L + n, ts, rv, "DECAY", part)
+		local op, why = Build(teamId, a, s + n, n > 0 and built[n].h or p, L + n, ts, rv, ok, plan.part(first, count, n + 1))
 		if op then
 			built[n + 1] = op
 			first = first + count
-		elseif why == "size" and count > 1 then
+			if size == 0 then size = MAX_PLAYERS end
+		elseif TooLarge(why) and count > 1 then
 			size = floor(count / 2)
+		elseif TooLarge(why) and count == 1 and n == 0 and plan.head then
+			size = 0                                              -- the by-slot defaults go alone
 		else
 			return nil, why
 		end
-	end
+	until first > plan.count
 	return built
 end
 
--- Appends a local op. Returns op, nil, ops (ops holds more than one only for a split DECAY) or nil, why.
+-- Appends a local op. Returns op, nil, ops (ops holds more than one only for a split payload) or nil, why.
 function Ops:Append(teamId, ok, x)
 	local team, whyTeam = WritableTeam(teamId)
 	if not team then return nil, whyTeam end
@@ -392,20 +466,21 @@ function Ops:Append(teamId, ok, x)
 	local L = (team.lamport or 0) + 1
 	local ts, rv = GetServerTime(), team.roles.rv
 
+	local plan = PLANS[ok] and PLANS[ok](own, a .. "-" .. ts)
 	local built, why
-	if ok == "DECAY" and own.players ~= nil and #PlayerList(own.players) > MAX_PLAYERS then
-		built, why = BuildDecaySlices(teamId, a, s, p, L, ts, rv, own)
+	if plan and plan.count > MAX_PLAYERS then                -- over the cap fails as "players"/"rows", not as "size"
+		built, why = BuildSlices(teamId, a, s, p, L, ts, rv, ok, plan)
 	else
 		local op
 		op, why = Build(teamId, a, s, p, L, ts, rv, ok, own)
 		if op then
 			built = { op }
-		elseif why == "size" and ok == "DECAY" then
-			built, why = BuildDecaySlices(teamId, a, s, p, L, ts, rv, own)
+		elseif TooLarge(why) and plan and (plan.count > 1 or (plan.head and plan.count == 1)) then
+			built, why = BuildSlices(teamId, a, s, p, L, ts, rv, ok, plan)
 		end
 	end
 	if not built then
-		if why == "size" then
+		if TooLarge(why) then
 			CommDKP:Print("Player-Ran: this change is too large to share and was not recorded (" .. ok .. ").")
 			return nil, "op_too_large"
 		end
@@ -558,17 +633,17 @@ local function Entry(op)
 		local names = PlayerList(x.players)
 		e.players = type(x.players) == "string" and x.players or (concat(names, ",") .. ",")
 	end
-	if x.dkpL ~= nil then
+	if type(x.dkpL) == "table" then
 		local parts = {}
 		for i = 1, #x.dkpL do parts[i] = tostring(FromHundredths(x.dkpL[i])) end
 		-- the legacy decay format: one amount per player, then the percentage that marks it as a decay
 		parts[#parts + 1] = x.pct or "-0%"
 		e.dkp = concat(parts, ",")
 		e.dkpL, e.pct = nil, nil
-	elseif x.dkp ~= nil then
+	elseif type(x.dkp) == "number" then              -- on loot, a "dkp" table is the legacy list of stored bids
 		e.dkp = FromHundredths(x.dkp)
 	end
-	if x.cost ~= nil then e.cost = FromHundredths(x.cost) end
+	if type(x.cost) == "number" then e.cost = FromHundredths(x.cost) end
 	e.date = IsFinite(x.date) and x.date or op.ts
 	e.index = type(x.index) == "string" and x.index or (op.a .. "-" .. op.ts)
 	e.deletedby = nil                                     -- derived from the delete ops below
@@ -704,7 +779,19 @@ local FOLD = {
 		state.standby = kept
 	end,
 	STANDBY = function(state, op)
-		state.standby = Copy(op.x.list)
+		if op.x.more ~= true then
+			state.standby = Copy(op.x.list)
+			return
+		end
+		local at = {}                                         -- a later slice of a split list (§6.8 R1)
+		for i, row in ipairs(state.standby) do
+			if row.player ~= nil then at[row.player] = i end
+		end
+		for _, row in ipairs(op.x.list) do
+			local i = row.player ~= nil and at[row.player] or #state.standby + 1
+			state.standby[i] = Copy(row)
+			if row.player ~= nil then at[row.player] = i end
+		end
 	end,
 	SETTINGS = function(state, op)
 		local g, v = op.x.g, op.x.v
@@ -794,6 +881,9 @@ local function Commit(team, state, rows, quarantine, vv, waiting)
 	Fill("MaxBids", state.maxBids)
 
 	if type(team.db) == "table" then
+		-- the zero-sum bank is live state, not part of a modes op (§6.8): a rebuild must not drop or rewind it
+		local modes, old = state.db.modes, team.db.modes
+		if modes and modes.ZeroSumBank == nil and type(old) == "table" then modes.ZeroSumBank = old.ZeroSumBank end
 		for key, value in pairs(state.db) do team.db[key] = value end
 	end
 	team.quarantine = Wipe(team.quarantine or {})
@@ -1038,4 +1128,207 @@ function Ops:Missing(teamId, vv)
 		end
 	end
 	return out
+end
+
+------------------------------------------------
+-- AD-38 §7.2: send adapter. What a Player-Ran context would send as Guild Mode traffic becomes ops or live messages.
+-- The map keyed by the legacy names lives in comm.lua; only its op kinds and live codes are used here.
+------------------------------------------------
+local function CanonName(name)
+	return PRM.Store.CanonicalName(name) or name
+end
+
+-- The list with canonical names, in the form (comma string or array) it came in; and the names as an array.
+local function CanonPlayers(players)
+	local names = {}
+	for i, name in ipairs(PlayerList(players)) do names[i] = CanonName(name) end
+	if type(players) ~= "string" then return names, names end
+	return #names > 0 and (concat(names, ",") .. ",") or "", names
+end
+
+local function Tokens(text)
+	local out = {}
+	for token in text:gmatch("[^,]+") do out[#out + 1] = token end
+	return out
+end
+
+-- "-10%", also from the "--10%" a negative decay input produces. nil if token is not a percentage.
+local function Percent(token)
+	local n = token and tonumber((token:match("^%s*%-*(.-)%%%s*$")))
+	if not n then return nil end
+	return "-" .. tostring(math.abs(n)) .. "%"
+end
+
+local function Hundredths(v)
+	return Ops.ToHundredths(tonumber(v))
+end
+
+-- The per-player amounts (hundredths, times sign) and percentage of a legacy decay string for count players.
+local function DecayAmounts(text, count, sign)
+	if type(text) ~= "string" then return nil end
+	local tokens = Tokens(text)
+	local pct = Percent(tokens[#tokens])
+	if not pct or #tokens ~= count + 1 then return nil end
+	local amounts = {}
+	for i = 1, count do
+		local n = Hundredths(tokens[i])
+		if not n then return nil end
+		amounts[i] = sign * n
+	end
+	return amounts, pct
+end
+
+local function AwardPayload(data)
+	local x = Shallow(data)
+	x.players = CanonPlayers(data.players)
+	x.dkp, x.deletedby = Hundredths(data.dkp), nil
+	return x
+end
+
+local function LootPayload(data)
+	local x = Shallow(data)
+	x.player = CanonName(data.player)
+	x.cost, x.deletedby = Hundredths(data.cost), nil
+	return x
+end
+
+-- Bid prices apply to this team's bucket only: its entry is sent as "0" (§6.8 R4).
+local function PricesPayload(data, m)
+	local items = {}
+	if type(data[2]) == "table" then
+		for _, info in pairs(data[2]) do
+			if type(info) == "table" and tostring(info[1]) == BUCKET and type(info[2]) == "table" then items = info[2] end
+		end
+	end
+	return { g = m.g, v = { type(data[1]) == "table" and data[1] or false, { { BUCKET, items } } } }
+end
+
+-- Each returns x; or nil when there is nothing to record; or nil, why when the data cannot be recorded.
+local PAYLOAD_FROM = {
+	AWARD = AwardPayload,
+	DECAY = function(data)
+		local players, names = CanonPlayers(data.players)
+		if #names == 0 then return nil end
+		local amounts, pct = DecayAmounts(data.dkp, #names, 1)
+		if not amounts then return nil, "decay_format" end
+		local x = Shallow(data)
+		x.players, x.dkp, x.dkpL, x.pct, x.deletedby = players, nil, amounts, pct, nil
+		return x
+	end,
+	-- The reversal's own amount string can be misaligned, so the amounts come from the entry being deleted (R2).
+	DEL_HIST = function(data, _, team)
+		local history = team.mat and team.mat.DKPHistory and team.mat.DKPHistory[BUCKET]
+		local target
+		for _, e in pairs(history or {}) do
+			if type(e) == "table" and data.deletes ~= nil and e.index == data.deletes then
+				target = e
+				break
+			end
+		end
+		if not target then return nil, "no_target" end
+		local players, names = CanonPlayers(target.players)
+		local x = { players = players, index = data.index, date = data.date, reason = data.reason, deletes = data.deletes }
+		if type(target.dkp) == "string" and target.dkp:find("%", 1, true) then
+			x.dkpL, x.pct = DecayAmounts(target.dkp, #names, -1)
+			if not x.dkpL then return nil, "decay_format" end
+		else
+			local n = Hundredths(target.dkp)
+			if not n then return nil, "dkp" end
+			x.dkp = -n
+		end
+		return x
+	end,
+	LOOT = LootPayload,
+	DEL_LOOT = LootPayload,
+	ROSTER_ADD = function(data)
+		local rows = {}
+		for i, entity in ipairs(data) do
+			local row = Shallow(entity)
+			row.player = CanonName(entity.player)
+			-- balances come from the ops, never from a roster row
+			row.dkp, row.previous_dkp, row.lifetime_gained, row.lifetime_spent = nil, nil, nil, nil
+			rows[i] = row
+		end
+		if #rows == 0 then return nil end
+		return { rows = rows }
+	end,
+	ROSTER_DEL = function(data)
+		local names = {}
+		for _, entry in ipairs(data) do
+			if entry.deleted and entry.deleted ~= "Recovered" then names[#names + 1] = CanonName(entry.player) end
+		end
+		if #names == 0 then return nil end
+		return { pl = names }
+	end,
+	STANDBY = function(data)
+		local list = {}
+		for i, entry in ipairs(data) do
+			local row = Shallow(entry)
+			row.player = CanonName(entry.player)
+			list[i] = row
+		end
+		return { list = list }
+	end,
+	SETTINGS = function(data, m)
+		if m.g ~= "modes" then return PricesPayload(data, m) end
+		if type(data[1]) ~= "table" then return nil, "value" end
+		local modes = Shallow(data[1])
+		modes.ZeroSumBank = nil                              -- live state, sent on its own (§6.8): see Commit
+		return { g = m.g, v = { modes, data[2] } }
+	end,
+	PRICE = function(data)
+		if type(data) ~= "table" then return nil, "value" end
+		return { v = data }
+	end,
+}
+
+local function Record(teamId, m, data)
+	local team = PRM:ResolveTeam(teamId)
+	local x, why, ops
+	if not team then
+		why = "no_team"
+	elseif type(data) ~= "table" then                     -- every logged kind is sent as a table
+		why = "payload"
+	else
+		local ran, built, whyBuild = pcall(PAYLOAD_FROM[m.op], data, m, team)
+		if ran then x, why = built, whyBuild else why = "payload" end
+	end
+	if x then
+		local _, whyAppend, appended = Ops:Append(teamId, m.op, x)
+		ops, why = appended, whyAppend
+	end
+	if ops then
+		-- no channel (solo) is fine: the op is logged and goes out with a later sync
+		for _, op in ipairs(ops) do PRM.Wire:Send(teamId, "OP", op) end
+	elseif why and why ~= "op_too_large" then                 -- Append has already reported "op_too_large"
+		-- the local change the caller already made is undone by the next rebuild: say so
+		PRM:Trace("ops: %s not recorded (%s)", m.op, tostring(why))
+		CommDKP:Print("Player-Ran: this change could not be shared and was not recorded (" .. m.op .. ": " .. tostring(why) .. ").")
+	end
+end
+
+-- Runs inside the Player-Ran exec context, from the PRM branch of SendData. Never emits Guild Mode traffic.
+-- targetTeam and prio are unused: a context has one team and Wire picks the priority.
+function Ops:AdaptSend(prefix, data, target, targetTeam, prio)
+	local map = CommDKP.Sync.PRM_SEND_MAP
+	local m = map and map[prefix]
+	if not m then
+		PRM:Trace("ops: %s is not sent in Player-Ran Mode", tostring(prefix))
+		return
+	end
+	if m.live == "BID" and core.BidInProgress and core.IsOfficer then     -- we are the auctioneer: our own bid
+		CommDKP:BidderLocal(data)
+		return
+	end
+	local teamId = PRM:GetExecContext().teamId
+	if m.op then
+		Record(teamId, m, data)
+		return
+	end
+	local d = { lk = m.live, x = data }
+	if m.live == "MSG" and target ~= nil then
+		PRM.Wire:Send(teamId, "LIVE", d, "WHISPER", target)
+	else
+		PRM.Wire:Send(teamId, "LIVE", d)
+	end
 end

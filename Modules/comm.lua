@@ -58,6 +58,20 @@ end
 CommDKP.Sync.GM_ONLY_SEND = { CommDKPTalents = true, CommDKPRoles = true, CDKProfileSend = true,
   CommDKPBuild = true, CommDKPSeed = true, CommDKPQuery = true }
 
+-- AD-38 §7.1: PRM send adapter map. op = logged op kind; live = CDKPF-Raid live code; nil entry = never sent in PRM.
+CommDKP.Sync.PRM_SEND_MAP = {
+  CommDKPDKPDist = { op = "AWARD" },   CommDKPDecay = { op = "DECAY" },     CommDKPLootDist = { op = "LOOT" },
+  CommDKPDelSync = { op = "DEL_HIST" }, CommDKPDelLoot = { op = "DEL_LOOT" },
+  CommDKPAddUsers = { op = "ROSTER_ADD" }, CommDKPDelUsers = { op = "ROSTER_DEL" }, CommDKPStand = { op = "STANDBY" },
+  CommDKPDKPModes = { op = "SETTINGS", g = "modes" }, CommDKPMinBid = { op = "SETTINGS", g = "minbid" },
+  CommDKPMaxBid = { op = "SETTINGS", g = "maxbid" },  CommDKPSetPrice = { op = "PRICE" },
+  CommDKPCommand = { live = "CMD" },   CommDKPRaidTime = { live = "RAIDTIME" }, CommDKPBidShare = { live = "BIDSHARE" },
+  CommDKPBossLoot = { live = "BOSSLOOT" }, CommDKPBCastMsg = { live = "MSG" }, CommDKPBidder = { live = "BID" },
+  CommDKPZSumBank = { live = "ZSUMBANK" },
+}
+-- Not in the map (dropped in PRM, §2.8 "Disabled"): CommDKPAllTabs, CommDKPMerge, CommDKPPreBroad, CDKPWhitelist,
+-- CommDKPTeams, CommDKPCurTeam. GM_ONLY_SEND (Talents, Roles, CDKProfileSend, Build, Seed, Query) still goes GM, unchanged.
+
 function CommDKP.Sync:OnEnable()
   CommDKP.Sync:RegisterComm("CommDKPDelUsers", CommDKP.Sync:OnCommReceived())      -- Broadcasts deleted users (archived users not on the DKP table)
   CommDKP.Sync:RegisterComm("CommDKPAddUsers", CommDKP.Sync:OnCommReceived())   -- Broadcasts newly added users (or recovers)
@@ -304,7 +318,8 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
     if CommDKP.Sync.GM_ONLY_SEND[prefix] then
       return PRM:RunGM(CommDKP.Sync.SendData, CommDKP.Sync, prefix, data, target, targetTeam, prio)
     end
-    PRM:Trace("SendData %s suppressed in PRM context (send adapter: CDKP-032)", tostring(prefix))
+    if PRM.Ops and PRM.Ops.AdaptSend then return PRM.Ops:AdaptSend(prefix, data, target, targetTeam, prio) end
+    PRM:Trace("SendData %s suppressed in PRM context (no adapter)", tostring(prefix))
     return
   end
 

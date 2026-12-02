@@ -178,7 +178,7 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
   name = CommDKP:StripRealm(name) or name   -- AD-9.6: removes server name from name if exists
   name = CommDKP:ResolveRosterName(name) or name   -- AD-13.3: multi-word Forever names
 
-  if string.find(text, "!bid") == 1 and core.IsOfficer == true then
+  if string.find(text, "!bid") == 1 and CommDKP:CanManage("bid.run") then
     if core.BidInProgress then
       cmd = BidCmd(text)
       if (mode == "Static Item Values" and cmd ~= "cancel") or (mode == "Zero Sum" and cmd ~= "cancel" and core.DB.modes.ZeroSumBidType == "Static") then
@@ -300,7 +300,7 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
     else
       CommDKP:SendChat(L["NOBIDINPROGRESS"], "WHISPER", nil, name)
     end
-  elseif string.find(text, "!dkp") == 1 and core.IsOfficer == true then
+  elseif string.find(text, "!dkp") == 1 and CommDKP:CanManage("any.officer") then
     cmd = tostring(BidCmd(text))
 
     if cmd and cmd:gsub("%d+", "") == "" then

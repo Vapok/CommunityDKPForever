@@ -23,6 +23,7 @@ Localization/Fallback.lua
 embeds.xml
 Core.lua
 Modules/PRM/Context.lua
+Modules/PRM/Store.lua
 Modules/UI/Widgets.lua
 Modules/UI/MinimapButton.lua
 Modules/Sync.lua

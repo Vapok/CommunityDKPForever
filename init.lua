@@ -872,6 +872,10 @@ function CommDKP:OnInitialize(event, name)		-- This is the FIRST function to run
 		-- Verify DB Schemas
 		------------------------------------------------\
 		if not CommDKP:VerifyDBSchema(CommDKP_DB) then CommDKP_DB = CommDKP:UpgradeDBSchema(CommDKP_DB, CommDKP_DB, false, "CommDKP_DB") end;
+		if CommDKP.PRM and CommDKP.PRM.Store then   -- AD-37.5.1: PRM store, then register this character (either mode)
+			CommDKP.PRM.Store:MigratePRM(CommDKP_DB)
+			CommDKP.PRM.Store:RegisterCharacterWhenReady(0)
+		end
 		
 		-- Verify that the DB table has been initialized.
 		CommDKP:SetTable(CommDKP_DB, false, CommDKP:InitializeCommDKPDB(CommDKP:GetTable(CommDKP_DB)))
@@ -1284,6 +1288,8 @@ function CommDKP:MonolithMigrationProcess(asNewTeam)
 	else
 		local tempDB = copyTableRecursive(MonDKP_DB)
 		migrateDefaultsRecursive(tempDB)
+		local keepPRM = type(CommDKP_DB) == "table" and rawget(CommDKP_DB, "__prm") or nil   -- AD-37.5.1: never delete team data
+		if keepPRM ~= nil then tempDB.__prm = keepPRM end
 		CommDKP_DB         = tempDB
 
 		CommDKP_DKPTable   = MonDKP_DKPTable

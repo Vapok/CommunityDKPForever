@@ -25,6 +25,7 @@ Core.lua
 Modules/PRM/Context.lua
 Modules/PRM/Store.lua
 Modules/PRM/Roles.lua
+Modules/PRM/Hash.lua
 Modules/UI/Widgets.lua
 Modules/UI/MinimapButton.lua
 Modules/Sync.lua

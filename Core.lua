@@ -461,6 +461,8 @@ core.TableWidth, core.TableRowHeight, core.TableNumRows, core.PriceNumRows = 500
 core.SelectedData = { player="none"};         -- stores data of clicked row for manipulation.
 core.classFiltered = {};   -- tracks classes filtered out with checkboxes
 core.IsOfficer = nil;
+core.UISuppressed = false;    -- AD-37.3.2: true while the running code's context is not the one being viewed
+core.GMIsOfficer = nil;       -- AD-37.4.6: Guild Mode officer value while a PRM context owns core.IsOfficer
 core.ShowState = false;
 core.StandbyActive = false;
 core.currentSort = "dkp"		-- stores current sort selection
@@ -638,7 +640,15 @@ end
 
 -- AD-20.2.1 (CDKP-013a): resolves core.IsOfficer (nil = unresolved, true, false). Use before checks against core.IsOfficer.
 -- force = re-evaluate a cached true/false (guild events only). A resolved value is never overwritten by an unresolved one.
+-- AD-37.4.6: officer resolution is Guild Mode only. Under PRM, CheckOfficer re-enters itself under Guild Mode, which
+-- updates the GM value and never the team-derived one.
+local function CheckOfficerGM(PRM, force)
+	return PRM:RunGM(CommDKP.CheckOfficer, CommDKP, force)
+end
+
 function CommDKP:CheckOfficer(force)
+	local PRM = CommDKP.PRM
+	if PRM and PRM.routing then return CheckOfficerGM(PRM, force) end
 	if not IsInGuild() then
 		-- BR-13.1.1 / BR-13.2.5: decide "unguilded" only once identity is ready (DoInitWhenReady) or on PLAYER_GUILD_UPDATE.
 		if core.GuildStateReady then core.IsOfficer = false end
@@ -1452,6 +1462,7 @@ end
 -- AD-17.3 (CDKP-010) + AD-26.3.1 (CDKP-018a): profile + version always broadcast (also guildless / no row, RC-1);
 -- spec/role only when the talent probe gives real strings, or the AD-26.3.2 fallback. opts = { talentsOnly, final } or nil.
 function CommDKP:SendTalentsAndRole(opts)
+	if CommDKP.PRM and CommDKP.PRM.routing then return CommDKP.PRM:RunGM(CommDKP.SendTalentsAndRole, CommDKP, opts) end   -- AD-37.4.7: GM only
 	return xpcall(function()
 		-- (1) Identity (BR-18.8): never send under a bare first name; wait up to 15 x 2 s for the full name.
 		local me = CommDKP:GetPlayerName()

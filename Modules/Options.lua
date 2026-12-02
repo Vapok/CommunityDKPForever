@@ -172,7 +172,7 @@ function CommDKP:Options()
     W.StyleButton(btn, tone)
   end
 
-  if core.IsOfficer == true then
+  if CommDKP:CanManage("settings.edit") then
     tab4.AwardCard, awardBody = NextCard(L["DEFAULTDKPAWARDVALUES"], 131)
     CommDKP.ConfigTab4.description = tab4.AwardCard.Header.Title      -- legacy key: the old gold sub-heading is the card title
   
@@ -235,7 +235,7 @@ function CommDKP:Options()
     CommDKP.ConfigTab4.ModesButton = self:CreateButton("TOPRIGHT", CommDKP.ConfigTab4, "TOPRIGHT", -40, -20, L["DKPMODES"]);
     CommDKP.ConfigTab4.ModesButton:SetSize(OPT_BTN_W, W.H)
     CommDKP.ConfigTab4.ModesButton:SetScript("OnClick", function()
-      if core.IsOfficer ~= true then return end            -- AD-20.2.5 (PM-13.3): click-time officer gate
+      if not CommDKP:CanManage("settings.edit") then return end            -- AD-20.2.5 (PM-13.3): click-time officer gate
       CommDKP:ToggleDKPModesWindow()
     end);
     CommDKP.ConfigTab4.ModesButton:SetScript("OnEnter", function(self)
@@ -248,7 +248,7 @@ function CommDKP:Options()
     CommDKP.ConfigTab4.ModesButton:SetScript("OnLeave", function()
     GameTooltip:Hide()
     end)
-    if not core.IsOfficer then
+    if not CommDKP:CanManage("settings.edit") then
       CommDKP.ConfigTab4.ModesButton:Hide()
     end
     CommDKP.ConfigTab4.default[1]:SetText(core.DB.DKPBonus.OnTimeBonus)
@@ -528,7 +528,7 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.BroadcastMinBids:SetPoint("BOTTOMRIGHT", minBody, "BOTTOMRIGHT", -W.PAD, W.PAD)
       CommDKP.ConfigTab4.BroadcastMinBids:SetSize(140, W.H)
       CommDKP.ConfigTab4.BroadcastMinBids:SetScript("OnClick", function()
-        if core.IsOfficer ~= true then return end          -- AD-20.2.5 (PM-13.3): click-time officer gate
+        if not CommDKP:CanManage("settings.edit") then return end          -- AD-20.2.5 (PM-13.3): click-time officer gate
         StaticPopupDialogs["SEND_MINBIDS"] = {
           text = L["BCASTMINBIDCONFIRM"],
           button1 = L["YES"],
@@ -750,7 +750,7 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.BroadcastMaxBids:SetPoint("BOTTOMRIGHT", maxBody, "BOTTOMRIGHT", -W.PAD, W.PAD)
       CommDKP.ConfigTab4.BroadcastMaxBids:SetSize(140, W.H)
       CommDKP.ConfigTab4.BroadcastMaxBids:SetScript("OnClick", function()
-        if core.IsOfficer ~= true then return end          -- AD-20.2.5 (PM-13.3): click-time officer gate
+        if not CommDKP:CanManage("settings.edit") then return end          -- AD-20.2.5 (PM-13.3): click-time officer gate
         StaticPopupDialogs["SEND_MAXBIDS"] = {
           text = L["BCASTMAXBIDCONFIRM"],
           button1 = L["YES"],
@@ -1125,7 +1125,7 @@ function CommDKP:Options()
     GameTooltip:Hide()
   end)
 
-  if core.IsOfficer == true then
+  if CommDKP:CanManage("settings.edit") then
     CommDKP.ConfigTab4.AutoAwardLootCheckbox = W.CreateCheckbox(GenBody(), nil, "");
     CommDKP.ConfigTab4.AutoAwardLootCheckbox:SetChecked(core.DB.defaults.AutoAwardLoot)
     CommDKP.ConfigTab4.AutoAwardLootCheckbox.text:SetText(L["AUTOAWARDLOOT"]);
@@ -1204,7 +1204,7 @@ function CommDKP:Options()
   ActionSlot(CommDKP.ConfigTab4.submitSettings, 4, "primary")
 
   CommDKP.ConfigTab4.submitSettings:SetScript("OnClick", function()
-    if core.IsOfficer == true then
+    if CommDKP:CanManage("settings.edit") then
       for i=1, 6 do
         if not tonumber(CommDKP.ConfigTab4.default[i]:GetText()) then
           StaticPopupDialogs["OPTIONS_VALIDATION"] = {
@@ -1238,7 +1238,7 @@ function CommDKP:Options()
     end
     
     SaveSettings()
-    if core.IsOfficer == true and IsInGuild() then
+    if CommDKP:CanManage("settings.edit") and (CommDKP.PRM.routing or IsInGuild()) then
       CommDKP.Sync:SendData("CommDKPDKPModes", { core.DB.modes, core.DB.DKPBonus, core.DB.raiders })
     end
     CommDKP:Print(L["DEFAULTSETSAVED"])

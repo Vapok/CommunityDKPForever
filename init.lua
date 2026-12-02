@@ -338,6 +338,7 @@ local function DoGuildUpdate()
 
 		-- Prints info after all addons have loaded. Circumvents addons that load saved chat messages pushing info out of view.
 		local function RunGuildStartup(retries)
+			if CommDKP.PRM and CommDKP.PRM.routing then return CommDKP.PRM:RunGM(RunGuildStartup, retries) end   -- AD-37.4.7: GM only
 			if not core.Initialized and (retries or 0) < 10 then
 				C_Timer.After(1, function() RunGuildStartup((retries or 0) + 1) end)
 				return
@@ -411,11 +412,19 @@ function CommDKP:SendSeedData()
 
 end
 
+-- AD-37.4.7: the seed is GM only. The whole payload is built from routed tables, so the entire call runs under GM.
+local SendSeedDataBody = CommDKP.SendSeedData
+CommDKP.SendSeedData = function(self)
+	if CommDKP.PRM and CommDKP.PRM.routing then return CommDKP.PRM:RunGM(CommDKP.SendSeedData, CommDKP) end
+	return SendSeedDataBody(self)
+end
+
 -- AD-36.5.6 (CDKP-028, BR-28.17 / Vapok ruling 4): once per login, a character that is a roster row of EXACTLY ONE team
 -- is put on that team; 0 or 2+ teams: unchanged. Sends nothing (the startup SendTalentsAndRole / SendSeedData follow)
 -- and never errors (SetCurrentTeam's UI-less path). .player rows are realm-less "First Last" (AD-9 / AD-10.3);
 -- SamePlayer normalizes both sides. A bare first name is retried (2 s x 15, the BR-18.8 budget), never guessed.
 function CommDKP:ApplyLoginTeamDefault(tries)
+	if CommDKP.PRM and CommDKP.PRM.routing then return CommDKP.PRM:RunGM(CommDKP.ApplyLoginTeamDefault, CommDKP, tries) end   -- AD-37.4.7: GM only
 	if core.LoginTeamDefaultDone or not core.Initialized or not IsInGuild() then return false end
 	if not CommDKP:HasFullPlayerName() then
 		tries = (tries or 0) + 1
@@ -863,10 +872,15 @@ function CommDKP:OnInitialize(event, name)		-- This is the FIRST function to run
 		-- Verify DB Schemas
 		------------------------------------------------\
 		if not CommDKP:VerifyDBSchema(CommDKP_DB) then CommDKP_DB = CommDKP:UpgradeDBSchema(CommDKP_DB, CommDKP_DB, false, "CommDKP_DB") end;
+		if CommDKP.PRM and CommDKP.PRM.Store then   -- AD-37.5.1: PRM store, then register this character (either mode)
+			CommDKP.PRM.Store:MigratePRM(CommDKP_DB)
+			CommDKP.PRM.Store:RegisterCharacterWhenReady(0)
+		end
 		
 		-- Verify that the DB table has been initialized.
 		CommDKP:SetTable(CommDKP_DB, false, CommDKP:InitializeCommDKPDB(CommDKP:GetTable(CommDKP_DB)))
 		core.DB = CommDKP:GetTable(CommDKP_DB); --Player specific DB
+		if CommDKP.PRM then CommDKP.PRM:BindGMDB(core.DB) end   -- AD-37.3.4: keep the Guild Mode DB reference
 		if CommDKP.CreateMinimapButton then CommDKP:CreateMinimapButton() end   -- AD-19.2 (012e): needs core.DB.defaults
 
 		-- CDKP-005 (AD-6.3): saved palette choice (/dkp palette). Applied before any frame is built
@@ -936,6 +950,11 @@ function CommDKP:OnInitialize(event, name)		-- This is the FIRST function to run
 end
 
 function CommDKP:GetTable(dbTable, hasTeams, teamIndex)
+	local PRM = CommDKP.PRM                                   -- AD-37.3.3: PRM redirect before the IsInGuild() branch
+	if PRM and PRM.routing then
+		local r = PRM:RouteGet(dbTable, hasTeams, teamIndex)
+		if r ~= PRM.PASS then return r end
+	end
 	hasTeams = hasTeams or false;
 	local _teamIndex;
 
@@ -967,6 +986,11 @@ function CommDKP:GetTable(dbTable, hasTeams, teamIndex)
 end
 
 function CommDKP:SetTable(dbTable, hasTeams, value, teamIndex)
+	local PRM = CommDKP.PRM                                   -- AD-37.3.3: PRM redirect before the IsInGuild() branch
+	if PRM and PRM.routing then
+		local r = PRM:RouteSet(dbTable, hasTeams, value, teamIndex)
+		if r ~= PRM.PASS then return r end
+	end
 	hasTeams = hasTeams or false;
 	local _teamIndex;
 
@@ -1264,6 +1288,8 @@ function CommDKP:MonolithMigrationProcess(asNewTeam)
 	else
 		local tempDB = copyTableRecursive(MonDKP_DB)
 		migrateDefaultsRecursive(tempDB)
+		local keepPRM = type(CommDKP_DB) == "table" and rawget(CommDKP_DB, "__prm") or nil   -- AD-37.5.1: never delete team data
+		if keepPRM ~= nil then tempDB.__prm = keepPRM end
 		CommDKP_DB         = tempDB
 
 		CommDKP_DKPTable   = MonDKP_DKPTable
@@ -1430,3 +1456,11 @@ pcall(events.RegisterEvent, events, "TRAIT_CONFIG_UPDATED")   -- AD-19: guarded 
 pcall(events.RegisterEvent, events, "PLAYER_GUILD_UPDATE")    -- AD-20.2.4 (CDKP-013a): live guild join/leave/rank changes
 pcall(events.RegisterEvent, events, "PLAYER_LEVEL_UP")        -- AD-26.5.1 (CDKP-018a): BR-18.6a talent retry re-arm
 events:SetScript("OnEvent", CommDKP_OnEvent); -- calls the above CommDKP_OnEvent function to determine what to do with the event
+
+-- AD-37.4.5 (B-7): the lazy unregister at CommDKP_OnEvent (channels off) is permanent per session; a context switch
+-- must re-register so the new context's core.DB.modes.channels decides again on the next event.
+function CommDKP:ApplyChatEventRegistrations()
+	for _, ev in ipairs({ "CHAT_MSG_WHISPER", "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER", "CHAT_MSG_GUILD" }) do
+		events:RegisterEvent(ev)
+	end
+end

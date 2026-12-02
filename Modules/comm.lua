@@ -54,6 +54,10 @@ end
 -- Register Broadcast Prefixs
 -------------------------------------------------
 
+-- AD-37.7.2 (B-10): Guild Mode traffic that is still sent while a PRM context executes. It is built and sent under GM.
+CommDKP.Sync.GM_ONLY_SEND = { CommDKPTalents = true, CommDKPRoles = true, CDKProfileSend = true,
+  CommDKPBuild = true, CommDKPSeed = true, CommDKPQuery = true }
+
 function CommDKP.Sync:OnEnable()
   CommDKP.Sync:RegisterComm("CommDKPDelUsers", CommDKP.Sync:OnCommReceived())      -- Broadcasts deleted users (archived users not on the DKP table)
   CommDKP.Sync:RegisterComm("CommDKPAddUsers", CommDKP.Sync:OnCommReceived())   -- Broadcasts newly added users (or recovers)
@@ -104,6 +108,11 @@ end
 
 -- main functions that receives all communication via appropriate channels
 function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
+  -- AD-37.7.1: legacy traffic never touches a PRM context (router leak, §2.10). Re-enters under GM, where routing is false.
+  local PRM = CommDKP.PRM
+  if PRM and PRM.routing then
+    return PRM:RunGM(CommDKP.Sync.OnCommReceived, self, prefix, message, distribution, sender)
+  end
 
   local isMetaPrefix = (prefix == "CDKProfileSend" or prefix == "CommDKPTalents" or prefix == "CommDKPRoles")
   if (isMetaPrefix and not core.DB) or (not isMetaPrefix and (not core.Initialized or core.IsOfficer == nil)) then
@@ -288,6 +297,15 @@ local function WithStack(e)
 end
 
 function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
+  -- AD-37.7.2: in a PRM context only Guild Mode traffic leaves, built under GM; everything else fails closed (§2.7).
+  local PRM = CommDKP.PRM
+  if PRM and PRM.routing then
+    if CommDKP.Sync.GM_ONLY_SEND[prefix] then
+      return PRM:RunGM(CommDKP.Sync.SendData, CommDKP.Sync, prefix, data, target, targetTeam, prio)
+    end
+    PRM:Trace("SendData %s suppressed in PRM context (send adapter: CDKP-032)", tostring(prefix))
+    return
+  end
 
   -- 2.3.0 object being sent with almost everything?
   -- the idea is to envelope the old message into another object and then decode it on receiving end
@@ -1835,7 +1853,7 @@ function CommDKP:QueueOfficerSeedReply(data, who)
   st.gen = st.gen + 1
   local gen = st.gen
   st.pending, st.coveredAt = true, nil
-  C_Timer.After(delay, function()
+  local function reply()
     if gen ~= st.gen then return end
     st.pending = false
     local covered = st.coveredAt ~= nil
@@ -1846,7 +1864,9 @@ function CommDKP:QueueOfficerSeedReply(data, who)
     local ok, err = pcall(CommDKP.SendSeedData, CommDKP)
     if not ok then geterrorhandler()(err); return end
     CommDKP:CommTrace("OFFSEED reply sent (%d key(s))", #keys)
-  end)
+  end
+  local PRM = CommDKP.PRM                                                     -- AD-37.7.4 (B-9): keep the caller's context
+  C_Timer.After(delay, PRM and PRM.CaptureContext and PRM:CaptureContext(reply) or reply)
   CommDKP:CommTrace("OFFSEED reply scheduled for %s in %.1fs", key, delay)
   return true
 end

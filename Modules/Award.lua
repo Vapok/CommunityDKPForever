@@ -50,7 +50,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 	local itemName, itemLink, itemIcon = CommDKP:ParseItemLink(loot)	-- AD-12.3
 
 	CommDKP:StatusVerify_Update()
-	if core.IsOfficer then
+	if CommDKP:CanManage("loot.award") then
 		if core.DB.modes.costvalue == "Percent" then
 			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), winner);
 

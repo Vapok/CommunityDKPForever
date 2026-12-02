@@ -9,6 +9,7 @@ local W = CommDKP.Widgets
 local MANAGE_COL = 165                    -- UX §12.3.4: three equal 165 px button columns, 8 px gutter
 
 local function Remove_Entries()
+	if CommDKP:PRMDenies("roster.edit") then return end
 	CommDKP:StatusVerify_Update()
 	local numPlayers = 0;
 	local removedUsers, c;
@@ -76,6 +77,7 @@ local function Remove_Entries()
 end
 
 local function AddRaidToDKPTable()
+	if CommDKP:PRMDenies("roster.edit") then return end
 	local GroupType = "none";
 
 	if IsInRaid() then
@@ -166,7 +168,7 @@ local function AddRaidToDKPTable()
 		CommDKP:FilterDKPTable(core.currentSort, "reset")
 		if numPlayers > 0 then
 			CommDKP.Sync:SendData("CommDKPAddUsers", CopyTable(entities))
-			if IsInGuild() and CommDKP.SendSeedData then CommDKP:SendSeedData() end
+			if IsInGuild() and not CommDKP.PRM.routing and CommDKP.SendSeedData then CommDKP:SendSeedData() end
 		end
 		if addedSelf then CommDKP:QueueTalentSend("added") end
 	else
@@ -175,6 +177,7 @@ local function AddRaidToDKPTable()
 end
 
 local function AddGuildToDKPTable(rank, level)
+	if CommDKP:PRMDenies("roster.edit") then return end
 	local guildSize = GetNumGuildMembers();
 	local class, addedUsers, c, name, rankName, rankIndex, charLevel;
 	local numPlayers = 0;
@@ -241,6 +244,7 @@ local function AddGuildToDKPTable(rank, level)
 end
 
 local function AddTargetToDKPTable()
+	if CommDKP:PRMDenies("roster.edit") then return end
 	local name = CommDKP:GetUnitFullName("target");  -- AD-10: Forever "First Last"
 	if not name then return end
 	local _,class = UnitClass("target");
@@ -285,12 +289,13 @@ local function AddTargetToDKPTable()
 			CommDKP:Print(L["YOUHAVERECOVERED"])
 		end
 		CommDKP.Sync:SendData("CommDKPAddUsers", CopyTable(entities))
-		if IsInGuild() and CommDKP.SendSeedData then CommDKP:SendSeedData() end
+		if IsInGuild() and not CommDKP.PRM.routing and CommDKP.SendSeedData then CommDKP:SendSeedData() end
 		if CommDKP:IsSelf(name) then CommDKP:QueueTalentSend("added") end
 	end
 end
 
 function CommDKP:CopyProfileToTeam(row, team)
+	if CommDKP:PRMDenies("roster.edit") then return end
 	local entities = {};
 	local copy = {};
 	if #core.SelectedData > 1 then
@@ -320,6 +325,7 @@ function CommDKP:CopyProfileToTeam(row, team)
 end
 
 function CommDKP:AddEntitiesToDKPTable(entities, team)
+	if CommDKP:PRMDenies("roster.edit") then return end
 	team = team or CommDKP:GetCurrentTeamIndex();
 	local addedUsers;
 	local numPlayers = 0;
@@ -414,11 +420,13 @@ end
 -------
 
 function CommDKP:ChangeTeamName(index, _name) 
+	if CommDKP.PRM.routing then return end
 	CommDKP:GetTable(CommDKP_DB, false)["teams"][tostring(index)].name = _name;
 	CommDKP.Sync:SendData("CommDKPTeams", {Teams =  CommDKP:GetTable(CommDKP_DB, false)["teams"]} , nil)
 end
 
 function CommDKP:AddNewTeamToGuild() 
+	if CommDKP.PRM.routing then return end
 	local _index = 0
 	local _tmp = CommDKP:GetTable(CommDKP_DB, false)["teams"]
 	local realmName = CommDKP:GetRealmName();
@@ -456,6 +464,7 @@ end
 -------
 
 function CommDKP:reset_prev_dkp(player)
+	if CommDKP:PRMDenies("roster.edit") then return end
 	if player then
 		local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), player, "player")
 
@@ -470,6 +479,7 @@ function CommDKP:reset_prev_dkp(player)
 end
 
 local function UpdateWhitelist()
+	if CommDKP.PRM.routing then return end
 	if #core.SelectedData > 0 then
 		table.wipe(CommDKP:GetTable(CommDKP_Whitelist))
 		for i=1, #core.SelectedData do
@@ -533,7 +543,7 @@ local function ApplyLeaderVisibility()
 	local tab = CommDKP.ConfigTab3
 	if not tab or not tab.WhitelistContainer then return end
 	local controls = { tab.WhitelistContainer, tab.TeamHeader, tab.TeamListDropDown, tab.TeamNameInput, tab.TeamRename, tab.TeamAdd }
-	local isLeader = CommDKP:IsPlayerGuildLeader()
+	local isLeader = CommDKP:IsPlayerGuildLeader() and not CommDKP.PRM.routing
 	if tab.TeamHeader then
 		tab.TeamHeader:SetText(L["TEAMMANAGEMENTHEADER"].." of "..CommDKP:GetGuildName())
 	end

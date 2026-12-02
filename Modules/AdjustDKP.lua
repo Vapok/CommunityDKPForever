@@ -24,7 +24,7 @@ function CommDKP:AdjustDKP(value)
 	if curReason == L["BOSSKILLBONUS"] then adjustReason = core.CurrentRaidZone..": "..core.LastKilledBoss; end
 	if curReason == L["NEWBOSSKILLBONUS"] then adjustReason = core.CurrentRaidZone..": "..core.LastKilledBoss.." ("..L["FIRSTKILL"]..")" end
 	if (#core.SelectedData > 0 and adjustReason and adjustReason ~= L["OTHER"].." - "..L["ENTEROTHERREASONHERE"]) then
-		if core.IsOfficer then
+		if CommDKP:CanManage("dkp.adjust") then
 			local tempString = "";       -- stores list of changes
 			local dkpHistoryString = ""   -- stores list for CommDKP:GetTable(CommDKP_DKPHistory, true)
 			for i=1, #core.SelectedData do
@@ -90,6 +90,7 @@ local function DecayDKP(amount, deductionType, GetSelections)
 	local curTime = time()
 	local curOfficer = CommDKP:GetPlayerName()
 	if not curOfficer then return end  -- AD-10.4: identity not loaded yet
+	if CommDKP:PRMDenies("dkp.decay") then return end
 
 	for key, value in ipairs(CommDKP:GetTable(CommDKP_DKPTable, true)) do
 		local dkp = tonumber(value["dkp"])
@@ -412,6 +413,7 @@ function CommDKP:AdjustDKPTab_Create()
 	CommDKP.ConfigTab2.adjustButton:SetSize(110, W.H)
 	W.StyleButton(CommDKP.ConfigTab2.adjustButton, "primary")
 	CommDKP.ConfigTab2.adjustButton:SetScript("OnClick", function()
+		if CommDKP:PRMDenies("dkp.adjust") then return end
 		if #core.SelectedData > 0 and curReason and CommDKP.ConfigTab2.otherReason:GetText() then
 			local selected = L["AREYOUSURE"].." "..CommDKP_round(CommDKP.ConfigTab2.addDKP:GetNumber(), core.DB.modes.rounding).." "..L["DKPTOFOLLOWING"]..": \n\n";
 
@@ -530,6 +532,7 @@ function CommDKP:AdjustDKPTab_Create()
 	CommDKP.ConfigTab2.decayButton:SetSize(110, W.H)
 	W.StyleButton(CommDKP.ConfigTab2.decayButton, "primary")
 	CommDKP.ConfigTab2.decayButton:SetScript("OnClick", function()
+		if CommDKP:PRMDenies("dkp.decay") then return end
 		local SelectedToggle;
 		local selected;
 

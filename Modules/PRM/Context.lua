@@ -164,3 +164,184 @@ end
 function PRM:Trace(fmt, ...)
 	if CommDKP.CommTrace then CommDKP:CommTrace(fmt, ...) end
 end
+
+------------------------------------------------
+-- AD-37.4.1 / 4.2: scoped execution
+------------------------------------------------
+-- true, or false + reason ("invalid_ctx" | "store_readonly" | "no_team")
+function PRM:ValidateContext(ctx)
+	if ctx == self.GM_CTX then return true end
+	if type(ctx) ~= "table" or ctx.mode ~= "PRM" then return false, "invalid_ctx" end
+	if not self.Store then return false, "no_team" end
+	if self.Store.readOnly then return false, "store_readonly" end
+	if not self:ResolveTeam(ctx.teamId) then return false, "no_team" end
+	return true
+end
+
+-- core.IsOfficer for a team context. CanManage arrives with Roles.lua (31C-1); until then nobody is an officer.
+function PRM:DeriveIsOfficer(ctx)
+	return CommDKP.CanManage and CommDKP:CanManage("any.officer", nil, ctx) or false
+end
+
+-- Points routing, core.DB and core.IsOfficer at ctx. Everything that can fail is read before the first write.
+function PRM:_Apply(ctx)
+	if self:IsPRMContext(ctx) then
+		local db = self:ResolveTeam(ctx.teamId).db
+		local officer = self:DeriveIsOfficer(ctx)          -- may legitimately be false: no "a and b or c" here
+		self.routing, core.DB, core.IsOfficer = true, db, officer
+	else
+		self.routing = false
+		if core.GMDB ~= nil then core.DB = core.GMDB end   -- nil before OnInitialize: leave core.DB as is
+		core.IsOfficer = core.GMIsOfficer
+	end
+end
+
+local function Pack(...)
+	return { n = select("#", ...), ... }                   -- explicit n keeps nil holes
+end
+
+-- Same shape as comm.lua's SendData handler: the rethrown error keeps the failing frame.
+local function WithStack(e)
+	return (debugstack and (tostring(e) .. "\n" .. debugstack(2))) or e
+end
+
+-- Runs fn(...) with ctx as the execution context. A context that fails validation does NOT run fn.
+function PRM:WithContext(ctx, fn, ...)
+	local cur = self:GetExecContext()
+	if self:SameContext(ctx, cur) then return fn(...) end  -- same context: no pcall, no swap
+	local ok, why = self:ValidateContext(ctx)
+	if not ok then self:Trace("WithContext refused (%s)", tostring(why)); return end
+
+	local frame = { ctx = ctx, db = core.DB, sup = core.UISuppressed, wt = core.WorkingTable, routing = self.routing }
+	if not self:IsPRMContext(cur) then core.GMIsOfficer = core.IsOfficer end   -- leaving GM: snapshot GM value
+	self:_Apply(ctx)
+	self._stack[#self._stack + 1] = frame
+
+	local args = Pack(...)
+	local res = Pack(xpcall(function()
+		core.UISuppressed = not self:SameContext(ctx, self:GetActiveContext())
+		-- ctx's own working table: scoped work must never edit the other context's rows
+		if core.DB ~= nil then core.WorkingTable = CommDKP:GetTable(CommDKP_DKPTable, true) end
+		return fn(unpack(args, 1, args.n))
+	end, WithStack))
+
+	-- pop (success and error)
+	if not self:IsPRMContext(ctx) then core.GMIsOfficer = core.IsOfficer end   -- GM work may have refreshed it
+	self._stack[#self._stack] = nil
+	self.routing, core.DB, core.UISuppressed, core.WorkingTable = frame.routing, frame.db, frame.sup, frame.wt
+	if self:IsPRMContext(cur) then
+		core.IsOfficer = self:DeriveIsOfficer(cur)
+	else
+		core.IsOfficer = core.GMIsOfficer
+	end
+
+	if not res[1] then error(res[2], 0) end                -- rethrow AFTER restore
+	return unpack(res, 2, res.n)
+end
+
+-- GM-only entry points
+function PRM:RunGM(fn, ...)
+	return self:WithContext(self.GM_CTX, fn, ...)
+end
+
+-- Async continuations (B-9): the returned function runs under the context that was executing when it was captured.
+function PRM:CaptureContext(fn)
+	local ctx = self:GetExecContext()
+	return function(...) return self:WithContext(ctx, fn, ...) end
+end
+
+------------------------------------------------
+-- AD-37.4.4: dirty marks (redraws owed to the active context)
+------------------------------------------------
+PRM._dirty = {}
+
+local FLUSH_ORDER = {
+	{ "FilterDKPTable", function() CommDKP:FilterDKPTable(core.currentSort, "reset") end },
+	{ "DKPTable_Update", function() CommDKP:DKPTable_Update() end },
+	{ "DKPHistory_Update", function() CommDKP:DKPHistory_Update(true) end },
+	{ "LootHistory_Update", function() CommDKP:LootHistory_Update(core.L["NOFILTER"]) end },
+	{ "ClassGraph_Update", function() CommDKP:ClassGraph_Update() end },
+	{ "RefreshPriceTable", function() CommDKP:RefreshPriceTable(true) end },
+	{ "StatusVerify_Update", function() CommDKP:StatusVerify_Update() end },
+	{ "QueueRosterRedraw", function() CommDKP:QueueRosterRedraw() end },
+	{ "ZeroSumBank_Update", function() CommDKP:ZeroSumBank_Update() end },
+	{ "RefreshOptionsUI", function() CommDKP:RefreshOptionsUI() end },
+}
+
+-- A UI error is reported but never interrupts the caller.
+local function Protected(fn)
+	xpcall(fn, geterrorhandler())
+end
+
+function PRM:MarkDirty(name)
+	self._dirty[name] = true
+end
+
+function PRM:FlushDirty()
+	if core.UISuppressed then return end                   -- keep the marks for later
+	local dirty = self._dirty
+	self._dirty = {}
+	for _, entry in ipairs(FLUSH_ORDER) do
+		if dirty[entry[1]] and CommDKP[entry[1]] then Protected(entry[2]) end
+	end
+end
+
+------------------------------------------------
+-- AD-37.4.3 / 4.4: switching the active context
+------------------------------------------------
+function PRM:IsContextLocked()
+	return core.BidInProgress == true
+		or (core.AwardConfirm ~= nil and core.AwardConfirm:IsShown() == true)
+		or core.RaidInProgress == true or core.RaidInPause == true
+end
+
+local function IsKnownContext(self, ctx)
+	if ctx == self.GM_CTX then return true end
+	return type(ctx) == "table" and ctx.mode == "PRM" and self._ctxCache[ctx.teamId] == ctx
+end
+
+-- ok, reason. Every check runs before any mutation. opts is reserved (nothing is read in E1).
+function PRM:SwitchContext(newCtx, opts)
+	if not IsKnownContext(self, newCtx) then return false, "invalid_ctx" end
+	local active = self:GetActiveContext()
+	if self:SameContext(newCtx, active) then return true, "same" end
+	if not core.Initialized or core.GMDB == nil then return false, "not_ready" end
+	if #self._stack > 0 then return false, "busy" end
+	if self:IsContextLocked() then return false, "locked" end
+	local ok, why = self:ValidateContext(newCtx)
+	if not ok then return false, why end
+
+	local toPRM = self:IsPRMContext(newCtx)
+	local Store = self.Store
+	local me = Store and Store.GetMyCharKey and Store:GetMyCharKey()
+	local entry = me and Store.GetCharEntry and Store:GetCharEntry(me)
+	if toPRM then
+		if not me then return false, "not_ready" end
+		if not (entry and entry.member and entry.member[newCtx.teamId]) then return false, "not_member" end
+	end
+
+	if not self:IsPRMContext(active) then core.GMIsOfficer = core.IsOfficer end
+	self:_Apply(newCtx)
+	self._active = newCtx
+	if entry then
+		entry.mode = newCtx.mode
+		if toPRM then entry.active = newCtx.teamId end     -- GM keeps "active" as the last PRM team
+	end
+
+	-- The switch is committed; a UI error must not leave it half done.
+	Protected(function() CommDKP:ApplyChatEventRegistrations() end)
+	Protected(function() CommDKP:SetCurrentTeam(toPRM and "0" or CommDKP:GetCurrentTeamIndex(), { noTalentSend = true }) end)
+	Protected(function() CommDKP:RefreshRoleGatedUI() end)
+	Protected(function() self:FlushDirty() end)
+	return true
+end
+
+function CommDKP:SwitchContext(newCtx, opts)
+	return PRM:SwitchContext(newCtx, opts)
+end
+
+-- Re-applies role gating after a context switch (B-8).
+function CommDKP:RefreshRoleGatedUI()
+	if CommDKP.UpdateGuildUIState then CommDKP:UpdateGuildUIState(true) end   -- tab gating; calls CheckOfficer
+	if CommDKP.RefreshOptionsUI then CommDKP:RefreshOptionsUI() end
+end

@@ -434,6 +434,68 @@ function Trust:State(teamId)
 end
 
 ------------------------------------------------
+-- AD-38 §9.5: receive side
+------------------------------------------------
+local MAX_HEAD_AUTHORS = 200
+local ATTEST_KEEP_SECONDS = 14 * 24 * 3600
+
+-- Is name a current officer (Creator included) of an active team?
+function Trust:IsOfficerNow(team, name)
+	if type(team) ~= "table" or type(team.meta) ~= "table" or team.meta.state ~= "active" then return false end
+	return PRM.Roles.Allows(PRM.Roles.RoleOf(team, name), "any.officer")
+end
+
+-- A valid message for this team arrived from another member.
+function Trust:NoteHeard(teamId, name)
+	local c = PRM.Store.CanonicalName(name)
+	if not c or c == PRM.Store.CanonicalName(CommDKP:GetPlayerName()) then return end
+	self:Runtime(teamId).heard = GetServerTime()
+end
+
+-- Someone's envelope named a newer roles version. Only a hint of what to ask for: any sender can claim it, so the
+-- trust state moves on officer HEADs alone (§8.5).
+function Trust:NoteRolesBehind(teamId, rv)
+	if not IsInt(rv, 1) then return end
+	local rt = self:Runtime(teamId)
+	if rv > (rt.rolesSeen or 0) then rt.rolesSeen = rv end
+end
+
+-- A page of a longer transfer arrived.
+function Trust:NoteMorePage(teamId)
+	self:Runtime(teamId).lastMore = GetServerTime()
+end
+
+-- A private copy of the well-formed entries of a received version vector.
+local function ReadVV(vv)
+	local out, count = {}, 0
+	if IsSecret(vv) or type(vv) ~= "table" then return out end
+	for a, e in pairs(vv) do
+		if count >= MAX_HEAD_AUTHORS then break end
+		if IsPlayer(a) and not IsSecret(e) and type(e) == "table" and IsInt(e.s, 0) then
+			out[a] = { s = e.s, h = IsHash(e.h) and e.h or nil }
+			count = count + 1
+		end
+	end
+	return out
+end
+
+-- The version vector an officer reported themselves. true if kept as their attestation.
+function Trust:OnDirectHead(team, from, vv, rv)
+	if PRM.Store.readOnly or not self:IsOfficerNow(team, from) or not IsInt(rv, 1) then return false end
+	local who = PRM.Store.CanonicalName(from)
+	local now = GetServerTime()
+	team.attest = team.attest or {}
+	for officer, head in pairs(team.attest) do
+		if type(head) ~= "table" or type(head.at) ~= "number" or now - head.at > ATTEST_KEEP_SECONDS then
+			team.attest[officer] = nil
+		end
+	end
+	team.attest[who] = { at = now, rv = rv, vv = ReadVV(vv) }
+	self:Runtime(team.meta.id).lastHead = now
+	return true
+end
+
+------------------------------------------------
 -- AD-38 §8.6: award gate
 ------------------------------------------------
 local acked = {}                     -- [teamId] = true: "offline" confirmed for this raid session

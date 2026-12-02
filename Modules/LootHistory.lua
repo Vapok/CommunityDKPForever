@@ -280,6 +280,7 @@ local function RightClickLootMenu(self, index)  -- called by right click functio
 			end
 		end }
 	}
+	if not CommDKP:CanManage("history.delete") then table.remove(menu, 2) end
 	LibDD:EasyMenu(menu, menuFrame, "cursor", 0 , 0, "MENU");
 end
 
@@ -767,7 +768,7 @@ local function Row_OnMouseDown(self, button)
 	if not entry then return end
 	local filter = activeFilter
 	if button == "RightButton" and filter ~= L["DELETEDENTRY"] then
-		if core.IsOfficer == true then
+		if CommDKP:CanManage("loot.award") then
 			RightClickLootMenu(self, entry.index)
 		end
 	elseif button == "LeftButton" then
@@ -1022,7 +1023,7 @@ function CommDKP:LootHistory_Update(filter)				-- if "filter" is included in cal
 
 	LayoutFilterCaption(tab)                                   -- AD-22.2.2: re-fit before text is set
 	tab.inst:SetText(L["LOOTHISTINST1"]);
-	if core.IsOfficer == true then
+	if CommDKP:CanManage("loot.award") then
 		tab.inst:SetText(L["LOOTHISTINST1"].."\n"..L["LOOTHISTINST2"].."\n"..L["LOOTHISTINST3"])
 	end
 

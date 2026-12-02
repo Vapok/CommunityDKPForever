@@ -5,7 +5,7 @@ local L = core.L;
 local W = CommDKP.Widgets
 
 local function ZeroSumDistribution()
-	if IsInRaid() and core.IsOfficer then
+	if IsInRaid() and CommDKP:CanManage("loot.award") then
 		local curTime = time();
 		local distribution, balance;
 		local reason = core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss

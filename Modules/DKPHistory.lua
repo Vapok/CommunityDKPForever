@@ -630,7 +630,7 @@ local function Row_OnMouseDown(self, button)
 	local entry = self.entry
 	if not entry then return end
 	if button == "RightButton" and activeFilter ~= L["DELETEDENTRY"] then
-		if core.IsOfficer == true then
+		if CommDKP:CanManage("history.delete") then
 			RightClickDKPMenu(self, entry.index, EntryHeader(entry))
 		end
 	end
@@ -833,7 +833,7 @@ function CommDKP:DKPHistory_Update(reset)
 	-- R5: keep the officer right-click instruction in the Filter card caption.
 	if tab.inst then
 		LayoutFilterCaption(tab)                             -- AD-22.3.2
-		tab.inst:SetText(core.IsOfficer == true and L["LOOTHISTINST3"] or "")
+		tab.inst:SetText(CommDKP:CanManage("history.delete") and L["LOOTHISTINST3"] or "")
 		tab.inst:Show()
 	end
 

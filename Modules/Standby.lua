@@ -49,7 +49,7 @@ function CommDKP_Standby_Handler(text, ...)
 
 	name = CommDKP:ResolveRosterName(name) or CommDKP:NormalizeName(name) or name	-- AD-15.4 / AD-9.6
 
-	if string.find(text, "!standby") == 1 and core.IsOfficer then
+	if string.find(text, "!standby") == 1 and CommDKP:CanManage("standby.edit") then
 		cmd = tostring(CMD_Handler(text))
 
 		if cmd and strtrim(cmd) ~= "nil" and strtrim(cmd) ~= "" then

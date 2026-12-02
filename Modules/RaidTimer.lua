@@ -133,14 +133,14 @@ function CommDKP:StopRaidTimer()
 	SecondTracker = 0;
 	StartBonus = 0;
 
-	if IsInRaid() and CommDKP:CheckRaidLeader() and core.IsOfficer then
+	if IsInRaid() and CommDKP:CheckRaidLeader() and CommDKP:CanManage("timer.run") then
 		if core.DB.DKPBonus.GiveRaidEnd then -- Award Raid Completion Bonus
 			AwardRaid(core.DB.DKPBonus.CompletionBonus, L["RAIDCOMPLETIONBONUS"])
 			totalAwarded = totalAwarded + tonumber(core.DB.DKPBonus.CompletionBonus);
 			CommDKP.ConfigTab2.RaidTimerContainer.Bonus:SetText("|cff00ff00"..totalAwarded.."|r")
 		end
 		totalAwarded = 0;
-	elseif IsInRaid() and core.IsOfficer then
+	elseif IsInRaid() and CommDKP:CanManage("timer.run") then
 		if core.DB.DKPBonus.GiveRaidEnd then
 			totalAwarded = totalAwarded + tonumber(core.DB.DKPBonus.CompletionBonus);
 			CommDKP.ConfigTab2.RaidTimerContainer.Bonus:SetText("|cff00ff00"..totalAwarded.."|r")
@@ -185,7 +185,7 @@ function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCou
 			core.RaidInPause = true
 			return;
 		end
-		if IsInRaid() and CommDKP:CheckRaidLeader() and not pause and core.IsOfficer then
+		if IsInRaid() and CommDKP:CheckRaidLeader() and not pause and CommDKP:CanManage("timer.run") then
 			if not StartAwarded and core.DB.DKPBonus.GiveRaidStart then -- Award On Time Bonus
 				AwardRaid(core.DB.DKPBonus.OnTimeBonus, L["ONTIMEBONUS"])
 				StartBonus = core.DB.DKPBonus.OnTimeBonus;

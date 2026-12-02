@@ -5,7 +5,7 @@ local L = core.L;
 local W = CommDKP.Widgets
 
 function CommDKP:ToggleDKPModesWindow()
-	if core.IsOfficer == true then
+	if CommDKP:CanManage("settings.edit") then
 		if not core.ModesWindow then
 			core.ModesWindow =  CommDKP:DKPModesFrame_Create();
 
@@ -54,7 +54,7 @@ function CommDKP:DKPModesFrame_Create()
 	local ActiveMode = core.DB.modes.mode;
 	local ActiveCostType = core.DB.modes.costvalue;
 
-	if not core.IsOfficer then
+	if not CommDKP:CanManage("settings.edit") then
 		CommDKP:Print(L["NOPERMISSION"])
 		return
 	end

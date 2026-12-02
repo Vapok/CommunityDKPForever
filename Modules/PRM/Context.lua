@@ -345,3 +345,32 @@ function CommDKP:RefreshRoleGatedUI()
 	if CommDKP.UpdateGuildUIState then CommDKP:UpdateGuildUIState(true) end   -- tab gating; calls CheckOfficer
 	if CommDKP.RefreshOptionsUI then CommDKP:RefreshOptionsUI() end
 end
+
+------------------------------------------------
+-- AD-37.7.3: UI suppression (§2.10)
+------------------------------------------------
+PRM.UI_REFRESHERS = { "FilterDKPTable", "DKPTable_Update", "DKPHistory_Update", "LootHistory_Update", "ClassGraph_Update",
+	"RefreshPriceTable", "StatusVerify_Update", "QueueRosterRedraw", "ZeroSumBank_Update", "RefreshOptionsUI" }
+
+-- While core.UISuppressed (scoped work outside the active context), a refresher only records that a redraw is owed.
+-- In Guild Mode the flag is always false and the wrapper is a transparent tail call. Idempotent.
+function PRM:InstallUISuppression()
+	if self._uiWrapped then return end
+	self._uiWrapped = true
+	for _, name in ipairs(self.UI_REFRESHERS) do
+		local orig = CommDKP[name]
+		if type(orig) == "function" then
+			CommDKP[name] = function(addon, ...)
+				if core.UISuppressed then PRM:MarkDirty(name); return end
+				return orig(addon, ...)
+			end
+		end
+	end
+end
+
+-- Installed at PLAYER_LOGIN: every addon file, and so every refresher, has loaded by then.
+if CreateFrame then
+	local loginFrame = CreateFrame("Frame")
+	loginFrame:RegisterEvent("PLAYER_LOGIN")
+	loginFrame:SetScript("OnEvent", function() PRM:InstallUISuppression() end)
+end

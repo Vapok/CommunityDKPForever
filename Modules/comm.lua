@@ -95,6 +95,7 @@ function CommDKP.Sync:OnEnable()
   --CommDKP.Sync:RegisterComm("CommDKPDKPLogSync", CommDKP.Sync:OnCommReceived())  -- not in use
   --CommDKP.Sync:RegisterComm("CommDKPLogSync", CommDKP.Sync:OnCommReceived())    -- not in use
   CommDKP.Sync:RegisterComm("CDKProfileSend", CommDKP.Sync:OnCommReceived()) -- Broadcast Player Profile for Update or Create
+  if CommDKP.PRM and CommDKP.PRM.Wire then CommDKP.PRM.Wire:RegisterPrefixes() end   -- AD-38 §4.2
 end
 
 function GetNameFromLink(link)

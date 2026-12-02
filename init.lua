@@ -867,6 +867,7 @@ function CommDKP:OnInitialize(event, name)		-- This is the FIRST function to run
 		-- Verify that the DB table has been initialized.
 		CommDKP:SetTable(CommDKP_DB, false, CommDKP:InitializeCommDKPDB(CommDKP:GetTable(CommDKP_DB)))
 		core.DB = CommDKP:GetTable(CommDKP_DB); --Player specific DB
+		if CommDKP.PRM then CommDKP.PRM:BindGMDB(core.DB) end   -- AD-37.3.4: keep the Guild Mode DB reference
 		if CommDKP.CreateMinimapButton then CommDKP:CreateMinimapButton() end   -- AD-19.2 (012e): needs core.DB.defaults
 
 		-- CDKP-005 (AD-6.3): saved palette choice (/dkp palette). Applied before any frame is built
@@ -936,6 +937,11 @@ function CommDKP:OnInitialize(event, name)		-- This is the FIRST function to run
 end
 
 function CommDKP:GetTable(dbTable, hasTeams, teamIndex)
+	local PRM = CommDKP.PRM                                   -- AD-37.3.3: PRM redirect before the IsInGuild() branch
+	if PRM and PRM.routing then
+		local r = PRM:RouteGet(dbTable, hasTeams, teamIndex)
+		if r ~= PRM.PASS then return r end
+	end
 	hasTeams = hasTeams or false;
 	local _teamIndex;
 
@@ -967,6 +973,11 @@ function CommDKP:GetTable(dbTable, hasTeams, teamIndex)
 end
 
 function CommDKP:SetTable(dbTable, hasTeams, value, teamIndex)
+	local PRM = CommDKP.PRM                                   -- AD-37.3.3: PRM redirect before the IsInGuild() branch
+	if PRM and PRM.routing then
+		local r = PRM:RouteSet(dbTable, hasTeams, value, teamIndex)
+		if r ~= PRM.PASS then return r end
+	end
 	hasTeams = hasTeams or false;
 	local _teamIndex;
 

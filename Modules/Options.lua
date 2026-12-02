@@ -1126,7 +1126,7 @@ function CommDKP:Options()
   end)
 
   if CommDKP:CanManage("settings.edit") then
-    CommDKP.ConfigTab4.AutoAwardLootCheckbox =W.CreateCheckbox(GenBody(), nil, "");
+    CommDKP.ConfigTab4.AutoAwardLootCheckbox = W.CreateCheckbox(GenBody(), nil, "");
     CommDKP.ConfigTab4.AutoAwardLootCheckbox:SetChecked(core.DB.defaults.AutoAwardLoot)
     CommDKP.ConfigTab4.AutoAwardLootCheckbox.text:SetText(L["AUTOAWARDLOOT"]);
     CommDKP.ConfigTab4.AutoAwardLootCheckbox:SetPoint("TOPLEFT", CommDKP.ConfigTab4.AutoOpenCheckbox, "BOTTOMLEFT", 0, -8);

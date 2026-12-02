@@ -100,6 +100,13 @@ local function TeamIndex(teamIndex)
 	return tostring(teamIndex)
 end
 
+-- False for a corrupt or partially written team record. Nothing is repaired here (no write on read).
+local function HasMat(team, name)
+	if type(team.mat) == "table" and type(team.mat[name]) == "table" then return true end
+	PRM:Trace("route: team has no mat table for %s", name)
+	return false
+end
+
 function PRM:RouteGet(dbTable, hasTeams, teamIndex)
 	local name = self:SVNameOf(dbTable)
 	if not name then return self.PASS end
@@ -113,6 +120,7 @@ function PRM:RouteGet(dbTable, hasTeams, teamIndex)
 
 	if name == "DB" then return team.db end
 	if name == "Whitelist" then return {} end          -- Guild Mode concept; never persisted for a team
+	if not HasMat(team, name) then return {} end       -- AD-37 PR1 MF-2: fail closed
 	if not hasTeams then return team.mat[name] end
 
 	local idx = TeamIndex(teamIndex)
@@ -140,6 +148,8 @@ function PRM:RouteSet(dbTable, hasTeams, value, teamIndex)
 		team.db = value
 		if self.Store and self.Store.AttachDefaultsProxy then self.Store:AttachDefaultsProxy(team) end
 	elseif name == "Whitelist" then
+		return
+	elseif not HasMat(team, name) then                 -- AD-37 PR1 MF-2: fail closed
 		return
 	elseif not hasTeams then
 		team.mat[name] = value

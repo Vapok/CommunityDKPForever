@@ -77,6 +77,9 @@ end
 function CommDKP:CanManage(action, who, ctx)
 	ctx = ctx or PRM:GetExecContext()
 	if not PRM:IsPRMContext(ctx) then
+		if PRM.routing then                                           -- AD-37.6.3 (PR1 MF-1): GM answer needs GM state
+			return PRM:RunGM(CommDKP.CanManage, CommDKP, action, who, PRM.GM_CTX) == true
+		end
 		if who == nil then return core.IsOfficer == true end          -- exactly the v1.0.0 UI gate
 		return CommDKP:ValidateSender(who) and true or false          -- exactly the v1.0.0 comm gate
 	end

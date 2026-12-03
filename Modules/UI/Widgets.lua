@@ -2338,3 +2338,482 @@ function DD:CloseDropDownMenus(level)
 	CloseLevels(level or 1)
 	return pass("CloseDropDownMenus", level)
 end
+
+-------------------------------------
+-- CDKP-036 36F (AD-42 §6): context pill, window team binding and tint, mismatch band, held-offer footer.
+-- Presentation only; every PRM module read here loads after the kit and is resolved at call time.
+-------------------------------------
+do
+local PILL_H, PILL_MAX, PILL_NO_PREFIX, PILL_MIN = 20, 200, 130, 40
+local PILL_ROW_MAX, PILL_ROW_GROW = 174, 24
+local ARCHIVED_BG, ARCHIVED_HEX = "1C1916", "7E6F59"            -- UX §15.2 "locked": never follows the accent
+local STRIP_H, STRIP_GROW = 22, 26
+local WARN_GLYPH = "Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew"
+
+-- RC-2: true iff this character has any Community Team membership, in any state.
+function W.HasCommunityTeams()
+	local S = CommDKP.PRM and CommDKP.PRM.Store
+	local key = S and S.GetMyCharKey and S:GetMyCharKey()
+	local entry = key and S:GetCharEntry(key)
+	return (entry and type(entry.member) == "table" and next(entry.member) ~= nil) and true or false
+end
+
+local function CommunityName(team)
+	local name = team and team.meta and team.meta.name
+	name = name and W.StripEscapes(name)
+	if not name or name == "" then return Str("PRMTEAMFALLBACK", "Community Team") end
+	return name
+end
+
+local function GuildName()
+	local function Read() return CommDKP:GetTeamName(CommDKP:GetCurrentTeamIndex()) end
+	local PRM = CommDKP.PRM
+	local ok, name = pcall(function()
+		if PRM and PRM.RunGM then return PRM:RunGM(Read) end
+		return Read()
+	end)
+	if not ok or type(name) ~= "string" or name == "" then return Str("GUILD", "Guild") end
+	return W.StripEscapes(name)
+end
+
+-- "community" | "archived" | "guild", the label format, the team name, the team record (Community Teams only).
+local function PillState(ctx)
+	local PRM = CommDKP.PRM
+	if not (PRM and PRM:IsPRMContext(ctx)) then return "guild", Str("PILL_GUILD", "Guild: %s"), GuildName() end
+	local team = PRM:ResolveTeam(ctx.teamId)
+	local archived = false
+	if team and team.meta then
+		local key = PRM.Store:GetMyCharKey()
+		local entry = key and PRM.Store:GetCharEntry(key)
+		local member = entry and entry.member and entry.member[ctx.teamId]
+		archived = not (type(member) == "table" and member.state == "active" and team.meta.state == "active")
+	end
+	if archived then return "archived", Str("PILL_ARCHIVED", "Archived: %s"), CommunityName(team), team end
+	return "community", Str("PILL_COMMUNITY", "Community: %s"), CommunityName(team), team
+end
+
+local function PillRoleWord(team)
+	local role = CommDKP.PRM.Roles.RoleOf(team, CommDKP:GetPlayerName())
+	if role == "CREATOR" then return Str("CTEAM_ROLE_LEADER", "Leader") end
+	if role == "CO_LEADER" then return Str("CTEAM_ROLE_COLEADER", "Co-Leader") end
+	if role == "MASTER_LOOTER" then return Str("CTEAM_ROLE_ML", "Master Looter") end
+	return Str("ROLERAIDER", "Raider")
+end
+
+local function PaintPill(pill)
+	local kind = pill.cdkpKind
+	if not kind then return end
+	local fill, edge, text
+	if kind == "community" then
+		fill, edge, text = { W.Colour("prmDeep") }, { W.Colour("prm") }, { W.Colour("prmHi") }
+	elseif kind == "archived" then
+		fill, edge, text = { W.Colour(ARCHIVED_BG) }, { W.Colour(ARCHIVED_HEX) }, { W.Colour(ARCHIVED_HEX) }
+	else
+		fill, edge, text = C("bg2"), C("trimQuiet"), C("gold")
+	end
+	pill.Fill:SetColorTexture(unpack(fill))
+	CommDKP:SetPixelBorderColor(pill.Edges, edge)
+	pill.Text:SetTextColor(unpack(text))
+	pill.Glyph:SetVertexColor(unpack(text))
+	pill.Caret:SetVertexColor(unpack(text))
+end
+
+-- s without its last UTF-8 character
+local function Utf8Chop(s)
+	local i = #s
+	while i > 1 do
+		local b = s:byte(i)
+		if b < 128 or b >= 192 then break end
+		i = i - 1
+	end
+	return s:sub(1, i - 1)
+end
+
+local function Measure(fs, s)
+	fs:SetWidth(0)                                              -- natural width
+	fs:SetText(SafeText(s))
+	return (fs.GetStringWidth and fs:GetStringWidth()) or 0
+end
+
+-- Room between the window's title text and its close button (AD-42 §6.2).
+local function TitleRoom(win)
+	local title, close = win.TitleLabel, win.CloseButton
+	local titleW = (title and title.GetStringWidth and title:GetStringWidth()) or 0
+	local left = title and title.GetLeft and title:GetLeft()
+	local edge
+	if close then
+		local l = close.GetLeft and close:GetLeft()
+		edge = l and (l - 6)
+	else
+		local r = win.GetRight and win:GetRight()
+		edge = r and (r - 8)
+	end
+	if left and edge then return edge - (left + titleW + 8) end
+	return ((win.GetWidth and win:GetWidth()) or 0) - 16 - titleW - 8 - 30
+end
+
+local function PillTooltip(pill)
+	if not (GameTooltip and pill.cdkpKind) then return end
+	GameTooltip:SetOwner(pill, "ANCHOR_BOTTOM")
+	GameTooltip:SetText(SafeText(pill.cdkpFull), 1, 0.82, 0, 1, true)
+	local team, ctx = pill.cdkpTeam, pill.cdkpCtx
+	if pill.cdkpKind ~= "guild" and team then
+		local creator = (team.roles and team.roles.creator) or (team.meta and team.meta.founder)
+		GameTooltip:AddLine(Str("PILL_TT_CREATOR", "Creator: %s · Your role: %s"):format(
+			W.StripEscapes(creator or "?"), PillRoleWord(team)), 1, 1, 1, true)
+		GameTooltip:AddLine(Str("PILL_TT_ID", "Team ID: %s"):format(W.StripEscapes(ctx.teamId)), 1, 1, 1, true)
+	end
+	if pill.cdkpClickable and CommDKP.PRM and CommDKP.PRM.uiMode == "PRM" then
+		GameTooltip:AddLine(Str("PILL_TT_PICK", "Click to choose a team."), 1, 1, 1, true)
+	end
+	GameTooltip:Show()
+end
+
+local function PillClick(pill)
+	local PRM = CommDKP.PRM
+	if not (pill.cdkpClickable and PRM and PRM.uiMode == "PRM" and PRM.ContextBar) then return end
+	local main = CommDKP.UIConfig
+	if main and not main:IsShown() then main:SetShown(true) end
+	PRM.ContextBar:OpenPicker()
+end
+
+-- A static pill on a title bar must not stop the window being dragged by it.
+local function PillDrag(pill, script)
+	local win = pill.cdkpWin
+	local handler = win and win.GetScript and win:GetScript(script)
+	if handler then handler(win) end
+end
+
+-- opts = { clickable = bool, maxW = 200 }. No global name. Hidden until SetTeam gets a context.
+function W.CreateContextPill(parent, opts)
+	opts = opts or {}
+	local pill = CreateFrame("Button", nil, parent)
+	pill:SetHeight(PILL_H)
+	pill.cdkpNoTint = true
+	pill.cdkpWin = parent
+	pill.cdkpClickable = opts.clickable and true or false
+	pill.cdkpMaxW = opts.maxW or PILL_MAX
+	pill.Fill = pill:CreateTexture(nil, "BACKGROUND")
+	pill.Fill:SetAllPoints()
+	pill.Edges = CommDKP:CreatePixelBorder(pill, C("trimQuiet"))
+	pill.Glyph = pill:CreateTexture(nil, "ARTWORK")
+	pill.Glyph:SetSize(14, 14)
+	pill.Glyph:SetPoint("LEFT", pill, "LEFT", 6, 0)
+	pill.Text = W.CreateText(pill, "label", nil, "LEFT")
+	pill.Text:SetPoint("LEFT", pill.Glyph, "RIGHT", 5, 0)
+	if pill.Text.SetWordWrap then pill.Text:SetWordWrap(false) end
+	pill.Caret = pill:CreateTexture(nil, "ARTWORK")
+	pill.Caret:SetSize(12, 12)
+	pill.Caret:SetPoint("RIGHT", pill, "RIGHT", -6, 0)
+	W.SetGlyph(pill.Caret, "chevdown")
+	pill.Caret:Hide()
+
+	-- nil hides the pill
+	function pill:SetTeam(ctx)
+		self.cdkpCtx = ctx
+		if not ctx then
+			self.cdkpKind, self.cdkpTeam, self.cdkpFull = nil, nil, nil
+			self:Hide()
+			return
+		end
+		local kind, fmt, name, team = PillState(ctx)
+		self.cdkpKind, self.cdkpFormat, self.cdkpName, self.cdkpTeam = kind, fmt, name, team
+		self.cdkpFull = fmt:format(name)
+		W.SetGlyph(self.Glyph, (kind == "guild" and "crest") or (kind == "archived" and "lock") or "banner")
+		self.Caret:SetShown(self.cdkpClickable and kind ~= "guild" and CommDKP.PRM.uiMode == "PRM")
+		PaintPill(self)
+		self:Show()
+		self:Fit(self.cdkpWin)
+	end
+
+	-- width = min(natural, maxW, room); the team name is ellipsised, never the window title
+	function pill:Fit(win)
+		if not self.cdkpKind then return end
+		win = win or self.cdkpWin
+		self.cdkpWin = win
+		local room
+		if self.cdkpRow then room = ((win.GetWidth and win:GetWidth()) or 0) - 16
+		else room = TitleRoom(win) end
+		if room < PILL_MIN then
+			self.cdkpTruncated = true
+			self:Hide()
+			return
+		end
+		if win.GetFrameLevel and self.SetFrameLevel then
+			local level = (win:GetFrameLevel() or 0) + 3
+			local art = win.NineSlice and win.NineSlice.GetFrameLevel and win.NineSlice:GetFrameLevel()
+			if art and art >= level then level = art + 1 end        -- above the template art
+			self:SetFrameLevel(level)
+		end
+		local limit = math.min(self.cdkpMaxW, room)
+		local chrome = 6 + 14 + 5 + 8 + (self.Caret:IsShown() and 12 or 0)
+		local prefix = room >= PILL_NO_PREFIX
+		local name = self.cdkpName
+		local tw = Measure(self.Text, prefix and self.cdkpFull or name)
+		local cut = name
+		while tw + chrome > limit and cut ~= "" do
+			cut = Utf8Chop(cut)
+			tw = Measure(self.Text, prefix and self.cdkpFormat:format(cut .. "…") or (cut .. "…"))
+		end
+		if tw + chrome > limit then self.Text:SetWidth(math.max(1, limit - chrome)) end
+		self.cdkpTruncated = (not prefix) or cut ~= name
+		self:SetWidth(math.min(tw + chrome, limit))
+		self:Show()
+	end
+
+	pill:SetScript("OnEnter", PillTooltip)
+	pill:SetScript("OnLeave", function(self)
+		if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+	end)
+	pill:SetScript("OnClick", PillClick)
+	if pill.RegisterForDrag and not pill.cdkpClickable then
+		pill:RegisterForDrag("LeftButton")
+		pill:SetScript("OnDragStart", function(self) PillDrag(self, "OnDragStart") end)
+		pill:SetScript("OnDragStop", function(self) PillDrag(self, "OnDragStop") end)
+	end
+	pill:Hide()
+	if CommDKP.Theme then CommDKP.Theme:Register(pill, PaintPill) end   -- accent changes repaint PRM pills
+	return pill
+end
+
+-- AD-42 §6.5 "Grow": TOP-pinned; f.Content keeps its size and moves down by the top extra (up by the bottom extra).
+-- key names the strip that asks for the room. A window that never asks is never touched.
+function W.GrowWindow(win, key, top, bottom)
+	top, bottom = top or 0, bottom or 0
+	local slots = win.cdkpGrow
+	local old = slots and slots[key]
+	if (old and old.top or 0) == top and (old and old.bottom or 0) == bottom then return end
+	slots = slots or {}
+	win.cdkpGrow = slots
+	slots[key] = { top = top, bottom = bottom }
+	local t, b = 0, 0
+	for _, s in pairs(slots) do t, b = t + s.top, b + s.bottom end
+	local delta = t + b - (win.cdkpGrowH or 0)
+	win.cdkpGrowH = t + b
+	if delta ~= 0 then
+		local left, high = win.GetLeft and win:GetLeft(), win.GetTop and win:GetTop()
+		if left and high then                                    -- frame-scale coords, as SetPoint offsets are
+			win:ClearAllPoints()
+			win:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, high)
+		end
+		win:SetHeight(win:GetHeight() + delta)
+	end
+	if win.Content then
+		local chrome = win.cdkpChrome == "window"
+		win.Content:SetPoint("TOPLEFT", win, "TOPLEFT", chrome and 12 or 8, (chrome and -30 or -26) - t)
+		win.Content:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", chrome and -12 or -8, (chrome and 12 or 8) + b)
+	end
+end
+
+-- Height added by the strips currently shown, for code that sets a window's height outright.
+function W.GrownHeight(win)
+	return (win and win.cdkpGrowH) or 0
+end
+
+-- Kit buttons read their window's mode when painted, so a window that flips mode repaints them.
+local function RepaintKitButtons(frame)
+	if not frame.GetChildren then return end
+	for _, child in ipairs({ frame:GetChildren() }) do
+		if child.cdkpModeProxy and (child.cdkpWasPRM or W.InPRMWindow(child)) then PaintButton(child) end
+		RepaintKitButtons(child)
+	end
+end
+
+local function PaintBoundWindow(win)
+	local bound, PRM = win.cdkpBinding, CommDKP.PRM
+	if not (bound and PRM) then return end
+	local ctx = bound.resolver(win) or PRM:GetActiveContext()
+	local old = win.cdkpTeamCtx
+	local isPRM = PRM:IsPRMContext(ctx) and true or false
+	local flipped = (win.cdkpIsPRM == true) ~= isPRM
+	win.cdkpIsPRM, win.cdkpTeamCtx = isPRM, ctx
+	local pill = win.ContextPill
+	if pill then
+		if isPRM or W.HasCommunityTeams() then pill:SetTeam(ctx)       -- RC-2
+		else pill:SetTeam(nil) end
+		if bound.opts.pillRow then W.GrowWindow(win, "pillRow", pill:IsShown() and PILL_ROW_GROW or 0, 0) end
+	end
+	if CommDKP.PaintMainWindow then CommDKP.PaintMainWindow(win, CommDKP.Theme) end
+	if flipped then RepaintKitButtons(win) end
+	if bound.opts.onPaint then bound.opts.onPaint(win, ctx) end
+	if old and bound.opts.onCtxChange and not PRM:SameContext(old, ctx) then bound.opts.onCtxChange(win, old, ctx) end
+end
+
+function W.RepaintWindowTeam(win)
+	if win and win.cdkpBinding then PaintBoundWindow(win) end
+end
+
+-- Raid claim changes, held offers and a 1 s poll while the window is shown (AD-42 §6.4). A full repaint only when the
+-- window's team changed; otherwise just the host's strips.
+local function WatchBoundWindow(win)
+	local PRM = CommDKP.PRM
+	local function Changed()
+		if not (PRM and win:IsShown()) then return end
+		local ctx = win.cdkpBinding.resolver(win) or PRM:GetActiveContext()
+		if not PRM:SameContext(ctx, win.cdkpTeamCtx) then return PaintBoundWindow(win) end
+		win.cdkpBinding.opts.onPaint(win, ctx)
+	end
+	if PRM and PRM.Raid and PRM.Raid.listeners then PRM.Raid.listeners[Changed] = true end
+	if PRM and PRM.Toasts and PRM.Toasts.listeners then PRM.Toasts.listeners[Changed] = true end
+	local poll, waited = CreateFrame("Frame", nil, win), 0
+	poll.cdkpNoTint = true
+	poll:SetScript("OnUpdate", function(_, elapsed)
+		waited = waited + (elapsed or 0)
+		if waited < 1 then return end
+		waited = 0
+		Changed()
+	end)
+end
+
+-- AD-42 §6.3: the window names and is tinted by its OWN team, whatever mode the main window is in.
+-- opts = { pill = bool (true), pillRow = bool (§6.6), clickable?, maxW?, onPaint(win, ctx)?, onCtxChange(win, old, new)? }
+function W.BindWindowTeam(win, resolver, opts)
+	if not win or win.cdkpBinding then return end
+	opts = opts or {}
+	win.cdkpBinding = { resolver = resolver, opts = opts }
+	win.PRMBg = win:CreateTexture(nil, "BACKGROUND", nil, 1)
+	if win.Bg then win.PRMBg:SetAllPoints(win.Bg)
+	else win.PRMBg:SetPoint("TOPLEFT", 4, -4); win.PRMBg:SetPoint("BOTTOMRIGHT", -4, 4) end
+	win.PRMTitle = win:CreateTexture(nil, "BACKGROUND", nil, 2)
+	win.PRMTitle:SetPoint("TOPLEFT", win, "TOPLEFT", 4, -1)
+	win.PRMTitle:SetPoint("TOPRIGHT", win, "TOPRIGHT", -4, -1)
+	win.PRMTitle:SetHeight(22)
+	win.PRMBg:Hide(); win.PRMTitle:Hide()
+	if opts.pill ~= false then
+		local row = opts.pillRow
+		local pill = W.CreateContextPill(win, { clickable = opts.clickable and not row,
+			maxW = opts.maxW or (row and PILL_ROW_MAX) or PILL_MAX })
+		pill.cdkpRow = row and true or nil
+		if row then
+			pill:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -28)
+		elseif win.CloseButton then
+			pill:SetPoint("RIGHT", win.CloseButton, "LEFT", -6, 0)
+		else
+			pill:SetPoint("RIGHT", win, "TOPRIGHT", -8, win.cdkpChrome == "window" and -11 or -13)
+		end
+		win.ContextPill = pill
+		win:HookScript("OnSizeChanged", function(self) pill:Fit(self) end)
+	end
+	win:HookScript("OnShow", PaintBoundWindow)
+	if opts.onPaint then WatchBoundWindow(win) end
+	if CommDKP.Theme then CommDKP.Theme:Register(win, PaintBoundWindow) end
+end
+
+-- Shared strip chrome: bg2 fill that follows the window's tint, one line of text and a [Switch] button that is
+-- disabled (with the reason on hover) while an auction, award or raid timer locks the context.
+local function PaintStrip(strip)
+	strip.Fill:SetColorTexture(unpack((CommDKP.Theme and CommDKP.Theme:Kit("bg2", W.InPRMWindow(strip))) or C("bg2")))
+end
+
+local function NewStrip(parent, tone, onSwitch)
+	local strip = CreateFrame("Frame", nil, parent)
+	strip:SetHeight(STRIP_H)
+	local base = parent.Content or parent
+	if strip.SetFrameLevel and base.GetFrameLevel then strip:SetFrameLevel((base:GetFrameLevel() or 0) + 8) end
+	strip.cdkpNoTint = true
+	strip.Fill = strip:CreateTexture(nil, "BACKGROUND")
+	strip.Fill:SetAllPoints()
+	strip.Switch = W.CreateButton(strip, Str("BAND_SWITCH", "Switch"), function()
+		onSwitch(strip)
+		W.RepaintWindowTeam(parent)
+	end, { tone = tone, width = 60 })
+	strip.Switch:SetHeight(18)
+	strip.Switch:SetPoint("RIGHT", strip, "RIGHT", -4, 0)
+	if strip.Switch.SetMotionScriptsWhileDisabled then strip.Switch:SetMotionScriptsWhileDisabled(true) end
+	strip.Switch:HookScript("OnEnter", function(self)
+		if self:IsEnabled() or not GameTooltip then return end
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText(Str("MODELOCKED", "Finish the running auction/timer before switching modes."), 1, 0.82, 0, 1, true)
+		GameTooltip:Show()
+	end)
+	strip.Switch:HookScript("OnLeave", function(self)
+		if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+	end)
+	strip.Text = W.CreateText(strip, "caption", nil, "LEFT")
+	strip.Text:SetTextColor(unpack(C("text")))
+	if strip.Text.SetWordWrap then strip.Text:SetWordWrap(true) end
+	if strip.Text.SetMaxLines then strip.Text:SetMaxLines(2) end
+	function strip:SyncLock()
+		if CommDKP.PRM:IsContextLocked() then self.Switch:Disable() else self.Switch:Enable() end
+	end
+	function strip:Toggle(shown)
+		local was = self.cdkpShown == true
+		self.cdkpShown = shown
+		self:SetShown(shown)
+		if was ~= shown and self.onToggle then self.onToggle(shown) end
+	end
+	strip:Hide()
+	if CommDKP.Theme then CommDKP.Theme:Register(strip, PaintStrip) end
+	return strip
+end
+
+local function SwitchToClaim(band)
+	local ctx = band.cdkpTarget
+	if not ctx then return end
+	if CommDKP.PRM:IsPRMContext(ctx) then CommDKP:SetUIMode("PRM", { teamId = ctx.teamId, persist = true })
+	else CommDKP:SetUIMode("GM", { persist = true }) end
+end
+
+-- AD-42 §6.4 (U-19, AC-36.8). The host positions it and may set band.onToggle(shown). It never blocks an action.
+function W.CreateMismatchBand(parent)
+	local band = NewStrip(parent, "caution", SwitchToClaim)
+	band.Rail = band:CreateTexture(nil, "BORDER")
+	band.Rail:SetPoint("TOPLEFT"); band.Rail:SetPoint("BOTTOMLEFT"); band.Rail:SetWidth(3)
+	band.Rail:SetColorTexture(unpack(C("warning")))
+	band.Glyph = band:CreateTexture(nil, "ARTWORK")
+	band.Glyph:SetSize(12, 12)
+	band.Glyph:SetPoint("LEFT", band, "LEFT", 8, 0)
+	band.Glyph:SetTexture(WARN_GLYPH)
+	band.Text:SetPoint("LEFT", band.Glyph, "RIGHT", 5, 0)
+
+	function band:Update(windowCtx)
+		local PRM = CommDKP.PRM
+		local Raid = PRM and PRM.Raid
+		if not Raid then return self:Toggle(false) end
+		windowCtx = windowCtx or PRM:GetActiveContext()
+		local m = Raid:Mismatch(windowCtx)
+		if not m then
+			self.cdkpTarget = nil
+			return self:Toggle(false)
+		end
+		local mine = Raid:Label(PRM:IsPRMContext(windowCtx) and windowCtx.teamId or "gm")
+		local claim = m.kind == "claim"
+		self.cdkpTarget = claim and m.ctx or nil
+		if claim then
+			self.Text:SetText(SafeText(Str("BAND_MISMATCH", "This raid is run as %s. You are editing %s."):format(m.label, mine)))
+		else
+			self.Text:SetText(SafeText(Str("BAND_CONTESTED", "Teams contest this raid. You are editing %s."):format(mine)))
+		end
+		self.Switch:SetShown(claim)
+		if claim then self.Text:SetPoint("RIGHT", self.Switch, "LEFT", -6, 0)
+		else self.Text:SetPoint("RIGHT", self, "RIGHT", -6, 0) end
+		PaintStrip(self)
+		self:SyncLock()
+		self:Toggle(true)
+	end
+	return band
+end
+
+-- AD-42 §3.6 / §6.5 (AC-36.3): the held switch offer as a footer line of a bidding window. Positions itself at the
+-- bottom of win and grows the window while shown.
+function W.CreateFooterOffer(win)
+	local foot = NewStrip(win, "primary", function() CommDKP.PRM.Toasts:AcceptHeld() end)
+	local inset = win.cdkpChrome == "window" and 12 or 8
+	foot:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", inset, inset)
+	foot:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -inset, inset)
+	foot.Text:SetPoint("LEFT", foot, "LEFT", 8, 0)
+	foot.Text:SetPoint("RIGHT", foot.Switch, "LEFT", -6, 0)
+	foot.onToggle = function(shown) W.GrowWindow(win, "footer", 0, shown and STRIP_GROW or 0) end
+
+	function foot:Update()
+		local Toasts = CommDKP.PRM and CommDKP.PRM.Toasts
+		local offer = Toasts and Toasts:HeldOffer()
+		if not offer then return self:Toggle(false) end
+		self.Text:SetText(SafeText(Str("FOOTER_SWITCH", "Raid is %s"):format(offer.label)))
+		PaintStrip(self)
+		self:SyncLock()
+		self:Toggle(true)
+	end
+	return foot
+end
+end

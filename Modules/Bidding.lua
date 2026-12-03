@@ -859,6 +859,11 @@ local function StartBidding()
     CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.cost:GetText()..perc, CurrItemIcon, 0)
   end
 
+  if core.BidInterface then                    -- AD-42 §4.1 (36F): my own Bid Interface shows this auction's team
+    core.BidInterface.cdkpCtx = core.AuctionCtx
+    W.RepaintWindowTeam(core.BidInterface)
+  end
+
   if mode == "Roll Based Bidding" then
     events:RegisterEvent("CHAT_MSG_SYSTEM")
     events:SetScript("OnEvent", Roll_OnEvent);
@@ -1494,6 +1499,22 @@ function CommDKP:BidScrollFrame_Update()
     --FauxScrollFrame_Update(core.BiddingWindow.bidTable, numOptions, numrows, height, nil, nil, nil, nil, nil, nil, true) -- alwaysShowScrollBar= true to stop frame from hiding
 end
 
+-- AD-42 §6.5 (36F): the window shows the auction's team while one runs, else the active one. The mismatch band sits
+-- above the content and the held switch offer below it; each grows the window only while shown.
+local function PaintRaidStrips(f, ctx)
+  f.MismatchBand:Update(ctx)
+  f.FooterOffer:Update()
+end
+
+local function BindRaidContext(f)
+  f.MismatchBand = W.CreateMismatchBand(f)
+  f.MismatchBand:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -30)
+  f.MismatchBand:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -30)
+  f.MismatchBand.onToggle = function(shown) W.GrowWindow(f, "band", shown and 26 or 0, 0) end
+  f.FooterOffer = W.CreateFooterOffer(f)
+  W.BindWindowTeam(f, function() return core.AuctionCtx end, { onPaint = PaintRaidStrips })
+end
+
 function CommDKP:CreateBidWindow()
 
   local f, content;
@@ -1505,6 +1526,8 @@ function CommDKP:CreateBidWindow()
         "Bidding", { group = "bidding" })   -- no locale key exists
 
   mode = core.DB.modes.mode;
+
+  BindRaidContext(f)                         -- AD-42 §6.5 (36F)
 
   f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 300, -200);
   f:SetScript("OnDragStop", function()

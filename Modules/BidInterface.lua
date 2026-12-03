@@ -32,9 +32,56 @@ end
 
 -- UX §12.4.2: one height helper. Full 556 in every mode (the Max Bid line lives in the Your Bid summary row, so no
 -- per-mode delta); collapsed (no Bids card) 328. Replaces 556/528 and 283/255; layout constants only.
+-- AD-42 §6.5 (36F): both add the team line and footer offer while shown.
 local function BIDINT_HEIGHT(collapsed)
-  if collapsed then return 328 end
-  return 556
+  local grown = W.GrownHeight(core.BidInterface)
+  if collapsed then return 328 + grown end
+  return 556 + grown
+end
+
+-- AD-42 §6.5 (36F): Community Team auctions are named in a header line above the content.
+local function PaintTeamLine(line)
+  local r, g, b = CommDKP.Theme:Color("prmHi")
+  line.Glyph:SetVertexColor(r, g, b)
+  line.Text:SetTextColor(r, g, b)
+end
+
+local function PaintRaidStrips(f, ctx)
+  local PRM = CommDKP.PRM
+  local isPRM = PRM:IsPRMContext(ctx) and true or false
+  local line = f.TeamLine
+  if isPRM then
+    local team = PRM:ResolveTeam(ctx.teamId)
+    local name = team and team.meta and team.meta.name
+    name = name and W.StripEscapes(name) or L["PRMTEAMFALLBACK"] or "Community Team"
+    line.Text:SetText(W.SafeText((L["BIDINT_TEAMLINE"] or "Bidding in %s"):format(name)))
+    PaintTeamLine(line)
+  end
+  line:SetShown(isPRM)
+  W.GrowWindow(f, "teamline", isPRM and 20 or 0, 0)
+  f.FooterOffer:Update()
+end
+
+local function BindRaidContext(f)
+  local line = CreateFrame("Frame", nil, f)
+  line:SetHeight(18)
+  line:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -29)
+  line:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -29)
+  line:SetFrameLevel(((f.Content or f):GetFrameLevel() or 0) + 8)
+  line.cdkpNoTint = true
+  line.Glyph = line:CreateTexture(nil, "ARTWORK")
+  line.Glyph:SetSize(14, 14)
+  line.Glyph:SetPoint("LEFT", line, "LEFT", 2, 0)
+  W.SetGlyph(line.Glyph, "banner")
+  line.Text = W.CreateText(line, "label", nil, "LEFT")
+  line.Text:SetPoint("LEFT", line.Glyph, "RIGHT", 5, 0)
+  line.Text:SetPoint("RIGHT", line, "RIGHT", -2, 0)
+  if line.Text.SetWordWrap then line.Text:SetWordWrap(false) end
+  line:Hide()
+  if CommDKP.Theme then CommDKP.Theme:Register(line, PaintTeamLine) end
+  f.TeamLine = line
+  f.FooterOffer = W.CreateFooterOffer(f)
+  W.BindWindowTeam(f, function(self) return self.cdkpCtx end, { onPaint = PaintRaidStrips })
 end
 
 local Bids_Submitted = {};
@@ -487,6 +534,7 @@ function CommDKP:CurrItem_Set(item, value, icon, value2)
     core.BidInterface:SetHeight(BIDINT_HEIGHT(false));
     core.BidInterface.bidTable:Show();
   end
+  W.RepaintWindowTeam(core.BidInterface)       -- AD-42 §4.1 (36F): the auction's team may have changed while open
 end
 
 function CommDKP:Bids_Set(entry)
@@ -843,6 +891,8 @@ function CommDKP:BidInterface_Create()
       CommDKP.BidTimer.OpenBid:Show()
     end
   end)
+
+  BindRaidContext(f)                           -- AD-42 §6.5 (36F): after the heights above, which carry no extras
 
   return f;
 end

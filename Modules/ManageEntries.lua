@@ -534,7 +534,7 @@ end
 
 
 ---------------------------------------
--- CDKP-037 (AD-43 §4): Manage -> Roster tools in Community Teams. Every change goes through PRM.Roster (authored,
+-- CDKP-037 (AD-43 §4): Manage DKP Roster tools in Community Teams. Every change goes through PRM.Roster (authored,
 -- synced ops). Guild Mode keeps the v1.0.0 card: nothing here is created or changed until a Community Team is shown.
 ---------------------------------------
 local PRM_TARGET_W, CARET_W = 146, 18        -- 146 + 1 + 18 = MANAGE_COL
@@ -867,7 +867,7 @@ local function BuildChip(tab)
 	return chip
 end
 
--- AD-43 §4.1: the Add/Remove card follows the mode, the team and the role. Called after every sub-nav layout.
+-- AD-43 §4.1: the Add/Remove card follows the mode, the team and the role. Called after every roster tab layout.
 local function ApplyRosterTools()
 	local tab = CommDKP.ConfigTab3
 	if not (tab and tab.AddEntriesCard and tab.add_raid_to_table and tab.AddTargetToDKP
@@ -1008,7 +1008,7 @@ local function ApplyLeaderVisibility()
 	end
 	if tab.LayoutWhitelistCard then tab.LayoutWhitelistCard() end   -- AD-21.3.1
 	if tab.ApplyRosterTools then tab.ApplyRosterTools() end         -- AD-43 §4.1
-	if CommDKP.PRM and CommDKP.PRM.TeamTab then CommDKP.PRM.TeamTab:ApplySubNav() end   -- AD-41 §6.1
+	if CommDKP.PRM and CommDKP.PRM.TeamTab then CommDKP.PRM.TeamTab:Apply() end   -- AD-44 §2.4
 end
 
 function CommDKP:ManageEntries()

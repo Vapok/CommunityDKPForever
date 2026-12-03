@@ -876,6 +876,7 @@ function CommDKP:OnInitialize(event, name)		-- This is the FIRST function to run
 			CommDKP.PRM.Store:MigratePRM(CommDKP_DB)
 			CommDKP.PRM.Store:RegisterCharacterWhenReady(0)
 		end
+		if CommDKP.Theme then CommDKP.Theme:Resolve(); CommDKP.Theme:Refresh() end   -- AD-39 §1.2: saved accent (BR-33.2)
 		
 		-- Verify that the DB table has been initialized.
 		CommDKP:SetTable(CommDKP_DB, false, CommDKP:InitializeCommDKPDB(CommDKP:GetTable(CommDKP_DB)))

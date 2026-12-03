@@ -11,6 +11,11 @@ local OPT_SLOT_CARD_H = 260               -- 3 x 6 slot grid + Broadcast button
 local OPT_COL2 = 264                      -- second column offset inside a card body
 local OPT_BTN_W = math.floor((OPT_CARD_W - 6 - 2 * 12 - 3 * 8) / 4)   -- 4 equal action buttons
 local OPT_SLIDER_W, OPT_SLIDER_X, OPT_SLIDER_GAP = 200, 34, 60
+local ACCENT_CARD_H, ACCENT_CARD_WARN_H, ACCENT_NOTE_W = 156, 194, 510   -- CDKP-033 Community Teams card (AD-39 §2)
+local SWATCH_EDGE = { 0, 0, 0, 1 }
+local function SetSwatchFill(tex, hex)
+  tex:SetColorTexture(tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, 1)
+end
 
 -- Re-skins an Options slider and moves it into its card body. The slider keeps its global "$parent..." name
 -- (created as before, so the Low/High/Text globals still resolve); only SetParent/SetWidth change.
@@ -1355,10 +1360,149 @@ function CommDKP:Options()
     StaticPopup_Show ("WIPE_TABLES")
   end)
 
+  -- Footer + pane height follow stackY; re-run when the last card relayouts (AD-39 §2.1)
+  local function PlaceFooter()
+    local footer = tab4.OptionsFooterFrame
+    if not footer then return end
+    footer:ClearAllPoints()
+    footer:SetPoint("TOPLEFT", tab4, "TOPLEFT", 0, -stackY)
+    tab4:SetHeight(math.max(482, stackY))      -- §12.3.5: ~1031 px of cards in a 482 px viewport
+  end
+
+  -- CDKP-033 (AD-39 §2): Community Teams accent card. Built last, shown to every user in both modes (a taste setting).
+  local Theme = CommDKP.Theme
+  local accentCard, PaintAccentRow
+  if Theme and not tab4.CommunityTeamsCard then
+    local card, body = NextCard(L["PRMCARD_TITLE"] or "Community Teams", ACCENT_CARD_H)
+    local cardTopY = stackY - ACCENT_CARD_H - W.GUT
+    tab4.CommunityTeamsCard, accentCard = card, card
+
+    local label = W.CreateText(body, "label", L["PRMACCENT_LABEL"] or "Accent Color", "LEFT")
+    label:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -8)
+    local scope = W.CreateText(body, "caption", L["PRMACCENT_SCOPE"] or "Account-wide · never synced", "RIGHT", "textMuted")
+    scope:SetPoint("TOPRIGHT", body, "TOPRIGHT", -9, -8)
+
+    local function CreateSwatch(index, short, tooltip, onClick)
+      local btn = CreateFrame("Button", nil, body)
+      btn:SetSize(28, 28)
+      btn:SetPoint("TOPLEFT", body, "TOPLEFT", 21 + 62 * index, -28)
+      btn.Fill = btn:CreateTexture(nil, "BACKGROUND")
+      btn.Fill:SetAllPoints()
+      btn.Edges = CommDKP:CreatePixelBorder(btn, SWATCH_EDGE)
+      btn.Label = W.CreateText(btn, "caption", short, "CENTER")
+      btn.Label:SetPoint("TOP", btn, "BOTTOM", 0, -3)
+      btn:SetScript("OnClick", onClick)
+      btn:SetScript("OnEnter", function(self)
+        CommDKP:SetPixelBorderColor(self.Edges, { Theme:Color("trim") })
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(tooltip, 1.0, 1.0, 1.0, 1, true)
+        GameTooltip:Show()
+      end)
+      btn:SetScript("OnLeave", function(self)
+        CommDKP:SetPixelBorderColor(self.Edges, SWATCH_EDGE)
+        GameTooltip:Hide()
+      end)
+      return btn
+    end
+
+    card.Swatches = {}
+    for i, preset in ipairs(Theme.PRESETS) do
+      local btn = CreateSwatch(i - 1, preset.short, L[preset.labelKey] or preset.label, function() Theme:SetAccent(preset.id) end)
+      SetSwatchFill(btn.Fill, preset.hex)
+      card.Swatches[preset.id] = btn
+    end
+    if Theme:CanPick() then                -- hidden without the modern picker API (BR-33.4); Reset does not move
+      local btn = CreateSwatch(#Theme.PRESETS, L["PRMACCENT_CUSTOM"] or "Custom…", L["PRMACCENT_CUSTOMTT"] or "Pick any colour",
+        function() Theme:OpenCustomPicker() end)
+      btn.Plus = W.CreateText(btn, "title", "+", "CENTER", "textMuted")
+      btn.Plus:SetPoint("CENTER")
+      card.Swatches.custom = btn
+    end
+
+    -- Selection cue, never colour alone: a 2 px white frame plus a check badge, moved onto the selected swatch.
+    local cue = CreateFrame("Frame", nil, body)
+    cue:SetSize(33, 33)
+    cue:SetFrameLevel(body:GetFrameLevel() + 5)
+    for _, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+      local t = cue:CreateTexture(nil, "OVERLAY")
+      t:SetColorTexture(1, 1, 1, 1)
+      if side == "TOP" or side == "BOTTOM" then
+        t:SetPoint(side .. "LEFT"); t:SetPoint(side .. "RIGHT"); t:SetHeight(2)
+      else
+        t:SetPoint("TOP" .. side); t:SetPoint("BOTTOM" .. side); t:SetWidth(2)
+      end
+    end
+    cue.Badge = cue:CreateTexture(nil, "OVERLAY", nil, 1)
+    cue.Badge:SetSize(14, 14)
+    cue.Badge:SetColorTexture(0, 0, 0, 1)
+    cue.Check = cue:CreateTexture(nil, "OVERLAY", nil, 2)
+    cue.Check:SetTexture(W.TEX.check)
+    cue.Check:SetVertexColor(1, 1, 1, 1)
+    cue.Check:SetAllPoints(cue.Badge)
+    card.Cue = cue
+
+    card.ResetButton = W.CreateButton(body, L["RESET"] or "Reset", function() Theme:Reset() end, { width = 68 })
+    card.ResetButton:SetSize(68, 22)
+    card.ResetButton:SetPoint("TOPLEFT", body, "TOPLEFT", 449, -31)
+
+    local warn = W.CreateWarnNote(body, L["PRMACCENT_GOLDWARN"] or "This is close to Guild gold. The banner and Context Bar still mark Community Teams.")
+    warn:SetWidth(ACCENT_NOTE_W)
+    warn:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -86)
+    warn:Hide()
+    card.GoldWarn = warn
+
+    -- Same look as the kit caption helper, built from CreateText: this fixed-height card is outside the H117 caption
+    -- sweep (AD-21.5), which pins the helper's call sites. Room: one line at 510 px, wraps rather than truncates.
+    local note = W.CreateText(body, "caption", L["PRMACCENT_FOOTER"] or "Changes repaint live, no /reload. Guild Mode, pips and status colours never change.", "LEFT", "textMuted")
+    if note.SetWordWrap then note:SetWordWrap(true) end
+    note:SetWidth(ACCENT_NOTE_W)
+    note:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -104)
+    card.FootNote = note
+
+    local function SetWarn(owner, on)
+      local h = on and ACCENT_CARD_WARN_H or ACCENT_CARD_H
+      owner.GoldWarn:SetShown(on)
+      if on then owner.GoldWarn:Fit() end
+      owner.FootNote:ClearAllPoints()
+      owner.FootNote:SetPoint("TOPLEFT", owner.Body, "TOPLEFT", 9, on and -142 or -104)
+      owner:SetHeight(h)
+      stackY = cardTopY + h + W.GUT
+      PlaceFooter()
+    end
+
+    -- The card's one live painter (AC-33.2 / AC-33.9). Kit tokens and preset hexes only; the card is never tinted.
+    PaintAccentRow = function(owner)
+      local id, custom = Theme:GetAccent()
+      if Theme:IsPreviewing() then id, custom = "custom", Theme.raw end
+      for key, btn in pairs(owner.Swatches) do
+        btn.Label:SetTextColor(Theme:Color(key == id and "text" or "textMuted"))
+      end
+      local pickBtn = owner.Swatches.custom
+      if pickBtn then
+        if custom then
+          SetSwatchFill(pickBtn.Fill, Theme.Floor(custom, 0.40))
+        else
+          pickBtn.Fill:SetColorTexture(Theme:Color("bg1"))
+        end
+        pickBtn.Plus:SetTextColor(Theme:Color("textMuted"))
+        pickBtn.Plus:SetShown(not custom)
+      end
+      local selected = owner.Swatches[id]
+      if selected then
+        owner.Cue:ClearAllPoints()
+        owner.Cue:SetPoint("CENTER", selected, "CENTER", 0, 0)
+        owner.Cue.Badge:ClearAllPoints()
+        owner.Cue.Badge:SetPoint("BOTTOMRIGHT", selected, "BOTTOMRIGHT", 4, -4)
+      end
+      owner.Cue:SetShown(selected ~= nil)                    -- stored custom with no picker: nothing to mark
+      SetWarn(owner, Theme.isNearGold and true or false)
+    end
+  end
+
   -- Options Footer (empty frame to push bottom of scrollframe down)
   CommDKP.ConfigTab4.OptionsFooterFrame = CreateFrame("Frame", nil, CommDKP.ConfigTab4);
-  CommDKP.ConfigTab4.OptionsFooterFrame:SetPoint("TOPLEFT", CommDKP.ConfigTab4, "TOPLEFT", 0, -stackY)
   CommDKP.ConfigTab4.OptionsFooterFrame:SetSize(OPT_CARD_W, 1);
-  CommDKP.ConfigTab4:SetHeight(math.max(482, stackY))      -- §12.3.5: ~1031 px of cards in a 482 px viewport
-  
+  PlaceFooter()
+  if accentCard then Theme:Register(accentCard, PaintAccentRow) end   -- paints now; relayout needs the footer
+
 end

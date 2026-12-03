@@ -87,6 +87,18 @@ local function Release(req)
 	return true
 end
 
+-- AD-40 §9A C15: drops the on-screen manual confirmation owned by `owner` (its window closed, re-filled or committed).
+function CommDKP:CancelGate(owner, quiet)
+	local req = active
+	if not (owner and req and not req.spec.automated and req.spec.owner == owner) then return false end
+	Release(req)                                         -- first, so the popup's OnHide finds nothing to cancel
+	StaticPopup_Hide(POPUP)
+	if not quiet then
+		CommDKP:Print((L.PRMGATECLOSED or "The award window was closed or changed. Nothing was changed: %s."):format(req.spec.describe))
+	end
+	return true
+end
+
 local function Cancel(req)
 	if Release(req) and req.spec.automated then PrintNotAwarded(req) end
 end
@@ -203,6 +215,7 @@ function CommDKP:GateCommit(spec)
 		return "refused"
 	end
 	if g.decision == "ALLOW" or (spec.automated and Gate.autoAck[ctx.teamId]) then
+		if not spec.automated then CommDKP:CancelGate(spec.owner, true) end   -- supersedes an unanswered confirmation
 		spec.commit()
 		return "done"
 	end

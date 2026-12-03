@@ -321,6 +321,9 @@ local function AwardConfirm_Create()
 	f, content = CommDKP:CreateForeverWindow("CommDKP_AwardWindowConfirm", 400, 270, L["CONFAWARD"], { style = "plaque" })
 	f:SetPoint("TOP", UIParent, "TOP", 0, -200);
 	f.confirmHeader = f.TitleLabel          -- alias: the in-body header is retired; any :SetText() still works
+	f:HookScript("OnHide", function(self)   -- AD-40 §9A C15 (a hidden parent leaves IsShown() true)
+		if not self:IsShown() then CommDKP:CancelGate(self) end
+	end)
 	if f.CloseButton then f.CloseButton:HookScript("OnClick", function() PlaySound(851) end) end   -- same sound as noButton
 
 	local awardCard = W.CreateCard(content, L["CARDAWARD"], 384, 108)
@@ -431,6 +434,12 @@ end
 
 -- this also populates all the drop downs
 function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
+	if not CommDKP:GuildCommitAllowed() then      -- AD-40 §9A C16: no Guild award window after leaving the guild
+		CommDKP:Print((L.GUILDLEFTREFUSED or "You are no longer in a guild. Guild DKP was not changed: %s."):format("award " .. tostring(loot)))
+		return
+	end
+	if core.AwardConfirm then CommDKP:CancelGate(core.AwardConfirm) end   -- C15: a re-fill voids an open confirmation
+
 	local _, itemLink, itemIcon = CommDKP:ParseItemLink(loot)	-- AD-12.3
 	local curBoss, curZone, player, cost = boss, zone, player, cost
 	local class, search;
@@ -623,12 +632,17 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 			}
 			CommDKP:ShowPopupOverFloaters("AWARD_VALIDATE", core.AwardConfirm)
 		else
-			if reassign then
-				AwardItem(player, cost, curBoss, curZone, loot, reassign)
-			else
-				AwardItem(player, cost, curBoss, curZone, loot)
-			end
-			core.AwardConfirm:SetShown(false)
+			-- AD-40 §7.3: the award as clicked; the window stays editable while a confirmation is up
+			local winner, price, boss, zone = player, cost, curBoss, curZone
+			CommDKP:GateCommit{
+				action = "loot.award",
+				owner = core.AwardConfirm,
+				describe = ("award %s to %s for %s DKP"):format(tostring(loot), tostring(winner), tostring(price)),
+				commit = function()
+					AwardItem(winner, price, boss, zone, loot, reassign)
+					core.AwardConfirm:SetShown(false)
+				end,
+			}
 		end
 
 		PlaySound(851)

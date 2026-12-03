@@ -8,6 +8,11 @@ local LibDD = LibStub:GetLibrary("LibUIDropDownMenu-4.0");
 local DD = CommDKP.DD                     -- AD-16.3: selector protocol (reasonDropDown, BossKilledDropdown)
 local W = CommDKP.Widgets
 
+-- AD-40 §9A C14a: only a guilded Guild context keeps its permission check silent; GateCommit prints every other refusal
+local function SilentGuildGate()
+	return not CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetActiveContext()) and CommDKP:GuildCommitAllowed()
+end
+
 function CommDKP:AdjustDKP(value)
 	local adjustReason = curReason;
 	local curTime = time()
@@ -16,51 +21,58 @@ function CommDKP:AdjustDKP(value)
 	if not curOfficer then return end  -- AD-10.4: identity not loaded yet
 	value = CommDKP_round(value, core.DB.modes.rounding);
 
-	if not IsInRaid() then
-		c = CommDKP:GetCColors();
-	end
-
 	if (curReason == L["OTHER"]) then adjustReason = L["OTHER"].." - "..CommDKP.ConfigTab2.otherReason:GetText(); end
 	if curReason == L["BOSSKILLBONUS"] then adjustReason = core.CurrentRaidZone..": "..core.LastKilledBoss; end
 	if curReason == L["NEWBOSSKILLBONUS"] then adjustReason = core.CurrentRaidZone..": "..core.LastKilledBoss.." ("..L["FIRSTKILL"]..")" end
 	if (#core.SelectedData > 0 and adjustReason and adjustReason ~= L["OTHER"].." - "..L["ENTEROTHERREASONHERE"]) then
-		if CommDKP:CanManage("dkp.adjust") then
-			local tempString = "";       -- stores list of changes
-			local dkpHistoryString = ""   -- stores list for CommDKP:GetTable(CommDKP_DKPHistory, true)
-			for i=1, #core.SelectedData do
-				local current;
-				local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.SelectedData[i]["player"])
-				if search then
+		if not (SilentGuildGate() and not CommDKP:CanManage("dkp.adjust")) then
+			local selected = { unpack(core.SelectedData) }    -- AD-40 §7.3: the players as confirmed
+			CommDKP:GateCommit{
+				action = "dkp.adjust",
+				describe = ("adjust %d player(s) by %s DKP (%s)"):format(#selected, tostring(value), tostring(adjustReason)),
+				commit = function()
+					curTime = time()
 					if not IsInRaid() then
-						if i < #core.SelectedData then
-							tempString = tempString.."|c"..c[core.SelectedData[i]["class"]].hex..core.SelectedData[i]["player"].."|r, ";
-						else
-							tempString = tempString.."|c"..c[core.SelectedData[i]["class"]].hex..core.SelectedData[i]["player"].."|r";
+						c = CommDKP:GetCColors();
+					end
+					local tempString = "";       -- stores list of changes
+					local dkpHistoryString = ""   -- stores list for CommDKP:GetTable(CommDKP_DKPHistory, true)
+					for i=1, #selected do
+						local current;
+						local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), selected[i]["player"])
+						if search then
+							if not IsInRaid() then
+								if i < #selected then
+									tempString = tempString.."|c"..c[selected[i]["class"]].hex..selected[i]["player"].."|r, ";
+								else
+									tempString = tempString.."|c"..c[selected[i]["class"]].hex..selected[i]["player"].."|r";
+								end
+							end
+							dkpHistoryString = dkpHistoryString..selected[i]["player"]..","
+							current = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp
+							CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = CommDKP_round(tonumber(current + value), core.DB.modes.rounding)
+							if value > 0 then
+								CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]]["lifetime_gained"] = CommDKP_round(tonumber(CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]]["lifetime_gained"] + value), core.DB.modes.rounding)
+							end
 						end
 					end
-					dkpHistoryString = dkpHistoryString..core.SelectedData[i]["player"]..","
-					current = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp
-					CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = CommDKP_round(tonumber(current + value), core.DB.modes.rounding)
-					if value > 0 then
-						CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]]["lifetime_gained"] = CommDKP_round(tonumber(CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]]["lifetime_gained"] + value), core.DB.modes.rounding)
-					end
-				end
-			end
-			local newIndex = curOfficer.."-"..curTime
-			tinsert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, {players=dkpHistoryString, dkp=value, reason=adjustReason, date=curTime, index=newIndex})
-			CommDKP.Sync:SendData("CommDKPDKPDist", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
+					local newIndex = curOfficer.."-"..curTime
+					tinsert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, {players=dkpHistoryString, dkp=value, reason=adjustReason, date=curTime, index=newIndex})
+					CommDKP.Sync:SendData("CommDKPDKPDist", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
 
-			if CommDKP.ConfigTab6.history and CommDKP.ConfigTab6:IsShown() then
-				CommDKP:DKPHistory_Update(true)
-			end
-			CommDKP:DKPTable_Update()
-			if IsInRaid() then
-				CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDDKPADJUSTBY"].." "..value.." "..L["FORREASON"]..": "..adjustReason)
-			else
-				CommDKP.Sync:SendData("CommDKPBCastMsg", L["DKPADJUSTBY"].." "..value.." "..L["FORPLAYERS"]..": ")
-				CommDKP.Sync:SendData("CommDKPBCastMsg", tempString)
-				CommDKP.Sync:SendData("CommDKPBCastMsg", L["REASON"]..": "..adjustReason)
-			end
+					if CommDKP.ConfigTab6.history and CommDKP.ConfigTab6:IsShown() then
+						CommDKP:DKPHistory_Update(true)
+					end
+					CommDKP:DKPTable_Update()
+					if IsInRaid() then
+						CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDDKPADJUSTBY"].." "..value.." "..L["FORREASON"]..": "..adjustReason)
+					else
+						CommDKP.Sync:SendData("CommDKPBCastMsg", L["DKPADJUSTBY"].." "..value.." "..L["FORPLAYERS"]..": ")
+						CommDKP.Sync:SendData("CommDKPBCastMsg", tempString)
+						CommDKP.Sync:SendData("CommDKPBCastMsg", L["REASON"]..": "..adjustReason)
+					end
+				end,
+			}
 		end
 	else
 		local validation;
@@ -90,53 +102,62 @@ local function DecayDKP(amount, deductionType, GetSelections)
 	local curTime = time()
 	local curOfficer = CommDKP:GetPlayerName()
 	if not curOfficer then return end  -- AD-10.4: identity not loaded yet
-	if CommDKP:PRMDenies("dkp.decay") then return end
+	if SilentGuildGate() and CommDKP:PRMDenies("dkp.decay") then return end
 
-	for key, value in ipairs(CommDKP:GetTable(CommDKP_DKPTable, true)) do
-		local dkp = tonumber(value["dkp"])
-		local player = value["player"]
-		local amount = amount;
-		amount = tonumber(amount) / 100		-- converts percentage to a decimal
-		if amount < 0 then
-			amount = amount * -1			-- flips value to positive if officer accidently used negative number in editbox
-		end
-		local deducted;
-
-		if (GetSelections and CommDKP:Table_Search(core.SelectedData, player)) or GetSelections == false then
-			if dkp > 0 then
-				if deductionType == "percent" then
-					deducted = dkp * amount
-					dkp = dkp - deducted
-					value["dkp"] = CommDKP_round(tonumber(dkp), core.DB.modes.rounding);
-					dkpString = dkpString.."-"..CommDKP_round(deducted, core.DB.modes.rounding)..",";
-					playerString = playerString..player..",";
-				elseif deductionType == "points" then
-					-- do stuff for flat point deductions
+	local selected = { unpack(core.SelectedData) }            -- AD-40 §7.3: the choices as confirmed
+	local addNegative = CommDKP.ConfigTab2.AddNegative:GetChecked()
+	CommDKP:GateCommit{
+		action = "dkp.decay",
+		describe = ("decay %s%%"):format(tostring(amount)),
+		commit = function()
+			curTime = time()
+			for key, value in ipairs(CommDKP:GetTable(CommDKP_DKPTable, true)) do
+				local dkp = tonumber(value["dkp"])
+				local player = value["player"]
+				local amount = amount;
+				amount = tonumber(amount) / 100		-- converts percentage to a decimal
+				if amount < 0 then
+					amount = amount * -1			-- flips value to positive if officer accidently used negative number in editbox
 				end
-			elseif dkp < 0 and CommDKP.ConfigTab2.AddNegative:GetChecked() then
-				if deductionType == "percent" then
-					deducted = dkp * amount
-					dkp = (deducted - dkp) * -1
-					value["dkp"] = CommDKP_round(tonumber(dkp), core.DB.modes.rounding)
-					dkpString = dkpString..CommDKP_round(-deducted, core.DB.modes.rounding)..",";
-					playerString = playerString..player..",";
-				elseif deductionType == "points" then
-					-- do stuff for flat point deductions
-				end	
+				local deducted;
+
+				if (GetSelections and CommDKP:Table_Search(selected, player)) or GetSelections == false then
+					if dkp > 0 then
+						if deductionType == "percent" then
+							deducted = dkp * amount
+							dkp = dkp - deducted
+							value["dkp"] = CommDKP_round(tonumber(dkp), core.DB.modes.rounding);
+							dkpString = dkpString.."-"..CommDKP_round(deducted, core.DB.modes.rounding)..",";
+							playerString = playerString..player..",";
+						elseif deductionType == "points" then
+							-- do stuff for flat point deductions
+						end
+					elseif dkp < 0 and addNegative then
+						if deductionType == "percent" then
+							deducted = dkp * amount
+							dkp = (deducted - dkp) * -1
+							value["dkp"] = CommDKP_round(tonumber(dkp), core.DB.modes.rounding)
+							dkpString = dkpString..CommDKP_round(-deducted, core.DB.modes.rounding)..",";
+							playerString = playerString..player..",";
+						elseif deductionType == "points" then
+							-- do stuff for flat point deductions
+						end
+					end
+				end
 			end
-		end
-	end
-	dkpString = dkpString.."-"..amount.."%";
+			dkpString = dkpString.."-"..amount.."%";
 
-	if tonumber(amount) < 0 then amount = amount * -1 end		-- flips value to positive if officer accidently used a negative number
+			if tonumber(amount) < 0 then amount = amount * -1 end		-- flips value to positive if officer accidently used a negative number
 
-	local newIndex = curOfficer.."-"..curTime
-	tinsert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, {players=playerString, dkp=dkpString, reason=L["WEEKLYDECAY"], date=curTime, index=newIndex})
-	CommDKP.Sync:SendData("CommDKPDecay", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
-	if CommDKP.ConfigTab6.history then
-		CommDKP:DKPHistory_Update(true)
-	end
-	CommDKP:DKPTable_Update()
+			local newIndex = curOfficer.."-"..curTime
+			tinsert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, {players=playerString, dkp=dkpString, reason=L["WEEKLYDECAY"], date=curTime, index=newIndex})
+			CommDKP.Sync:SendData("CommDKPDecay", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
+			if CommDKP.ConfigTab6.history then
+				CommDKP:DKPHistory_Update(true)
+			end
+			CommDKP:DKPTable_Update()
+		end,
+	}
 end
 
 local function RaidTimerPopout_Create()
@@ -633,7 +654,9 @@ function CommDKP:AdjustDKPTab_Create()
 		CommDKP.ConfigTab2.RaidTimerContainer.StartTimer:SetSize(HALF, W.H)
 		W.StyleButton(CommDKP.ConfigTab2.RaidTimerContainer.StartTimer, "primary")
 		CommDKP.ConfigTab2.RaidTimerContainer.StartTimer:SetScript("OnClick", function(self)
-			if not IsInRaid() then
+			-- AD-40 §9A C13: a Guild timer left running or paused after leaving the guild can only be ended
+			local stranded = (core.RaidInProgress or core.RaidInPause) and not CommDKP:GuildCommitAllowed()
+			if not IsInRaid() and not stranded then
 				StaticPopupDialogs["NO_RAID_TIMER"] = {
 					text = L["NOTINRAID"],
 					button1 = L["OK"],
@@ -645,13 +668,21 @@ function CommDKP:AdjustDKPTab_Create()
 				StaticPopup_Show ("NO_RAID_TIMER")
 				return;
 			end
-			if not core.RaidInProgress then				
+			if not core.RaidInProgress and not stranded then
+				if not CommDKP:GuildCommitAllowed() then      -- AD-40 §7.3: a Guild raid timer needs a guild
+					CommDKP:Print(L.GUILDLEFTTIMER or "You are no longer in a guild. The raid timer was not started.")
+					return
+				end
 				if core.DB.DKPBonus.GiveRaidStart and self:GetText() ~= L["CONTINUERAID"] then
 					StaticPopupDialogs["START_RAID_BONUS"] = {
 						text = L["RAIDTIMERBONUSCONFIRM"],
 						button1 = L["YES"],
 						button2 = L["NO"],
-						OnAccept = function()						
+						OnAccept = function()
+							if not CommDKP:GuildCommitAllowed() then      -- the popup may predate /gquit
+								CommDKP:Print(L.GUILDLEFTTIMER or "You are no longer in a guild. The raid timer was not started.")
+								return
+							end
 							local setInterval = CommDKP.ConfigTab2.RaidTimerContainer.interval:GetNumber();
 							local setBonus = CommDKP.ConfigTab2.RaidTimerContainer.bonusvalue:GetNumber();
 							local setOnTime = tostring(CommDKP.ConfigTab2.RaidTimerContainer.StartBonus:GetChecked());
@@ -688,13 +719,18 @@ function CommDKP:AdjustDKPTab_Create()
 					CommDKP:StartRaidTimer(false)
 				end
 			else
+				if stranded and core.RaidInPause then
+					CommDKP:Print(L.GUILDLEFTRESUME or "You are no longer in a guild. The raid timer cannot be resumed; you can end it.")
+				end
 				StaticPopupDialogs["END_RAID"] = {
 					text = L["ENDCURRAIDCONFIRM"],
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
-						CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDTIMERCONCLUDE"].." "..CommDKP.ConfigTab2.RaidTimerContainer.Output:GetText().."!")
-						CommDKP.Sync:SendData("CommDKPRaidTime", "stop")
+						if CommDKP:GuildCommitAllowed() then          -- C13a: no guild, no channel to send on
+							CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDTIMERCONCLUDE"].." "..CommDKP.ConfigTab2.RaidTimerContainer.Output:GetText().."!")
+							CommDKP.Sync:SendData("CommDKPRaidTime", "stop")
+						end
 						CommDKP:StopRaidTimer()
 					end,
 					timeout = 0,
@@ -728,8 +764,10 @@ function CommDKP:AdjustDKPTab_Create()
 				local setGiveEnd = tostring(CommDKP.ConfigTab2.RaidTimerContainer.EndRaidBonus:GetChecked());
 				local setStandby = tostring(CommDKP.ConfigTab2.RaidTimerContainer.StandbyInclude:GetChecked());
 
-				CommDKP.Sync:SendData("CommDKPRaidTime", "start,true "..setInterval.. " "..setBonus.." "..setOnTime.." "..setGiveEnd.." "..setStandby)
-				CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDPAUSE"].." "..CommDKP.ConfigTab2.RaidTimerContainer.Output:GetText().."!")
+				if CommDKP:GuildCommitAllowed() then                  -- C13a: no guild, no channel to send on
+					CommDKP.Sync:SendData("CommDKPRaidTime", "start,true "..setInterval.. " "..setBonus.." "..setOnTime.." "..setGiveEnd.." "..setStandby)
+					CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDPAUSE"].." "..CommDKP.ConfigTab2.RaidTimerContainer.Output:GetText().."!")
+				end
 				CommDKP:StartRaidTimer(true)
 			end
 		end)

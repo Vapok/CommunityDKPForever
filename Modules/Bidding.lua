@@ -734,6 +734,42 @@ local function StartBidding()
   end
 end
 
+-- CDKP-034 (AD-40 §7.3): may an auction start? A Guild auction needs a guild. A Community Team is refused when the
+-- gate blocks; a state that would need confirming only prints its hint (the award itself asks).
+local function AuctionStartAllowed()
+  local PRM = CommDKP.PRM
+  local ctx = PRM:GetActiveContext()
+  if not PRM:IsPRMContext(ctx) then
+    if CommDKP:GuildCommitAllowed() then return true end
+    CommDKP:Print(L.GUILDLEFTAUCTION or "You are no longer in a guild. The auction was not started.")
+    return false
+  end
+
+  local g = PRM:AwardGate(ctx, "bid.run")
+  if g.decision == "BLOCK" then
+    local team = PRM:ResolveTeam(ctx.teamId)
+    local name = team and team.meta and team.meta.name
+    name = name and W.StripEscapes(name) or L.PRMTEAMFALLBACK or "Community Team"
+    local why
+    if g.reason == "role" then why = L.PRMGATEBLOCKROLE or "your role can't do this."
+    else why = L.PRMGATEBLOCKRO or "this team is read-only." end
+    local describe = "start the auction for "..tostring(core.BiddingWindow.item:GetText())
+    CommDKP:Print((L.PRMGATEBLOCKLINE or "%s: %s Nothing was changed: %s."):format(name, why, describe))
+    return false
+  end
+
+  if g.decision == "CONFIRM" then
+    if g.reason == "offline" then
+      CommDKP:Print(L.PRMGATEOFFLINEHINT or "No teammates heard. Award from your saved data?")
+    elseif g.reason == "behind" then
+      CommDKP:Print((L.PRMGATEBEHIND or "Missing %d ops. Balances may be wrong."):format(g.missing or 0))
+    else
+      CommDKP:Print(L.PRMGATESYNCING or "Still receiving updates.")
+    end
+  end
+  return true
+end
+
 -- CDKP-006 (AD-5.3): lets Award.lua / LootPriceTab.lua reset the auction toggle after an award or
 -- disenchant. Resets this file's local timerToggle (they used to write an unrelated global) and never
 -- rebinds OnClick (their old closures called ToggleTimerBtn, which is nil outside this file).
@@ -758,6 +794,8 @@ local function ToggleTimerBtn(self)
     if (mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid")) and ((core.BiddingWindow.maxBid:GetNumber() ~= 0) and (core.BiddingWindow.minBid:GetNumber() > core.BiddingWindow.maxBid:GetNumber())) then CommDKP:Print(L["MAXGTMIN"]) return false end
     if (mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")) and (not core.BiddingWindow.item:GetText() or core.BiddingWindow.cost:GetText() == "") then CommDKP:Print(L["NOITEMORITEMCOST"]) return false end
     if mode == "Roll Based Bidding" and (not core.BiddingWindow.item:GetText() or core.BiddingWindow.cost:GetText() == "") then CommDKP:Print(L["NOITEMORITEMCOST"]) return false end
+
+    if not AuctionStartAllowed() then return false end
 
     timerToggle = 1;
     self:SetText(L["ENDBIDDING"])

@@ -71,6 +71,64 @@ function CommDKP:BidsSubmitted_Clear()
   Bids_Submitted = {};
 end
 
+-- CDKP-036 (AD-42 §4): the PRM namespace while a Community Team context executes, else nil (Guild Mode).
+local function PRMExec()
+  local PRM = CommDKP.PRM
+  if PRM and PRM:IsPRMContext(PRM:GetExecContext()) then return PRM end
+end
+
+-- AD-42 §4.2: bidder identity. PRM uses the canonical name and never scans the guild roster (B-21).
+local function BidderName(name)
+  local PRM = PRMExec()
+  if PRM then return PRM.Store.CanonicalName(name) or name end
+  name = CommDKP:StripRealm(name) or name           -- AD-9.6: removes server name from name if exists
+  return CommDKP:ResolveRosterName(name) or name    -- AD-13.3: multi-word Forever names
+end
+
+-- AD-42 §4.2 (E-7): bid list sharing. Guild: sent at once. PRM: at most one per second (trailing, latest state);
+-- final = true drops the pending flush and sends at once.
+local pendingShare = nil                 -- { ctx = team context the scheduled flush belongs to }
+
+local function SendBidCopy()
+  local copy = {}
+  for i = 1, #Bids_Submitted do copy[i] = Bids_Submitted[i] end
+  CommDKP.Sync:SendData("CommDKPBidShare", copy)
+end
+
+local function ShareBids(final)
+  local PRM = PRMExec()
+  if not PRM then
+    CommDKP.Sync:SendData("CommDKPBidShare", Bids_Submitted)
+    return
+  end
+  if final then
+    pendingShare = nil
+    SendBidCopy()
+    return
+  end
+  local ctx = PRM:GetExecContext()
+  if pendingShare and PRM:SameContext(pendingShare.ctx, ctx) then return end
+  local token = { ctx = ctx }
+  pendingShare = token
+  C_Timer.After(1, function()
+    if pendingShare ~= token then return end             -- cancelled by a final flush, or superseded
+    pendingShare = nil
+    PRM:WithContext(token.ctx, SendBidCopy)
+  end)
+end
+
+-- AD-42 §4.1: the auction is over. Releases core.AuctionCtx and, for a Community Team, flushes the final bid list.
+local function EndAuctionContext()
+  local ctx = core.AuctionCtx
+  core.AuctionCtx = nil
+  local PRM = CommDKP.PRM
+  if not (PRM and ctx and PRM:IsPRMContext(ctx)) then return end
+  PRM:WithContext(ctx, function()
+    -- an award has already emptied the list: with nothing pending, raiders keep what they see (as in Guild Mode)
+    if core.DB.modes.BroadcastBids and (pendingShare or #Bids_Submitted > 0) then ShareBids(true) end
+  end)
+end
+
 local function Roll_OnEvent(self, event, arg1, ...)
   if event == "CHAT_MSG_SYSTEM" and core.BidInProgress then
     -- CDKP-003: system text can be a Secret Value in restricted contexts; never pattern-match it.
@@ -83,8 +141,7 @@ local function Roll_OnEvent(self, event, arg1, ...)
     pattern = string.gsub(pattern, "%%d", "%(%%d+%)")
 
     for name, roll, low, high in string.gmatch(arg1, pattern) do
-      name = CommDKP:StripRealm(name) or name
-      name = CommDKP:ResolveRosterName(name) or name   -- AD-13.3: "Bank" -> "Bank Robbers"
+      name = BidderName(name)                          -- AD-13.3 / AD-42 §4.2
       local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), name)
       local minRoll;
           local maxRoll;
@@ -135,7 +192,7 @@ local function Roll_OnEvent(self, event, arg1, ...)
         end
         table.insert(Bids_Submitted, {player=name, roll=roll, range=" ("..low.."-"..high..")"})
         if core.DB.modes.BroadcastBids then
-          CommDKP.Sync:SendData("CommDKPBidShare", Bids_Submitted)
+          ShareBids()
         end
       else
         if not search then
@@ -175,8 +232,15 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
   
   mode = core.DB.modes.mode;
 
-  name = CommDKP:StripRealm(name) or name   -- AD-9.6: removes server name from name if exists
-  name = CommDKP:ResolveRosterName(name) or name   -- AD-13.3: multi-word Forever names
+  -- AD-42 §4.2: a Community Team uses the canonical name and never scans the guild roster (B-21)
+  local PRM = CommDKP.PRM
+  local inTeam = PRM and PRM:IsPRMContext(PRM:GetExecContext())
+  if inTeam then
+    name = PRM.Store.CanonicalName(name) or name
+  else
+    name = CommDKP:StripRealm(name) or name   -- AD-9.6: removes server name from name if exists
+    name = CommDKP:ResolveRosterName(name) or name   -- AD-13.3: multi-word Forever names
+  end
 
   if string.find(text, "!bid") == 1 and CommDKP:CanManage("bid.run") then
     if core.BidInProgress then
@@ -190,7 +254,7 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
           if Bids_Submitted[i] and CommDKP:SamePlayer(Bids_Submitted[i].player, name) then
             table.remove(Bids_Submitted, i)
             if core.DB.modes.BroadcastBids then
-              CommDKP.Sync:SendData("CommDKPBidShare", Bids_Submitted)
+              ShareBids()
             end
             CommDKP:BidScrollFrame_Update()
             response = L["BIDCANCELLED"]
@@ -243,7 +307,7 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
                   response = L["YOURBIDOF"].." "..cmd.." "..L["DKPWASACCEPTED"].."."
                 end
                 if core.DB.modes.BroadcastBids then
-                  CommDKP.Sync:SendData("CommDKPBidShare", Bids_Submitted)
+                  ShareBids()
                 end
                 if Timer ~= 0 and Timer > (core.BiddingWindow.bidTimer:GetText() - 10) and core.DB.modes.AntiSnipe > 0 then
                   seconds = core.BiddingWindow.bidTimer:GetText().."{"..core.DB.modes.AntiSnipe
@@ -268,7 +332,7 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
                 end
                 table.insert(Bids_Submitted, {player=name, dkp=dkp})
                 if core.DB.modes.BroadcastBids then
-                  CommDKP.Sync:SendData("CommDKPBidShare", Bids_Submitted)
+                  ShareBids()
                 end
                 response = L["BIDWASACCEPTED"]
 
@@ -307,7 +371,7 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
       return CommDKP_CHAT_MSG_WHISPER("!bid "..cmd, name)
     elseif cmd and strtrim(cmd) ~= "nil" and strtrim(cmd) ~= "" then    -- allows command if it has content
       cmd = strtrim(cmd)                                  -- AD-15.4(b): keep the inner First/Last space
-      cmd = CommDKP:ResolveRosterName(cmd) or cmd
+      if not inTeam then cmd = CommDKP:ResolveRosterName(cmd) or cmd end   -- a team resolves on its own roster
       CommDKP:WhisperAvailableDKP(name, cmd);
       return;
     else
@@ -321,7 +385,111 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
 
 end
 
+-- AD-42 §4.2: a !dkp argument on the executing team's roster: exact name, else case-insensitive full name, else a
+-- unique first word (E-2). nil when nothing (or more than one first name) matches.
+local function FindTeamRow(arg)
+  local want, oneWord = arg:lower(), not arg:find(" ", 1, true)
+  local full, first, hits = nil, nil, 0
+  for _, row in ipairs(CommDKP:GetTable(CommDKP_DKPTable, true)) do
+    local player = type(row) == "table" and row.player
+    if type(player) == "string" then
+      if player == arg then return row end
+      local lp = player:lower()
+      if lp == want then full = full or row
+      elseif oneWord and lp:match("^(%S+)") == want then first, hits = row, hits + 1 end
+    end
+  end
+  if full then return full end
+  if hits == 1 then return first end
+end
+
+-- The v1.0.0 Roll Based Bidding range text for a balance, from the executing context's roll settings.
+local function RollRangeText(dkp)
+  local rolls = core.DB.modes.rolls
+  local minimum, maximum
+  local perc = ""
+  if rolls.UsePerc then
+    if rolls.min == 0 then minimum = 1 else minimum = dkp * (rolls.min / 100) end
+    perc = " ("..rolls.min.."% - "..rolls.max.."%)"
+    maximum = dkp * (rolls.max / 100) + rolls.AddToMax
+  else
+    minimum = rolls.min
+    if rolls.max == 0 then maximum = dkp + rolls.AddToMax else maximum = rolls.max + rolls.AddToMax end
+    if maximum < 0 then maximum = 0 end
+    if minimum < 0 then minimum = 0 end
+  end
+  return L["USE"].." /random "..CommDKP_round(minimum, 0).."-"..CommDKP_round(maximum, 0).." "..L["TOBID"].." "..perc.."."
+end
+
+local function TeamLabel(team)
+  local name = team and team.meta and team.meta.name
+  return name and W.StripEscapes(name) or L.PRMTEAMFALLBACK or "Community Team"
+end
+
+local function SharesOthers(team)
+  return not (team and team.db and team.db.prm and team.db.prm.allowDkpOthers == false)
+end
+
+local MAX_OTHER_TEAMS = 2
+
+-- Up to MAX_OTHER_TEAMS rows from my other active teams where I am an officer, sorted by team name.
+local function OtherTeamBalances(PRM, activeId, target, own)
+  local found = {}
+  for _, teamId in ipairs(PRM.Store:ListTeamIds()) do
+    local ctx = teamId ~= activeId and PRM:TeamContext(teamId)
+    if ctx and CommDKP:CanManage("any.officer", nil, ctx) then          -- false unless active and I am an officer
+      local team = PRM:ResolveTeam(teamId)
+      if own or SharesOthers(team) then
+        local dkp = PRM:WithContext(ctx, function()
+          local row = FindTeamRow(target)
+          if row and row.player:lower() == target:lower() then return CommDKP_round(row.dkp, core.DB.modes.rounding) end
+        end)
+        if dkp then found[#found + 1] = { name = TeamLabel(team), id = teamId, dkp = dkp } end
+      end
+    end
+  end
+  table.sort(found, function(a, b)
+    local x, y = a.name:lower(), b.name:lower()
+    if x ~= y then return x < y end
+    return a.id < b.id
+  end)
+  for i = #found, MAX_OTHER_TEAMS + 1, -1 do found[i] = nil end
+  return found
+end
+
+-- AD-42 §4.3 (BR-36.5, AC-36.7): !dkp answered from the active Community Team. Guild data is never appended.
+local function WhisperTeamDKP(PRM, name, cmd)
+  local ctx = PRM:GetExecContext()
+  local team = PRM:ResolveTeam(ctx.teamId)
+  if not team then return end
+  local asker = PRM.Store.CanonicalName(name) or name
+  local target = PRM.Store.CanonicalName(cmd or asker) or cmd or asker
+  local row = FindTeamRow(target)
+  if row then target = row.player end
+  local own = target:lower() == asker:lower()
+  local function reply(line) CommDKP:SendChat(line, "WHISPER", nil, name) end
+
+  if not own and not SharesOthers(team) then            -- the same line whether or not the target exists
+    reply((L.PRMDKP_PRIVATE or "CommunityDKP: %s does not share other players' DKP."):format(TeamLabel(team)))
+    return
+  end
+  if not row then
+    reply("CommunityDKP: "..L["PLAYERNOTFOUND"])
+    return
+  end
+  reply((L.PRMDKP_HAS or "CommunityDKP: %s has %s DKP in %s."):format(
+    W.StripEscapes(row.player), tostring(CommDKP_round(row.dkp, core.DB.modes.rounding)), TeamLabel(team)))
+  if own and core.DB.modes.mode == "Roll Based Bidding" then
+    reply("CommunityDKP: "..RollRangeText(row.dkp))
+  end
+  for _, other in ipairs(OtherTeamBalances(PRM, ctx.teamId, target, own)) do
+    reply((L.PRMDKP_OTHERTEAM or "CommunityDKP: [%s] %s DKP."):format(other.name, tostring(other.dkp)))
+  end
+end
+
 function CommDKP:WhisperAvailableDKP(name, cmd)
+  local PRM = CommDKP.PRM
+  if PRM and PRM:IsPRMContext(PRM:GetExecContext()) then return WhisperTeamDKP(PRM, name, cmd) end
   local cmd = cmd or name;
   
   local teams = CommDKP:GetGuildTeamList(true);
@@ -495,7 +663,7 @@ function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
       local _, _, _, _, key = CommDKP:ParseItemLink(loot); itemID = key   -- AD-12.3: string MinBids key
        Bids_Submitted = {}
       if core.DB.modes.BroadcastBids then
-        CommDKP.Sync:SendData("CommDKPBidShare", Bids_Submitted)
+        ShareBids()
       end
 
       CurrItemForBid = loot;
@@ -623,6 +791,7 @@ end
 local function StartBidding()
   local perc;
   mode = core.DB.modes.mode;
+  core.AuctionCtx = CommDKP.PRM and CommDKP.PRM:GetActiveContext() or nil    -- AD-42 §4.1
   core.BidInProgress = true;
 
   if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
@@ -688,6 +857,11 @@ local function StartBidding()
     CommDKP:BidInterface_Toggle()
     
     CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.cost:GetText()..perc, CurrItemIcon, 0)
+  end
+
+  if core.BidInterface then                    -- AD-42 §4.1 (36F): my own Bid Interface shows this auction's team
+    core.BidInterface.cdkpCtx = core.AuctionCtx
+    W.RepaintWindowTeam(core.BidInterface)
   end
 
   if mode == "Roll Based Bidding" then
@@ -818,7 +992,7 @@ function CommDKP:ClearBidWindow()
   Bids_Submitted = {}
   SelectedBidder = {}
   if core.DB.modes.BroadcastBids then
-    CommDKP.Sync:SendData("CommDKPBidShare", Bids_Submitted)
+    ShareBids(true)
   end
   core.BiddingWindow.cost:SetText("")
   core.BiddingWindow.CustomMinBid:Hide();
@@ -827,6 +1001,7 @@ function CommDKP:ClearBidWindow()
   CommDKP:BidScrollFrame_Update()
   UpdateBidWindow()
   core.BidInProgress = false;
+  core.AuctionCtx = nil                        -- AD-42 §4.1 (the final bid share went out above)
   ResetBiddingBoss()                           -- BR-12.10.2: Clear Window resets to the last-killed boss
   _G["CommDKPBiddingStartBiddingButton"]:SetText(L["STARTBIDDING"])
   _G["CommDKPBiddingStartBiddingButton"]:SetScript("OnClick", function (self)
@@ -881,6 +1056,8 @@ function CommDKP:BroadcastStopBidTimer()
   CommDKP.BidTimer:SetScript("OnUpdate", nil)
   CommDKP.BidTimer:Hide()
   CommDKP.Sync:SendData("CommDKPCommand", "StopBidTimer")
+  -- AD-42 §4.1: the End Bidding toggle, the award and the disenchant paths all end the auction through here
+  if not core.BidInProgress then EndAuctionContext() end
 end
 
 function CommDKP:StartBidTimer(seconds, title, itemIcon)
@@ -989,6 +1166,7 @@ function CommDKP:StartBidTimer(seconds, title, itemIcon)
         events:UnregisterEvent("CHAT_MSG_SYSTEM")
       end
       core.BidInProgress = false;
+      EndAuctionContext()                      -- AD-42 §4.1: timer end
       if _G["CommDKPBiddingStartBiddingButton"] then
         _G["CommDKPBiddingStartBiddingButton"]:SetText(L["STARTBIDDING"])
         _G["CommDKPBiddingStartBiddingButton"]:SetScript("OnClick", function (self)
@@ -1135,7 +1313,7 @@ local function RightClickMenu(self)
       end
       table.remove(Bids_Submitted, self.index)
       if core.DB.modes.BroadcastBids then
-        CommDKP.Sync:SendData("CommDKPBidShare", Bids_Submitted)
+        ShareBids()
       end
       SelectedBidder = {}
       for i=1, #core.BiddingWindow.bidTable.Rows do
@@ -1321,6 +1499,22 @@ function CommDKP:BidScrollFrame_Update()
     --FauxScrollFrame_Update(core.BiddingWindow.bidTable, numOptions, numrows, height, nil, nil, nil, nil, nil, nil, true) -- alwaysShowScrollBar= true to stop frame from hiding
 end
 
+-- AD-42 §6.5 (36F): the window shows the auction's team while one runs, else the active one. The mismatch band sits
+-- above the content and the held switch offer below it; each grows the window only while shown.
+local function PaintRaidStrips(f, ctx)
+  f.MismatchBand:Update(ctx)
+  f.FooterOffer:Update()
+end
+
+local function BindRaidContext(f)
+  f.MismatchBand = W.CreateMismatchBand(f)
+  f.MismatchBand:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -30)
+  f.MismatchBand:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -30)
+  f.MismatchBand.onToggle = function(shown) W.GrowWindow(f, "band", shown and 26 or 0, 0) end
+  f.FooterOffer = W.CreateFooterOffer(f)
+  W.BindWindowTeam(f, function() return core.AuctionCtx end, { onPaint = PaintRaidStrips })
+end
+
 function CommDKP:CreateBidWindow()
 
   local f, content;
@@ -1332,6 +1526,8 @@ function CommDKP:CreateBidWindow()
         "Bidding", { group = "bidding" })   -- no locale key exists
 
   mode = core.DB.modes.mode;
+
+  BindRaidContext(f)                         -- AD-42 §6.5 (36F)
 
   f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 300, -200);
   f:SetScript("OnDragStop", function()

@@ -160,7 +160,7 @@ function CommDKP:ZeroSumBank_Create()
 	f.Distribute:SetScript("OnClick", function (self)
 		if core.DB.modes.ZeroSumBank.balance > 0 or tonumber(f.Balance:GetText()) > 0 then
 			StaticPopupDialogs["CONFIRM_ADJUST1"] = {
-				text = L["DISTRIBUTEALLDKPCONF"],
+				text = CommDKP:NameTeamInConfirm(L["DISTRIBUTEALLDKPCONF"], nil, true),
 				button1 = L["YES"],
 				button2 = L["NO"],
 				OnAccept = function()
@@ -215,6 +215,12 @@ function CommDKP:ZeroSumBank_Create()
 	f.LootFrame.LootList:SetPoint("TOPLEFT", f.LootFrame.Body, "TOPLEFT", W.PAD, -8);
 	f.LootFrame.LootList:SetPoint("RIGHT", f.LootFrame.Body, "RIGHT", -W.PAD, 0);
 	f.LootFrame.LootList:SetText("")
+
+	-- CDKP-036 36I (AD-42 §6.3 / §6.5): static pill, tinted by the active team. Bound last, so the first tint pass sees
+	-- every control.
+	if W.BindWindowTeam then
+		W.BindWindowTeam(f, function() return CommDKP.PRM:GetActiveContext() end)
+	end
 
 	return f
 end

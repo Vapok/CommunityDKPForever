@@ -195,10 +195,38 @@ function CommDKP:GuildCommitAllowed()
 	return IsInGuild() == true
 end
 
+-- AD-42 §7.1 (BR-36.10): names the team a confirmation acts on. Guild context: text unchanged. Community Team
+-- context: "<stem> in <Team> (Community Team)<p>", where <p> is the text's own final ?, . or ! ("?" if it had none).
+-- popup = true doubles every "%" in the team name, for StaticPopupDialogs.text, which is a format string.
+function CommDKP:NameTeamInConfirm(text, ctx, popup)
+	ctx = ctx or PRM:GetActiveContext()
+	if not PRM:IsPRMContext(ctx) then return text end
+	local name = TeamName(ctx.teamId)
+	if popup then name = name:gsub("%%", "%%%%") end
+	local stem, mark = text, text:sub(-1)
+	if mark == "?" or mark == "." or mark == "!" then stem = text:sub(1, -2)
+	else mark = "?" end
+	return stem .. (L.CONFIRM_TEAMSUFFIX or" in %s (Community Team)"):format(name) .. mark
+end
+
+-- AD-42 §2.6 (BR-36.6): while teams claim the raid, automated bonuses are credited only in the claimed one.
+local function ClaimRefuses(spec, ctx)
+	if not (spec.automated and PRM.Raid and IsInGroup()) then return false end
+	local ok, label = PRM.Raid:MayCredit(ctx)
+	if ok then return false end
+	if PRM.Raid:Current().state == "contested" then          -- by state: a team may itself be named "contested"
+		CommDKP:Print((L.RAIDCREDIT_CONTESTED or "Bonus not awarded: %s. Teams contest this raid."):format(spec.describe))
+	else
+		CommDKP:Print((L.RAIDCREDIT_HELD or "Bonus not awarded: %s. This raid is run as %s."):format(spec.describe, label))
+	end
+	return true
+end
+
 -- spec = { action = PRM.ACTIONS.*, describe = "award [item] to Mira for 40 DKP", commit = fn, automated = bool,
 -- owner = window to refocus after the popup (optional) }. Returns "done" | "refused" | "asking".
 function CommDKP:GateCommit(spec)
 	local ctx = PRM:GetActiveContext()
+	if ClaimRefuses(spec, ctx) then return "refused" end
 	if not PRM:IsPRMContext(ctx) then
 		if not CommDKP:GuildCommitAllowed() then
 			CommDKP:Print((L.GUILDLEFTREFUSED or "You are no longer in a guild. Guild DKP was not changed: %s."):format(spec.describe))

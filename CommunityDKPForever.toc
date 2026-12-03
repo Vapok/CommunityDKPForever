@@ -44,6 +44,8 @@ CommunityDKP.lua
 Modules/PRM/GuildState.lua
 Modules/PRM/ContextBar.lua
 Modules/PRM/Join.lua
+Modules/PRM/Raid.lua
+Modules/PRM/Toasts.lua
 Modules/PRM/TeamDialogs.lua
 Modules/PRM/TeamTab.lua
 Modules/AutoAward.lua

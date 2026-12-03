@@ -12,6 +12,8 @@ local OPT_COL2 = 264                      -- second column offset inside a card 
 local OPT_BTN_W = math.floor((OPT_CARD_W - 6 - 2 * 12 - 3 * 8) / 4)   -- 4 equal action buttons
 local OPT_SLIDER_W, OPT_SLIDER_X, OPT_SLIDER_GAP = 200, 34, 60
 local ACCENT_CARD_H, ACCENT_CARD_WARN_H, ACCENT_NOTE_W = 156, 194, 510   -- CDKP-033 Community Teams card (AD-39 §2)
+local RAID_SECTION_H, BLOCK_LIST_W, BLOCK_LIST_H, BLOCK_ROW_H = 200, 496, 110, 22   -- CDKP-036 raid rows (AD-42 §3.9)
+local SCOPE_NOTE_H = 18                   -- CDKP-036 isolation note above the first card (AD-42 §6.5)
 local SWATCH_EDGE = { 0, 0, 0, 1 }
 local function SetSwatchFill(tex, hex)
   tex:SetColorTexture(tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, 1)
@@ -144,6 +146,185 @@ function CommDKP:RefreshOptionsUI()
   end
 end
 
+-- CDKP-036 (AD-42 §3.9, BR-36.8): raid prompt preferences and blocked leaders, for this character only.
+local function BuildRaidPrefs(card, body)
+  local PRM = CommDKP.PRM
+
+  local function Entry(create)
+    local Store = PRM and PRM.Store
+    local key = Store and Store:GetMyCharKey()
+    if not key then return nil end
+    if create then return Store:EnsureCharEntry(key) end
+    return Store:GetCharEntry(key)
+  end
+  local function Writable()
+    local Store = PRM and PRM.Store
+    return Store ~= nil and not Store.readOnly and Store:GetMyCharKey() ~= nil
+  end
+  local function Pref(key, default)
+    local entry = Entry()
+    if not (entry and type(entry.prefs) == "table") or entry.prefs[key] == nil then return default end
+    return entry.prefs[key] == true
+  end
+
+  local Refresh
+  local function Check(x, y, text, key, tooltip)
+    local cb = W.CreateCheckbox(body, nil, text, function(self)
+      local entry = Writable() and Entry(true)
+      if entry then entry.prefs[key] = self:GetChecked() and true or false end
+      Refresh()
+    end)
+    cb:SetPoint("TOPLEFT", body, "TOPLEFT", x, y)
+    if tooltip then
+      if cb.SetMotionScriptsWhileDisabled then cb:SetMotionScriptsWhileDisabled(true) end
+      cb:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(tooltip, 1.0, 1.0, 1.0, 1, true)
+        GameTooltip:Show()
+      end)
+      cb:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    return cb
+  end
+
+  card.AskJoin = Check(9, -8, L["PRMOPT_ASKJOIN"] or "Ask before joining a raid's team", "askBeforeJoin",
+    L["PRMOPT_ASKJOIN_TT"] or "When off, joining a raid's team is requested for you. Officers still approve players who are not on their roster.")
+  card.AutoGuild = Check(270, -8, L["PRMOPT_AUTOGUILD"] or "Auto-accept from guildmates", "autoAcceptGuildmates",
+    L["PRMOPT_AUTOGUILD_TT"] or "Only applies while Ask before joining is on.")
+  card.SwitchToasts = Check(9, -34, L["PRMOPT_SWITCHTOASTS"] or "Show raid-start switch toasts", "switchToasts")
+
+  local caption = W.CreateText(body, "label", L["PRMOPT_BLOCKED"] or "Blocked leaders (Never for this leader)", "LEFT", "gold")
+  caption:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -62)
+  local scope = W.CreateText(body, "caption", L["PRMOPT_SCOPE"] or "This character", "RIGHT", "textMuted")
+  scope:SetPoint("TOPRIGHT", body, "TOPRIGHT", -9, -62)
+
+  local list = W.CreateScrollRegion(body, { step = BLOCK_ROW_H, fades = false })
+  list:SetSize(BLOCK_LIST_W, BLOCK_LIST_H)
+  list:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -80)
+  list.ScrollChild:SetSize(BLOCK_LIST_W, 1)
+  card.BlockedList = list
+  local empty = W.CreateText(body, "caption", L["PRMOPT_BLOCKED_NONE"] or "No blocked leaders.", "LEFT", "textMuted")
+  empty:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -4)
+  card.BlockedEmpty = empty
+  card.BlockedRows = {}
+
+  local function NewRow(i)
+    local row = CreateFrame("Frame", nil, list.ScrollChild)
+    row:SetSize(BLOCK_LIST_W, BLOCK_ROW_H)
+    row:SetPoint("TOPLEFT", list.ScrollChild, "TOPLEFT", 0, -(i - 1) * BLOCK_ROW_H)
+    row.Name = W.CreateText(row, "body", nil, "LEFT")
+    row.Name:SetPoint("LEFT", row, "LEFT", 0, 0)
+    row.Name:SetWidth(BLOCK_LIST_W - 80)
+    if row.Name.SetWordWrap then row.Name:SetWordWrap(false) end
+    row.Unblock = W.CreateButton(row, L["PRMOPT_UNBLOCK"] or "Unblock", function()
+      if row.leader and PRM.Toasts and PRM.Toasts.Unblock then PRM.Toasts:Unblock(row.leader) end
+      Refresh()
+    end, { width = 68 })
+    row.Unblock:SetSize(68, 18)
+    row.Unblock:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+    card.BlockedRows[i] = row
+    return row
+  end
+
+  local function SetUsable(cb, on)
+    cb:SetEnabled(on)
+    cb:SetAlpha(on and 1 or W.CHECK_DISABLED_ALPHA)
+  end
+
+  Refresh = function()
+    local writable = Writable()
+    local ask = Pref("askBeforeJoin", true)
+    card.AskJoin:SetChecked(ask)
+    card.AutoGuild:SetChecked(Pref("autoAcceptGuildmates", false))
+    card.SwitchToasts:SetChecked(Pref("switchToasts", true))
+    SetUsable(card.AskJoin, writable)
+    SetUsable(card.AutoGuild, writable and ask)
+    SetUsable(card.SwitchToasts, writable)
+
+    local entry, names = Entry(), {}
+    if entry and type(entry.never) == "table" then
+      for name, on in pairs(entry.never) do
+        if on and type(name) == "string" then names[#names + 1] = name end
+      end
+    end
+    table.sort(names)
+    for i, name in ipairs(names) do
+      local row = card.BlockedRows[i] or NewRow(i)
+      row.leader = name
+      row.Name:SetText(W.StripEscapes(name))
+      row.Unblock:SetEnabled(writable)
+      row:Show()
+    end
+    for i = #names + 1, #card.BlockedRows do
+      card.BlockedRows[i].leader = nil
+      card.BlockedRows[i]:Hide()
+    end
+    empty:SetShown(#names == 0)
+    list.ScrollChild:SetHeight(math.max(1, #names * BLOCK_ROW_H))
+    list:EnableMouseWheel(#names * BLOCK_ROW_H > BLOCK_LIST_H)     -- a short list leaves the wheel to the pane
+    list:UpdateRail()
+  end
+
+  body:HookScript("OnShow", function() Refresh() end)
+  if PRM and PRM.Toasts and PRM.Toasts.listeners then
+    PRM.Toasts.listeners[function(event) if event == "tray" then Refresh() end end] = true
+  end
+  card.RefreshRaidPrefs = Refresh
+  Refresh()
+end
+
+-- CDKP-036 (AD-42 §6.5, BR-36.7): the clickable context pill in the TabMenu page header, left of the Collapse pill,
+-- while this tab is shown. The proxy lets the pill measure the header as a title bar.
+local function CreateTabPill(tab4)
+  local menu = CommDKP.UIConfig and CommDKP.UIConfig.TabMenu
+  local header = menu and menu.Header
+  if not header then return nil end
+  local pill = W.CreateContextPill(header, { clickable = true })
+  local collapse = menu.CollapseBtn
+  if collapse then pill:SetPoint("RIGHT", collapse, "LEFT", -6, 0)
+  else pill:SetPoint("RIGHT", header, "RIGHT", -34, 0) end
+  pill.cdkpWin = {
+    TitleLabel = header.Title, CloseButton = collapse,
+    GetWidth = function() local w = header:GetWidth(); return (w and w > 0) and w or menu:GetWidth() end,   -- not laid out yet
+    GetRight = function() local r = header:GetRight(); return r and (r - 26) end,
+    GetFrameLevel = function() return header:GetFrameLevel() end,
+  }
+  tab4.ContextPill = pill
+  return pill
+end
+
+-- Pill and isolation note follow the active team. The main window already carries the tint, so the pane adds none.
+-- relayout(offset) moves the card stack; a Guild-only character never triggers it (AC-36.11).
+local function BindTabContext(tab4, relayout)
+  local PRM = CommDKP.PRM
+  if not (PRM and W.CreateContextPill and CommDKP.Theme) then return end
+  local note = W.CreateText(tab4, "caption", nil, "LEFT", "textMuted")
+  note:SetPoint("TOPLEFT", tab4, "TOPLEFT", 6, -2)
+  note:SetWidth(OPT_CARD_W - 12)
+  if note.SetWordWrap then note:SetWordWrap(false) end
+  note:Hide()
+  tab4.ScopeNote = note
+  local pill = CreateTabPill(tab4)
+  local noted = false
+  local function Paint()
+    local ctx = PRM:GetActiveContext()
+    local prm = PRM:IsPRMContext(ctx) and true or false
+    if prm then note:SetText(W.SafeText(CommDKP:SettingsScopeNote(ctx))) end
+    note:SetShown(prm)
+    if noted ~= prm then
+      noted = prm
+      relayout(prm and SCOPE_NOTE_H or 0)
+    end
+    if pill then
+      if tab4:IsShown() and (prm or (W.HasCommunityTeams() and IsInGuild())) then pill:SetTeam(ctx)  -- RC-2
+      else pill:SetTeam(nil) end
+    end
+  end
+  tab4:HookScript("OnShow", Paint)
+  tab4:HookScript("OnHide", function() if pill then pill:SetTeam(nil) end end)
+  CommDKP.Theme:Register(note, Paint)
+end
+
 function CommDKP:Options()
   local default = {}
   CommDKP.ConfigTab4.default = default;
@@ -152,10 +333,12 @@ function CommDKP:Options()
   -- UX §12.3.5: the pane is a stack of 534 px cards (the 14 px lane on the right holds the pane rail). No in-pane
   -- heading (Q7). Only the groups that exist for this user (officer / mode) get a card, so the stack closes up.
   local tab4 = CommDKP.ConfigTab4
-  local stackY = 0
+  local stackY, scopeH = 0, 0             -- scopeH: room above the stack for the CDKP-036 isolation note
+  local stack = {}
   local function NextCard(title, h)
     local card = W.CreateCard(tab4, title, OPT_CARD_W, h)
     card:SetPoint("TOPLEFT", tab4, "TOPLEFT", 0, -stackY)
+    stack[#stack + 1] = { card = card, y = stackY }
     stackY = stackY + h + W.GUT
     return card, card.Body
   end
@@ -1365,27 +1548,41 @@ function CommDKP:Options()
     local footer = tab4.OptionsFooterFrame
     if not footer then return end
     footer:ClearAllPoints()
-    footer:SetPoint("TOPLEFT", tab4, "TOPLEFT", 0, -stackY)
-    tab4:SetHeight(math.max(482, stackY))      -- §12.3.5: ~1031 px of cards in a 482 px viewport
+    footer:SetPoint("TOPLEFT", tab4, "TOPLEFT", 0, -(stackY + scopeH))
+    tab4:SetHeight(math.max(482, stackY + scopeH))      -- §12.3.5: ~1031 px of cards in a 482 px viewport
+  end
+  local function ShiftStack(offset)
+    scopeH = offset
+    for _, slot in ipairs(stack) do
+      slot.card:SetPoint("TOPLEFT", tab4, "TOPLEFT", 0, -(slot.y + scopeH))
+    end
+    PlaceFooter()
   end
 
   -- CDKP-033 (AD-39 §2): Community Teams accent card. Built last, shown to every user in both modes (a taste setting).
   local Theme = CommDKP.Theme
   local accentCard, PaintAccentRow
   if Theme and not tab4.CommunityTeamsCard then
-    local card, body = NextCard(L["PRMCARD_TITLE"] or "Community Teams", ACCENT_CARD_H)
-    local cardTopY = stackY - ACCENT_CARD_H - W.GUT
+    local card, body = NextCard(L["PRMCARD_TITLE"] or "Community Teams", ACCENT_CARD_H + RAID_SECTION_H)
+    local cardTopY = stackY - ACCENT_CARD_H - RAID_SECTION_H - W.GUT
     tab4.CommunityTeamsCard, accentCard = card, card
+    BuildRaidPrefs(card, body)
+
+    local accentTop = CreateFrame("Frame", nil, body)          -- the accent row starts below the raid rows
+    accentTop:SetHeight(1)
+    accentTop:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -RAID_SECTION_H)
+    accentTop:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -RAID_SECTION_H)
+    body.AccentTop = accentTop
 
     local label = W.CreateText(body, "label", L["PRMACCENT_LABEL"] or "Accent Color", "LEFT")
-    label:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -8)
+    label:SetPoint("TOPLEFT", accentTop, "TOPLEFT", 9, -8)
     local scope = W.CreateText(body, "caption", L["PRMACCENT_SCOPE"] or "Account-wide · never synced", "RIGHT", "textMuted")
-    scope:SetPoint("TOPRIGHT", body, "TOPRIGHT", -9, -8)
+    scope:SetPoint("TOPRIGHT", accentTop, "TOPRIGHT", -9, -8)
 
     local function CreateSwatch(index, short, tooltip, onClick)
       local btn = CreateFrame("Button", nil, body)
       btn:SetSize(28, 28)
-      btn:SetPoint("TOPLEFT", body, "TOPLEFT", 21 + 62 * index, -28)
+      btn:SetPoint("TOPLEFT", accentTop, "TOPLEFT", 21 + 62 * index, -28)
       btn.Fill = btn:CreateTexture(nil, "BACKGROUND")
       btn.Fill:SetAllPoints()
       btn.Edges = CommDKP:CreatePixelBorder(btn, SWATCH_EDGE)
@@ -1443,11 +1640,11 @@ function CommDKP:Options()
 
     card.ResetButton = W.CreateButton(body, L["RESET"] or "Reset", function() Theme:Reset() end, { width = 68 })
     card.ResetButton:SetSize(68, 22)
-    card.ResetButton:SetPoint("TOPLEFT", body, "TOPLEFT", 449, -31)
+    card.ResetButton:SetPoint("TOPLEFT", accentTop, "TOPLEFT", 449, -31)
 
     local warn = W.CreateWarnNote(body, L["PRMACCENT_GOLDWARN"] or "This is close to Guild gold. The banner and Context Bar still mark Community Teams.")
     warn:SetWidth(ACCENT_NOTE_W)
-    warn:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -86)
+    warn:SetPoint("TOPLEFT", accentTop, "TOPLEFT", 9, -86)
     warn:Hide()
     card.GoldWarn = warn
 
@@ -1456,15 +1653,15 @@ function CommDKP:Options()
     local note = W.CreateText(body, "caption", L["PRMACCENT_FOOTER"] or "Changes repaint live, no /reload. Guild Mode, pips and status colours never change.", "LEFT", "textMuted")
     if note.SetWordWrap then note:SetWordWrap(true) end
     note:SetWidth(ACCENT_NOTE_W)
-    note:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -104)
+    note:SetPoint("TOPLEFT", accentTop, "TOPLEFT", 9, -104)
     card.FootNote = note
 
     local function SetWarn(owner, on)
-      local h = on and ACCENT_CARD_WARN_H or ACCENT_CARD_H
+      local h = RAID_SECTION_H + (on and ACCENT_CARD_WARN_H or ACCENT_CARD_H)
       owner.GoldWarn:SetShown(on)
       if on then owner.GoldWarn:Fit() end
       owner.FootNote:ClearAllPoints()
-      owner.FootNote:SetPoint("TOPLEFT", owner.Body, "TOPLEFT", 9, on and -142 or -104)
+      owner.FootNote:SetPoint("TOPLEFT", owner.Body.AccentTop, "TOPLEFT", 9, on and -142 or -104)
       owner:SetHeight(h)
       stackY = cardTopY + h + W.GUT
       PlaceFooter()
@@ -1504,5 +1701,6 @@ function CommDKP:Options()
   CommDKP.ConfigTab4.OptionsFooterFrame:SetSize(OPT_CARD_W, 1);
   PlaceFooter()
   if accentCard then Theme:Register(accentCard, PaintAccentRow) end   -- paints now; relayout needs the footer
+  BindTabContext(tab4, ShiftStack)
 
 end

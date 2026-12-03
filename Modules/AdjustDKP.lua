@@ -160,6 +160,31 @@ local function DecayDKP(amount, deductionType, GetSelections)
 	}
 end
 
+-- AD-42 §6.5: the popout belongs to the timer's team: the one this client runs, else the context captured while a
+-- local or mirrored timer last ran (the context is locked then, so the active one is the timer's), else (nil) active.
+local function PopoutContext(f)
+	local PRM = CommDKP.PRM
+	local teamId = PRM.Raid and PRM.Raid.timerTeam
+	local ctx = teamId and PRM:TeamContext(teamId)
+	if not ctx and (core.RaidInProgress or core.RaidInPause) then ctx = PRM:GetActiveContext() end
+	if ctx then f.cdkpTimerCtx = ctx end
+	return f.cdkpTimerCtx
+end
+
+-- Repaints only when the timer's team changed; a hidden popout just records it.
+local function SyncPopoutContext(f)
+	local PRM = CommDKP.PRM
+	local ctx = PopoutContext(f) or PRM:GetActiveContext()
+	if f:IsShown() and not PRM:SameContext(ctx, f.cdkpTeamCtx) then W.RepaintWindowTeam(f) end
+end
+
+-- AD-42 §6.6 (BR-36.12): 190 wide; the context pill takes a second row and the window grows 24 while it shows.
+local function BindPopoutContext(f)
+	W.BindWindowTeam(f, PopoutContext, { pillRow = true })
+	local Raid = CommDKP.PRM and CommDKP.PRM.Raid
+	if Raid and Raid.listeners then Raid.listeners[function() SyncPopoutContext(f) end] = true end
+end
+
 local function RaidTimerPopout_Create()
 	if not CommDKP.RaidTimerPopout then
 
@@ -196,12 +221,45 @@ local function RaidTimerPopout_Create()
 			elapsedSinceSync = elapsedSinceSync + (elapsed or 0)
 			if elapsedSinceSync < 0.5 then return end
 			elapsedSinceSync = 0
+			SyncPopoutContext(f)
 			local src = CommDKP.ConfigTab2.RaidTimerContainer and CommDKP.ConfigTab2.RaidTimerContainer.Bonus
 			if src then f.Bonus:SetText(W.SafeText(src:GetText())) end
 		end)
+		BindPopoutContext(f)
 	else
 		CommDKP.RaidTimerPopout:Show()
 	end
+end
+
+-- AD-42 §6.4 / §6.5 (AC-36.8): the mismatch band covers the page-header row while this tab is shown; no card moves.
+-- It is a child of TabMenu, not of the tab: the pane is a scroll child, which would clip anything above it.
+local function BindTabBand(tab)
+	local menu = CommDKP.UIConfig and CommDKP.UIConfig.TabMenu
+	local header = menu and menu.Header
+	if not header then return end
+	local band = W.CreateMismatchBand(menu)
+	tab.MismatchBand = band
+	band:SetPoint("TOPLEFT", header, "TOPLEFT", 4, -6)
+	band:SetPoint("TOPRIGHT", header, "TOPRIGHT", -4, -6)
+	if band.SetFrameLevel and header.GetFrameLevel then band:SetFrameLevel((header:GetFrameLevel() or 0) + 5) end
+	band:EnableMouse(true)                       -- the covered header controls take no clicks
+	local function Update()
+		if tab:IsShown() then band:Update() else band:Toggle(false) end
+	end
+	band.Switch:HookScript("OnClick", Update)
+	tab:HookScript("OnShow", Update)
+	tab:HookScript("OnHide", function() band:Toggle(false) end)
+	local Raid = CommDKP.PRM and CommDKP.PRM.Raid
+	if Raid and Raid.listeners then Raid.listeners[Update] = true end
+	local poll, waited = CreateFrame("Frame", nil, tab), 0
+	poll.cdkpNoTint = true
+	poll:SetScript("OnUpdate", function(_, elapsed)
+		waited = waited + (elapsed or 0)
+		if waited < 1 then return end
+		waited = 0
+		Update()
+	end)
+	if CommDKP.Theme then CommDKP.Theme:Register(poll, Update) end     -- mode and team switches refresh the theme
 end
 
 function CommDKP:AdjustDKPTab_Create()
@@ -453,7 +511,7 @@ function CommDKP:AdjustDKPTab_Create()
 				end
 			end
 			StaticPopupDialogs["ADJUST_DKP"] = {
-				text = selected,
+				text = CommDKP:NameTeamInConfirm(selected, nil, true),   -- AD-42 §7.2: names a Community Team
 				button1 = L["YES"],
 				button2 = L["NO"],
 				OnAccept = function()
@@ -561,7 +619,7 @@ function CommDKP:AdjustDKPTab_Create()
 		selected = L["CONFIRMDECAY"].." "..SelectedToggle.." "..L["DKPENTRIESBY"].." "..CommDKP.ConfigTab2.decayDKP:GetNumber().."%%";
 
 			StaticPopupDialogs["ADJUST_DKP"] = {
-				text = selected,
+				text = CommDKP:NameTeamInConfirm(selected, nil, true),
 				button1 = L["YES"],
 				button2 = L["NO"],
 				OnAccept = function()
@@ -675,7 +733,7 @@ function CommDKP:AdjustDKPTab_Create()
 				end
 				if core.DB.DKPBonus.GiveRaidStart and self:GetText() ~= L["CONTINUERAID"] then
 					StaticPopupDialogs["START_RAID_BONUS"] = {
-						text = L["RAIDTIMERBONUSCONFIRM"],
+						text = CommDKP:NameTeamInConfirm(L["RAIDTIMERBONUSCONFIRM"], nil, true),
 						button1 = L["YES"],
 						button2 = L["NO"],
 						OnAccept = function()
@@ -723,7 +781,7 @@ function CommDKP:AdjustDKPTab_Create()
 					CommDKP:Print(L.GUILDLEFTRESUME or "You are no longer in a guild. The raid timer cannot be resumed; you can end it.")
 				end
 				StaticPopupDialogs["END_RAID"] = {
-					text = L["ENDCURRAIDCONFIRM"],
+					text = CommDKP:NameTeamInConfirm(L["ENDCURRAIDCONFIRM"], nil, true),
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
@@ -985,4 +1043,5 @@ function CommDKP:AdjustDKPTab_Create()
 	CommDKP.ConfigTab2.LayoutManualCard = LayoutManualCard
 	LayoutManualCard()
 	CommDKP.ConfigTab2:HookScript("OnShow", LayoutManualCard)
+	BindTabBand(CommDKP.ConfigTab2)
 end

@@ -10,6 +10,20 @@ local LibDeflate = LibStub:GetLibrary("LibDeflate")
 local DD = CommDKP.DD                     -- AD-16.3: selector protocol (CommDKPBroadcastPlayerDropDown)
 local W = CommDKP.Widgets
 
+-- CDKP-036 36I (AD-42 §6.5, RC-2): both broadcast windows act on Guild data only, whatever the active context is.
+local function GuildContext()
+	return CommDKP.PRM.GM_CTX
+end
+
+-- CDKP-036 MF-5: a Broadcast window (or its popup) left open across a switch into a Community Team must not act.
+local function RefusedInCommunityTeam()
+	local PRM = CommDKP.PRM
+	if not (PRM and PRM:IsPRMContext(PRM:GetActiveContext())) then return false end
+	if core.Broadcast and core.Broadcast:IsShown() then core.Broadcast:Hide() end
+	PRM:Trace("sync: broadcast is not available in a Community Team")
+	return true
+end
+
 function CommDKP_Profile_Create(player, dkp, gained, spent, teamIndex)
 	local _teamIndex = teamIndex or core.DB.defaults.CurrentTeam;
 	local tempName, tempClass
@@ -88,6 +102,7 @@ local function CommDKP_BroadcastFull_Status_Create()
 	f.status.Holder:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -20)
 	f.status.Holder:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, -20)
 	f.status.percentage = f.status.Text
+	if W.BindWindowTeam then W.BindWindowTeam(f, GuildContext) end    -- CDKP-036 36I: static Guild pill
 	return f
 end
 
@@ -123,6 +138,13 @@ local function CommDKP_BroadcastFull_Status()
 end
 
 function CommDKP_BroadcastFull_Init()
+	-- CDKP-036 36I (AD-42 RC-5): Full Broadcast / 2-week Merge are Guild-only; refuse if reached in a Community Team.
+	local PRM = CommDKP.PRM
+	if PRM and PRM:IsPRMContext(PRM:GetActiveContext()) then
+		PRM:Trace("sync: broadcast window is not available in a Community Team")
+		return
+	end
+
 	local PlayerList = {}
 	local player
 
@@ -202,6 +224,7 @@ function CommDKP_BroadcastFull_Init()
 	end
 
 	core.Broadcast.confirmButton:SetScript("OnClick", function()
+		if RefusedInCommunityTeam() then return end
 		local tempTable
 		local teams = CommDKP:GetTable(CommDKP_DB, false)["teams"];
 
@@ -245,6 +268,7 @@ function CommDKP_BroadcastFull_Init()
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
+						if RefusedInCommunityTeam() then return end
 						CommDKP.Sync:SendData("CommDKPAllTabs", tempTable, player)
 						core.Broadcast:Hide()
 						CommDKP:GetTable(CommDKP_DKPHistory, true).seed = 0
@@ -271,6 +295,7 @@ function CommDKP_BroadcastFull_Init()
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
+						if RefusedInCommunityTeam() then return end
 						CommDKP.Sync:SendData("CommDKPAllTabs", tempTable)
 						if IsInGuild() and CommDKP.SendSeedData then CommDKP:SendSeedData() end
 						core.Broadcast:Hide()
@@ -417,6 +442,8 @@ function CommDKP_BroadcastFull_Create()
 	W.StyleButton(f.confirmButton, "primary")
 	f.cancelButton = CommDKP:CreateButton("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0, L["CANCEL"]);
 	f.cancelButton:SetSize(120, W.H)
+
+	if W.BindWindowTeam then W.BindWindowTeam(f, GuildContext) end    -- CDKP-036 36I: static Guild pill
 
 	return f
 end

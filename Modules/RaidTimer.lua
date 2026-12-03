@@ -11,6 +11,37 @@ local SecondCount = 0;
 local StartAwarded = false;
 local StartBonus = 0;
 local totalAwarded = 0;
+local remote = false;			-- AD-42 §5.1: true only while ApplyRemoteRaidTimer runs; the hooks below never send then
+
+-- AD-42 §5.1: a start, pause or stop made on this client. Community Team: one RTIMER message plus the claim.
+-- Guild: the claim is recorded in session memory only (v1.0.0 wire is untouched). mirrored: driven by another client.
+local function TimerHook(op, mirrored, el, aw)
+	local PRM = CommDKP.PRM
+	local Raid = PRM and PRM.Raid
+	if not Raid then return end
+	if remote or mirrored then
+		if op == "stop" then
+			Raid.timerTeam = nil
+			if remote then		-- Community Team only: a mirrored Guild stop leaves the claim alone
+				local ctx = PRM:GetExecContext()
+				if PRM:IsPRMContext(ctx) then Raid:ReleaseIf(ctx.teamId) end
+			end
+		end
+		return
+	end
+	local ctx = PRM:GetExecContext()
+	if PRM:IsPRMContext(ctx) then
+		Raid:SendTimer(op, { el = math.floor(el), aw = aw })
+		if op == "start" then
+			Raid:Claim(ctx.teamId)
+		elseif op == "stop" then
+			Raid.timerTeam = nil
+			Raid:Release()
+		end
+	elseif op ~= "pause" then
+		Raid:NoteGMClaim(CommDKP:GetPlayerName(), op)
+	end
+end
 
 local function SecondsToClock(seconds)
   local seconds = tonumber(seconds)
@@ -120,7 +151,22 @@ local function AwardRaid(amount, reason)
 	}
 end
 
-function CommDKP:StopRaidTimer()
+-- F-2 (AD-42 §5.5): in a Community Team the raid leader's bonus always reaches GateCommit, so an archived team
+-- prints that it was held. Guild: unchanged, timer.run only.
+local function LeaderMayCommit()
+	if CommDKP:CanManage("timer.run") then return true end
+	local PRM = CommDKP.PRM
+	return PRM ~= nil and PRM:IsPRMContext(PRM:GetActiveContext())
+end
+
+-- nil unless the timer is running: what a sync message reports.
+function CommDKP:RaidTimerState()
+	if not core.RaidInProgress then return nil end
+	return { el = math.floor(timer), aw = totalAwarded }
+end
+
+function CommDKP:StopRaidTimer(mirrored)
+	local el, aw = timer, totalAwarded
 	if CommDKP.RaidTimer then
 		CommDKP.RaidTimer:SetScript("OnUpdate", nil)
 	end
@@ -143,7 +189,7 @@ function CommDKP:StopRaidTimer()
 	if not CommDKP:GuildCommitAllowed() and core.DB.DKPBonus.GiveRaidEnd then   -- AD-40 C18: no guild, no completion bonus
 		CommDKP:Print((L.GUILDLEFTREFUSED or "You are no longer in a guild. Guild DKP was not changed: %s."):format(tostring(core.DB.DKPBonus.CompletionBonus).." DKP completion bonus"))
 		totalAwarded = 0;
-	elseif IsInRaid() and CommDKP:CheckRaidLeader() and CommDKP:CanManage("timer.run") then
+	elseif IsInRaid() and CommDKP:CheckRaidLeader() and LeaderMayCommit() then
 		if core.DB.DKPBonus.GiveRaidEnd then -- Award Raid Completion Bonus
 			AwardRaid(core.DB.DKPBonus.CompletionBonus, L["RAIDCOMPLETIONBONUS"])
 			totalAwarded = totalAwarded + tonumber(core.DB.DKPBonus.CompletionBonus);
@@ -157,9 +203,10 @@ function CommDKP:StopRaidTimer()
 		end
 		totalAwarded = 0;
 	end
+	TimerHook("stop", mirrored, el, aw)		-- after the completion bonus: it is judged while the claim stands
 end
 
-function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCount, syncAward)
+function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCount, syncAward, mirrored)
 	local increment;
 	
 	CommDKP.RaidTimer = CommDKP.RaidTimer or CreateFrame("StatusBar", nil, UIParent)
@@ -193,9 +240,11 @@ function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCou
 			CommDKP.RaidTimerPopout.Output:SetText(CommDKP.ConfigTab2.RaidTimerContainer.Output:GetText())
 			core.RaidInProgress = false
 			core.RaidInPause = true
+			TimerHook("pause", mirrored, timer, totalAwarded)
 			return;
 		end
-		if IsInRaid() and CommDKP:CheckRaidLeader() and not pause and CommDKP:CanManage("timer.run") then
+		TimerHook("start", mirrored, timer, totalAwarded)		-- before the on-time bonus: the claim covers it
+		if IsInRaid() and CommDKP:CheckRaidLeader() and not pause and LeaderMayCommit() then
 			if not StartAwarded and core.DB.DKPBonus.GiveRaidStart then -- Award On Time Bonus
 				AwardRaid(core.DB.DKPBonus.OnTimeBonus, L["ONTIMEBONUS"])
 				StartBonus = core.DB.DKPBonus.OnTimeBonus;
@@ -252,7 +301,8 @@ function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCou
 		if SecondCount >= 60 then						-- counds minutes past toward interval
 			SecondCount = 0;
 			MinuteCount = MinuteCount + 1;
-			if CommDKP:GuildCommitAllowed() then          -- AD-40 C13b: no guild, no channel to send on
+			local PRM = CommDKP.PRM                       -- BR-36.11: a Community Team sends nothing per minute
+			if CommDKP:GuildCommitAllowed() and not (PRM and PRM:IsPRMContext(PRM:GetExecContext())) then  -- AD-40 C13b: no guild, no channel
 				CommDKP.Sync:SendData("CommDKPRaidTime", "sync "..timer.." "..SecondCount.." "..MinuteCount.." "..totalAwarded)
 			end
 			--print("Minute has passed!!!!")
@@ -269,4 +319,105 @@ function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCou
 			end
 		end
 	end)
+end
+
+------------------------------------------------
+-- AD-42 §5.1: another officer's Community Team timer (RTIMER; Shell has checked the team and the sender)
+------------------------------------------------
+-- The local counters at elapsed seconds into a timer whose interval is du seconds (0: no interval bonus).
+local function Seek(elapsed, du)
+	local increment = math.floor(du / 60)
+	timer = elapsed
+	SecondTracker = 0
+	SecondCount = math.floor(elapsed % 60)
+	MinuteCount = increment > 0 and (math.floor(elapsed / 60) % increment) or 0
+end
+
+local function ShowClock(box)
+	local clock = timer >= 1 and SecondsToClock(math.floor(timer)) or "00:00:00"
+	box.Output:SetText("|cff00ff00"..clock.."|r")
+	CommDKP.RaidTimerPopout.Output:SetText("|cff00ff00"..clock.."|r")
+end
+
+-- The settings a v1.0.0 "start" carries; a field that was not sent leaves the local value alone.
+local function ApplySettings(box, x)
+	local increment = math.floor(x.du / 60)
+	box.interval:SetNumber(increment)
+	core.DB.modes.increment = increment
+	if x.ib then
+		box.bonusvalue:SetNumber(x.ib)
+		core.DB.DKPBonus.IntervalBonus = x.ib
+	end
+	if x.gs ~= nil then
+		box.StartBonus:SetChecked(x.gs)
+		core.DB.DKPBonus.GiveRaidStart = x.gs
+	end
+	if x.ge ~= nil then
+		box.EndRaidBonus:SetChecked(x.ge)
+		core.DB.DKPBonus.GiveRaidEnd = x.ge
+	end
+	if x.sb ~= nil then
+		box.StandbyInclude:SetChecked(x.sb)
+		core.DB.DKPBonus.IncStandby = x.sb
+	end
+end
+
+local function ShowAwarded(box, aw)
+	if not aw then return end
+	totalAwarded = aw
+	box.BonusHeader:Show()
+	box.Bonus:SetText((aw == 0 and "|cffff0000" or "|cff00ff00")..aw.."|r")
+end
+
+local function ApplyRemote(box, x)
+	if x.op == "stop" then
+		Seek(x.el, x.du)
+		ShowClock(box)
+		CommDKP:StopRaidTimer()				-- the completion bonus stays on the raid leader's own client
+		return
+	end
+
+	local elapsed = x.op == "pause" and x.el or math.max(0, GetServerTime() - x.st)
+	if x.op == "sync" and core.RaidInProgress then		-- already counting: only correct real drift
+		if math.abs(timer - elapsed) > 2 then
+			Seek(elapsed, x.du)
+			ShowClock(box)
+		end
+		return
+	end
+
+	ApplySettings(box, x)
+	if x.op == "start" then
+		local Raid = CommDKP.PRM and CommDKP.PRM.Raid
+		if Raid then Raid.timerTeam = nil end		-- the sender runs this timer now
+		Seek(elapsed, x.du)
+		ShowClock(box)
+		CommDKP:StartRaidTimer(false)				-- the raid leader's on-time bonus, as in v1.0.0
+	elseif x.op == "pause" then
+		Seek(elapsed, x.du)
+		ShowClock(box)
+		box.OutputHeader:Show()
+		CommDKP:StartRaidTimer(true)
+		if core.DB.DKPBonus.GiveRaidStart then StartAwarded = true end	-- a resume must not award it again
+	else											-- sync: join a running timer; nothing is awarded
+		Seek(0, x.du)
+		core.RaidInProgress = false
+		CommDKP:StartRaidTimer(nil, elapsed, elapsed % 60, 0, x.aw or 0)
+		Seek(elapsed, x.du)
+		core.RaidInProgress = true
+		core.RaidInPause = false
+		ShowClock(box)
+	end
+	ShowAwarded(box, x.aw)
+end
+
+-- Officers who may run the timer mirror it; everyone else ignores it, as v1.0.0 raiders do.
+function CommDKP:ApplyRemoteRaidTimer(x, from)
+	local box = CommDKP.ConfigTab2 and CommDKP.ConfigTab2.RaidTimerContainer
+	if not (box and type(x) == "table" and CommDKP:CanManage("timer.run")) then return false end
+	local was = remote
+	remote = true
+	local ok = xpcall(function() ApplyRemote(box, x) end, geterrorhandler())
+	remote = was
+	return ok
 end

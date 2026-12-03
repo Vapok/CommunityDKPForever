@@ -188,6 +188,19 @@ local function GenerateDKPTables(table, format)
 	CommDKPExportBoxEditBox:SetText(ExportString)
 end
 
+-- CDKP-036 (AD-42 §6.5, RC-6): Community Teams only, a window caption above the edit box names the team. It is never
+-- part of the exported string.
+local function PaintTeamLine(f, ctx)
+	local prm = CommDKP.PRM:IsPRMContext(ctx) and true or false
+	if prm then
+		f.TeamLine:SetText(W.SafeText((L["EXPORT_TEAMLINE"] or "Team: %s · Community Team"):format(CommDKP:ContextTeamName(ctx))))
+	end
+	f.TeamLine:SetShown(prm)
+	if (f.cdkpTeamLineShown == true) == prm then return end
+	f.cdkpTeamLineShown = prm
+	f.Output:SetPoint("TOPLEFT", f.OutputCard.Body, "TOPLEFT", 8, prm and -26 or -8)
+end
+
 function CommDKP:ExportBox_Show(text)
     if not CommDKPExportBox then
         -- UX §12.4.7 / AD-16.4: "window" chrome (700 x 600, floater, resizable). Format card + Output card + action row,
@@ -359,6 +372,15 @@ function CommDKP:ExportBox_Show(text)
 			CommDKPExportBoxEditBox:HighlightText()
 			CommDKPExportBoxEditBox:SetFocus()
 		end)
+
+        -- CDKP-036 (AD-42 §6.3 / §6.5): bound last, so the first tint pass sees every control.
+        f.TeamLine = W.CreateText(oBody, "caption", nil, "LEFT", "textMuted")
+        f.TeamLine:SetPoint("TOPLEFT", oBody, "TOPLEFT", 8, -8)
+        f.TeamLine:SetPoint("TOPRIGHT", oBody, "TOPRIGHT", -8, -8)
+        if f.TeamLine.SetWordWrap then f.TeamLine:SetWordWrap(false) end
+        f.TeamLine:Hide()
+        W.BindWindowTeam(f, function() return CommDKP.PRM:GetActiveContext() end, { clickable = true, onPaint = PaintTeamLine,
+            onCtxChange = function() if CommDKPExportBoxEditBox then CommDKPExportBoxEditBox:SetText("") end end })   -- MF-7: no stale export
     end
 
     if text then

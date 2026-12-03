@@ -333,7 +333,7 @@ local function CommDKPDeleteDKPEntry(index, header)
 
 	StaticPopupDialogs["CONFIRM_DELETE"] = {
 
-		text = confirm_string,
+		text = CommDKP:NameTeamInConfirm(confirm_string, nil, true),   -- AD-42 §7.2: names a Community Team
 		button1 = L["YES"],
 		button2 = L["NO"],
 		OnAccept = function()

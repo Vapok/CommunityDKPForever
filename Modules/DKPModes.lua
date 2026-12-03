@@ -42,6 +42,30 @@ function CommDKP:RefreshModesWindow()
 	return true
 end
 
+-- CDKP-036 (AD-42 §6.5): plain-text name of a Community Team context, for window captions.
+function CommDKP:ContextTeamName(ctx)
+	local team = ctx and CommDKP.PRM:ResolveTeam(ctx.teamId)
+	local name = team and team.meta and team.meta.name
+	name = name and W.StripEscapes(name)
+	if not name or name == "" then return L["PRMTEAMFALLBACK"] or "Community Team" end
+	return name
+end
+
+-- The isolation note shared by DKP Modes and the Options tab.
+function CommDKP:SettingsScopeNote(ctx)
+	return (L["SETTINGS_SCOPE_NOTE"] or "Settings for %s. Not shared with other teams."):format(CommDKP:ContextTeamName(ctx))
+end
+
+-- AD-42 §6.5: Community Teams only, a caption under the page header; the scroll region makes room for it.
+local function PaintScopeNote(f, ctx)
+	local prm = CommDKP.PRM:IsPRMContext(ctx) and true or false
+	if prm then f.ScopeNote:SetText(W.SafeText(CommDKP:SettingsScopeNote(ctx))) end
+	f.ScopeNote:SetShown(prm)
+	if (f.cdkpNoteShown == true) == prm then return end
+	f.cdkpNoteShown = prm
+	f.ScrollFrame:SetPoint("TOPLEFT", f.Content, "TOPLEFT", 0, prm and -60 or -42)
+end
+
 function CommDKP:DKPModesFrame_Create()
 
 	local f;
@@ -127,5 +151,17 @@ function CommDKP:DKPModesFrame_Create()
 		end
 	end)
 	CommDKP:RegisterFloater(f)   -- UX §10.1.3: after SetScript("OnHide"/"OnMouseDown") so the registry hooks survive
+
+	-- CDKP-036 (AD-42 §6.3 / §6.5): the window names and is tinted by the active team; its boxes follow a team change.
+	f.ScopeNote = W.CreateText(inset, "caption", nil, "LEFT", "textMuted")
+	f.ScopeNote:SetPoint("TOPLEFT", inset, "TOPLEFT", 4, -44)
+	f.ScopeNote:SetPoint("TOPRIGHT", inset, "TOPRIGHT", -4, -44)
+	if f.ScopeNote.SetWordWrap then f.ScopeNote:SetWordWrap(false) end
+	f.ScopeNote:Hide()
+	W.BindWindowTeam(f, function() return CommDKP.PRM:GetActiveContext() end, {
+		clickable = true,
+		onPaint = PaintScopeNote,
+		onCtxChange = function() CommDKP:RefreshModesWindow() end,
+	})
 	return f;
 end

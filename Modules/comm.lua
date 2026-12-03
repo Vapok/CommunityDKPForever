@@ -65,12 +65,13 @@ CommDKP.Sync.PRM_SEND_MAP = {
   CommDKPAddUsers = { op = "ROSTER_ADD" }, CommDKPDelUsers = { op = "ROSTER_DEL" }, CommDKPStand = { op = "STANDBY" },
   CommDKPDKPModes = { op = "SETTINGS", g = "modes" }, CommDKPMinBid = { op = "SETTINGS", g = "minbid" },
   CommDKPMaxBid = { op = "SETTINGS", g = "maxbid" },  CommDKPSetPrice = { op = "PRICE" },
-  CommDKPCommand = { live = "CMD" },   CommDKPRaidTime = { live = "RAIDTIME" }, CommDKPBidShare = { live = "BIDSHARE" },
+  CommDKPCommand = { live = "CMD" },   CommDKPBidShare = { live = "BIDSHARE" },
   CommDKPBossLoot = { live = "BOSSLOOT" }, CommDKPBCastMsg = { live = "MSG" }, CommDKPBidder = { live = "BID" },
   CommDKPZSumBank = { live = "ZSUMBANK" },
 }
 -- Not in the map (dropped in PRM, §2.8 "Disabled"): CommDKPAllTabs, CommDKPMerge, CommDKPPreBroad, CDKPWhitelist,
--- CommDKPTeams, CommDKPCurTeam. GM_ONLY_SEND (Talents, Roles, CDKProfileSend, Build, Seed, Query) still goes GM, unchanged.
+-- CommDKPTeams, CommDKPCurTeam. CommDKPRaidTime too (AD-42 §1.6): a Community Team timer goes out as LIVE RTIMER
+-- (RaidTimer.lua), never in the v1.0.0 strings. GM_ONLY_SEND (Talents, Roles, CDKProfileSend, Build, Seed, Query) still goes GM, unchanged.
 
 function CommDKP.Sync:OnEnable()
   CommDKP.Sync:RegisterComm("CommDKPDelUsers", CommDKP.Sync:OnCommReceived())      -- Broadcasts deleted users (archived users not on the DKP table)
@@ -1124,7 +1125,15 @@ end
 function CommDKP:BidderReceived(commObject, sender, distribution)
   if CommDKP:IsSelf(sender) then return end        -- our own echo; already handled by loopback
   if not (core.BidInProgress and core.IsOfficer) then return end
-  sender = CommDKP:ResolveRosterName(sender) or CommDKP:NormalizeName(sender) or sender   -- AD-15.2 rule
+  local PRM = CommDKP.PRM
+  -- AD-42 §4.1: a bid heard outside a running team auction's context (legacy traffic, re-entered under GM) is dropped
+  if PRM and core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx)
+    and not PRM:SameContext(core.AuctionCtx, PRM:GetExecContext()) then return end
+  if PRM and PRM:IsPRMContext(PRM:GetExecContext()) then
+    sender = PRM.Store.CanonicalName(sender) or sender   -- AD-42 §4.2: no guild-roster scan (B-21)
+  else
+    sender = CommDKP:ResolveRosterName(sender) or CommDKP:NormalizeName(sender) or sender   -- AD-15.2 rule
+  end
   -- AD-15.1: RAID/PARTY delivery is server-restricted to group members; only GUILD/WHISPER needs a roster check.
   local groupDist = distribution == "RAID" or distribution == "PARTY" or distribution == "INSTANCE_CHAT"
   if not groupDist and not GuildChannelOpen() and (IsInRaid() or IsInGroup()) then
@@ -1180,6 +1189,7 @@ function CommDKP:CommandReceived(commObject, sender)
       if not core.BidInterface then
         core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()  -- initiates bid window if it hasn't been created
       end
+      core.BidInterface.cdkpCtx = CommDKP.PRM and CommDKP.PRM:GetExecContext() or nil   -- AD-42 §4.1: whose auction
       if core.DB.defaults.AutoOpenBid and not core.BidInterface:IsShown() then  -- toggles bid window if option is set to
         CommDKP:BidInterface_Toggle()
       end
@@ -1205,6 +1215,10 @@ end
 function CommDKP:RaidTimeReceived(commObject, sender)
   if CommDKP:IsSelf(sender) or type(commObject) ~= "table" or type(commObject.Data) ~= "string" then return end
   local command, args = strsplit(",", commObject.Data);
+  -- AD-42 §5.2: a validated Guild officer's start / stop is a raid claim (session memory only, no side effect here)
+  if CommDKP.PRM and CommDKP.PRM.Raid and (command == "start" or command == "stop") and CommDKP:ValidateSender(sender) then
+    CommDKP.PRM.Raid:NoteGMClaim(sender, command)
+  end
   local isSync = type(command) == "string" and strfind(command, "sync", 1) ~= nil
   -- AD-36.5.4 (BR-28.15): "start" (also resume) always moves the receiver to the raid's team, officers and raiders alike
   -- (ruling 1); "sync" only when it differs (ruling 2 / CM-22: no per-minute redraw or meta burst); nothing else switches.
@@ -1245,9 +1259,9 @@ function CommDKP:RaidTimeReceived(commObject, sender)
         core.DB.DKPBonus.IncStandby = arg6;
       end
 
-      CommDKP:StartRaidTimer(arg1)
+      CommDKP:StartRaidTimer(arg1, nil, nil, nil, nil, true)    -- AD-42 §2.3: mirrored, never this client's claim
     elseif command == "stop" then
-      CommDKP:StopRaidTimer()
+      CommDKP:StopRaidTimer(true)
     elseif isSync then
       local _, syncTimer, syncSecondCount, syncMinuteCount, syncAward = strsplit(" ", command, 5)
       CommDKP:StartRaidTimer(nil, syncTimer, syncSecondCount, syncMinuteCount, syncAward)
@@ -1316,7 +1330,15 @@ function CommDKP:BossLootSend(prefix, commObject, channel)
 end
 
 
+local bossLootSeq = 0
+
 function CommDKP:BossLootReceived(commObject)
+
+  -- AD-42 §4.4 (B-9): item loads can finish after a team's replay scope has closed
+  local PRM = CommDKP.PRM
+  local teamCtx = PRM and PRM:IsPRMContext(PRM:GetExecContext()) and PRM:GetExecContext() or nil
+  bossLootSeq = bossLootSeq + 1
+  local seq = bossLootSeq
 
   local lootList = {};
   core.DB.bossargs.LastKilledBoss = commObject.Data.boss;
@@ -1326,6 +1348,7 @@ function CommDKP:BossLootReceived(commObject)
     item:ContinueOnItemLoad(function()
       local icon = item:GetItemIcon()
       table.insert(lootList, {icon=icon, link=item:GetItemLink()})
+      if teamCtx and seq == bossLootSeq then PRM:WithContext(teamCtx, CommDKP.LootTable_Set, CommDKP, lootList) end
     end);
   end
   CommDKP:LootTable_Set(lootList)

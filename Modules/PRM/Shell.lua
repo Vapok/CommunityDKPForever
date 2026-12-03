@@ -135,6 +135,7 @@ local LIVE = {
 		function(obj) CommDKP:ZSumBankReceived(obj) end },
 	MSG = { IsChatLine, function(obj) CommDKP:Print(obj.Data) end },
 }
+Shell.LIVE = LIVE                                             -- AD-42 §2.9: later modules add their live codes
 
 -- Anyone in the group may bid; everything else drives other clients and needs a current officer.
 local function MayReplay(team, lk, from, dist)
@@ -204,7 +205,8 @@ function Shell:OnMessage(prefix, env, sender, dist)
 		return false
 	end
 
-	PRM.Trust:NoteHeard(env.t, from)
+	-- a join request comes from a non-member: it is no sign that a teammate is online
+	if env.k ~= "JOINREQ" then PRM.Trust:NoteHeard(env.t, from) end
 	if env.rv > team.roles.rv then PRM.Trust:NoteRolesBehind(env.t, env.rv) end
 
 	local handler = rawget(self.HANDLERS, env.k)

@@ -664,7 +664,7 @@ function CommDKP:ManageEntries()
 					selected = selected.."?"
 
 					StaticPopupDialogs["REMOVE_ENTRIES"] = {
-					text = selected,
+					text = CommDKP:NameTeamInConfirm(selected, nil, true),   -- AD-42 §7.2: names a Community Team
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
@@ -704,7 +704,7 @@ function CommDKP:ManageEntries()
 		CommDKP.ConfigTab3.reset_previous_dkp:SetScript("OnClick",
 			function ()	
 				StaticPopupDialogs["RESET_PREVIOUS_DKP"] = {
-					text = L["RESETPREVCONFIRM"],
+					text = CommDKP:NameTeamInConfirm(L["RESETPREVCONFIRM"], nil, true),   -- AD-42 §7.2: names a Community Team
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
@@ -892,7 +892,7 @@ function CommDKP:ManageEntries()
 		CommDKP.ConfigTab3.CleanList:SetScript("OnClick", 
 			function()
 				StaticPopupDialogs["PURGE_CONFIRM"] = {
-					text = L["PURGECONFIRM"],
+					text = CommDKP:NameTeamInConfirm(L["PURGECONFIRM"], nil, true),   -- AD-42 §7.2: names a Community Team
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()

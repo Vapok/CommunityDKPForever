@@ -41,8 +41,17 @@ local HANDLERS = Shell.HANDLERS
 ------------------------------------------------
 -- AD-38 §9.3: officer-direct acceptance
 ------------------------------------------------
--- An author delivers their own op; anyone else's only counts when a current officer relays it.
--- Whether the author was allowed to write it is Trust:Classify's question.
+-- AD-38 §15 MF-3: the cutoff pins only a sequence number, so a revoked author could still sign a different op at or
+-- below it. true if op is such an op from an author who is not a current officer.
+local function RewritesRevoked(team, author, s)
+	if PRM.Trust:IsOfficerNow(team, author) then return false end
+	local c = team.roles.cutoffs and team.roles.cutoffs[author]
+	return c ~= nil and not IsSecret(s) and type(s) == "number" and s <= c.s
+end
+
+-- An author delivers their own op; anyone else's only counts when a current officer relays it. A revoked author's
+-- ops up to the cutoff are taken from a relay only. Whether the author was allowed to write it is Trust:Classify's
+-- question.
 HANDLERS.OP = function(team, env, from)
 	local op = env.d
 	local author = op.a
@@ -54,6 +63,9 @@ HANDLERS.OP = function(team, env, from)
 			return false
 		end
 		via = from
+	elseif RewritesRevoked(team, author, op.s) then
+		PRM:Trace("shell: op at or below the cutoff sent by its revoked author dropped")
+		return false
 	end
 	local result, why = PRM.Ops:Ingest(env.t, op, via)
 	if result == "invalid" then PRM:Trace("shell: op refused (%s)", tostring(why)) end

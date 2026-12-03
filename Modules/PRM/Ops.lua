@@ -530,12 +530,6 @@ function Ops:Ingest(teamId, op, via)
 	record._d = via == nil
 	record._via = via
 
-	-- AD-38 §15 MF-1: only an author who held the permission may move the clock, and only until the next rebuild
-	local verdict = self:Classify(team, record)
-	if verdict == "apply" or verdict == "quarantine" then
-		team.lamport = math.max(team.lamport or 0, op.L)
-	end
-
 	local chain = team.log[op.a]
 	if not chain then
 		chain = {}
@@ -554,6 +548,11 @@ function Ops:Ingest(teamId, op, via)
 		result = "equiv_replaced"
 	end
 	chain[op.s] = record
+	-- AD-38 §15 MF-1b: only a newly stored op that applies may move the clock. A dup schedules no rebuild, and a
+	-- quarantined or rejected op is not part of the fold, so neither may leave a value behind.
+	if self:Classify(team, record) == "apply" then
+		team.lamport = math.max(team.lamport or 0, record.L)
+	end
 	self:ScheduleMaterialize(teamId)
 	return result
 end

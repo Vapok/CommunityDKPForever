@@ -40,6 +40,7 @@ Modules/CommGate.lua
 Modules/Standby.lua
 Modules/Bidding.lua
 CommunityDKP.lua
+Modules/PRM/GuildState.lua
 Modules/PRM/ContextBar.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua

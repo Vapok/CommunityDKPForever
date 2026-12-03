@@ -310,7 +310,7 @@ local function IsKnownContext(self, ctx)
 	return type(ctx) == "table" and ctx.mode == "PRM" and self._ctxCache[ctx.teamId] == ctx
 end
 
--- ok, reason. Every check runs before any mutation. opts is reserved (nothing is read in E1).
+-- ok, reason. Every check runs before any mutation. opts.persist is read; false = do not write entry.mode/active.
 function PRM:SwitchContext(newCtx, opts)
 	if not IsKnownContext(self, newCtx) then return false, "invalid_ctx" end
 	local active = self:GetActiveContext()
@@ -333,7 +333,7 @@ function PRM:SwitchContext(newCtx, opts)
 	if not self:IsPRMContext(active) then core.GMIsOfficer = core.IsOfficer end
 	self:_Apply(newCtx)
 	self._active = newCtx
-	if entry then
+	if entry and not (opts and opts.persist == false) then  -- AD-40 R40-2: fallbacks and login restore never persist
 		entry.mode = newCtx.mode
 		if toPRM then entry.active = newCtx.teamId end     -- GM keeps "active" as the last PRM team
 	end

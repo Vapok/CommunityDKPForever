@@ -15,6 +15,15 @@ local function GuildContext()
 	return CommDKP.PRM.GM_CTX
 end
 
+-- CDKP-036 MF-5: a Broadcast window (or its popup) left open across a switch into a Community Team must not act.
+local function RefusedInCommunityTeam()
+	local PRM = CommDKP.PRM
+	if not (PRM and PRM:IsPRMContext(PRM:GetActiveContext())) then return false end
+	if core.Broadcast and core.Broadcast:IsShown() then core.Broadcast:Hide() end
+	PRM:Trace("sync: broadcast is not available in a Community Team")
+	return true
+end
+
 function CommDKP_Profile_Create(player, dkp, gained, spent, teamIndex)
 	local _teamIndex = teamIndex or core.DB.defaults.CurrentTeam;
 	local tempName, tempClass
@@ -215,6 +224,7 @@ function CommDKP_BroadcastFull_Init()
 	end
 
 	core.Broadcast.confirmButton:SetScript("OnClick", function()
+		if RefusedInCommunityTeam() then return end
 		local tempTable
 		local teams = CommDKP:GetTable(CommDKP_DB, false)["teams"];
 
@@ -258,6 +268,7 @@ function CommDKP_BroadcastFull_Init()
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
+						if RefusedInCommunityTeam() then return end
 						CommDKP.Sync:SendData("CommDKPAllTabs", tempTable, player)
 						core.Broadcast:Hide()
 						CommDKP:GetTable(CommDKP_DKPHistory, true).seed = 0
@@ -284,6 +295,7 @@ function CommDKP_BroadcastFull_Init()
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
+						if RefusedInCommunityTeam() then return end
 						CommDKP.Sync:SendData("CommDKPAllTabs", tempTable)
 						if IsInGuild() and CommDKP.SendSeedData then CommDKP:SendSeedData() end
 						core.Broadcast:Hide()

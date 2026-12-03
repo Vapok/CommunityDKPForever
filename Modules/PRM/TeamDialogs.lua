@@ -1,6 +1,7 @@
 --[[
 	CDKP-035 (AD-41 §3, §4): Community Teams dialogs. The shared tinted dialog factory (Esc and focus release, one
-	dialog at a time), the team code helpers and the Create Community Team dialog. Insecure frames only (combat-safe).
+	dialog at a time), the team code helpers, the Create Community Team dialog and Transfer Leadership (§7.4). Insecure
+	frames only (combat-safe).
 	Theme painters read their `owner` argument only (weak-key rule, Theme.lua). The Join dialog (§5.7) drives
 	PRM.Join and shows only what this client knows: a request is never reported as having arrived.
 --]]
@@ -21,6 +22,7 @@ local COPIED_SECONDS = 2
 local LABEL_MAX_W = 200
 local NO_ANSWER_SECONDS = 15
 local CODE_MAX_LETTERS = 128
+local TRANSFER_WORD = "TRANSFER"                               -- typed to confirm; deliberately not localized
 local BUCKET = "0"
 
 ------------------------------------------------
@@ -744,4 +746,126 @@ function Dialogs:OpenJoin()
 	f.serial = (f.serial or 0) + 1
 	Tick(f, f.serial)
 	f.Entry.Code:SetFocus()
+end
+
+------------------------------------------------
+-- AD-41 §7.4: Transfer Leadership (prm_08 A-C)
+------------------------------------------------
+local function CoLeaders(team)
+	local list = {}
+	for name, role in pairs(type(team.roles.officers) == "table" and team.roles.officers or {}) do
+		if role == "CO_LEADER" then list[#list + 1] = name end
+	end
+	table.sort(list)
+	return list
+end
+
+local function MayTransfer(teamId)
+	return CommDKP:CanManage("team.transfer", nil, PRM:TeamContext(teamId)) and true or false
+end
+
+local function TransferTyped(f)
+	return Trim(f.Transfer.Typed:GetText() or "") == TRANSFER_WORD
+end
+
+local function ValidateTransfer(f)
+	f.Transfer.Commit:SetEnabled(TransferTyped(f))
+end
+
+-- Every line that names the candidate. Choosing one asks for the word again.
+local function SetCandidate(f, candidate)
+	local form, team = f.Transfer, PRM:ResolveTeam(f.teamId)
+	if not team then return end
+	f.candidate = candidate
+	local who, me = W.SafeText(candidate), W.SafeText(CommDKP:GetPlayerName())
+	local name = W.StripEscapes(team.meta.name)
+	form.Question:SetText(string.format(L["CTEAM_TRANSFER_Q"] or "Make %s the new Leader of %s (Community Team)?", who, name))
+	form.Sub:SetText(string.format(L["CTEAM_TRANSFER_SUB"] or "\"%s\" · only Co-Leaders can be chosen", name))
+	form.Candidate:SetText(who)
+	form.B1:SetText(string.format(L["CTEAM_TRANSFER_B1"]
+		or "• %s becomes the Creator and owns officers, settings and the team's lifecycle.", who))
+	form.B2:SetText(string.format(L["CTEAM_TRANSFER_B2"] or "• You (%s) become a Co-Leader.", me))
+	form.B3:SetText(string.format(L["CTEAM_TRANSFER_B3"] or "• This is announced to the team and can only be undone by %s.", who))
+	form.Typed:SetText("")
+	ValidateTransfer(f)
+end
+
+-- The right to transfer and the candidate's role are checked again: both may have changed while the dialog was open.
+local function CommitTransfer(f)
+	if not TransferTyped(f) then return end
+	if InCombatLockdown() then
+		CommDKP:Print(L["CTEAM_COMBAT"] or "Not during combat. Try again after combat.")
+		return
+	end
+	local id, candidate = f.teamId, f.candidate
+	local team = PRM:ResolveTeam(id)
+	local ok, why = false, "no_team"
+	if team then
+		if not MayTransfer(id) then
+			why = "not_allowed"
+		elseif team.roles.officers[candidate] ~= "CO_LEADER" then
+			why = "not_co_leader"
+		else
+			ok, why = PRM.Trust:AuthorRoles(id, "TRANSFER", { to = candidate })
+		end
+	end
+	if not ok then
+		CommDKP:Print(string.format(L["CTEAM_ROLES_FAIL"] or "That change could not be made: %s.", tostring(why)))
+		return
+	end
+	f:Hide()
+	Dialogs:RefreshMainUI(id)
+end
+
+local function InitCandidates(f, level)
+	local team = f.teamId and PRM:ResolveTeam(f.teamId)
+	if not team then return end
+	local DD = CommDKP.DD
+	for _, name in ipairs(CoLeaders(team)) do
+		local info = DD:UIDropDownMenu_CreateInfo()
+		info.text, info.checked = W.SafeText(name), name == f.candidate
+		info.func = function() SetCandidate(f, name) end
+		DD:UIDropDownMenu_AddButton(info, level)
+	end
+end
+
+local function BuildTransfer(f)
+	local form = Panel(f)
+	f.Transfer = form
+	form.Question = Text(form, 0, "heading", nil, nil, 2)
+	form.Sub = Text(form, -34, "caption", "textMuted")
+	form.Candidate = W.CreateDropdown(form, { width = 220 })
+	form.Candidate:SetPoint("TOPLEFT", form, "TOPLEFT", 0, -49)
+	CommDKP.DD:UIDropDownMenu_Initialize(form.Candidate, function(_, level) InitCandidates(f, level) end)
+	form.B1 = Text(form, -77, "caption", "text", nil, 2)
+	form.B2 = Text(form, -105, "caption", "text")
+	form.B3 = Text(form, -121, "caption", "text", nil, 2)
+	Text(form, -151, "label", "text", L["CTEAM_TYPE_TRANSFER"] or "Type  TRANSFER  to confirm:")
+	form.Typed = Input(f, form, -166, 16, function() ValidateTransfer(f) end)
+	form.Typed:SetScript("OnEnterPressed", function() CommitTransfer(f) end)
+
+	form.Cancel = W.CreateButton(form, CANCEL or "Cancel", function() f:Hide() end, { width = 90 })
+	form.Cancel:SetPoint("BOTTOMRIGHT", form, "BOTTOMRIGHT", 0, 0)
+	form.Commit = W.CreateButton(form, L["CTEAM_TRANSFER_BTN2"] or "Transfer", function() CommitTransfer(f) end,
+		{ width = 110, tone = "caution" })
+	form.Commit:SetPoint("RIGHT", form.Cancel, "LEFT", -W.GUT, 0)
+end
+
+-- candidate (optional): the Co-Leader whose row was used; otherwise the first one by name. Creator only.
+function Dialogs:OpenTransfer(teamId, candidate)
+	local team = PRM:ResolveTeam(teamId)
+	if not (team and type(team.roles) == "table" and MayTransfer(teamId)) then return end
+	local list = CoLeaders(team)
+	if #list == 0 then
+		CommDKP:Print(L["CTEAM_NEED_COLEADER"] or "Grant a Co-Leader first.")
+		return
+	end
+	if team.roles.officers[candidate] ~= "CO_LEADER" then candidate = list[1] end
+	local f = Build("CommDKP_TeamTransfer", 440, 270, "CTEAM_TRANSFER_TITLE", "Transfer Leadership")
+	if not f.Transfer then BuildTransfer(f) end
+	f.teamId = teamId
+	SetTeamLabel(f, string.format(L["CTEAM_PILL"] or "Community: %s", W.StripEscapes(team.meta.name)))
+	SetCandidate(f, candidate)
+	Present(f)
+	f.Transfer.Typed:SetFocus()
 end

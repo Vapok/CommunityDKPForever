@@ -39,7 +39,7 @@ Roles.MATRIX = {
 	[A.ROLES_EDIT]     = { CREATOR = true },
 	[A.TEAM_TRANSFER]  = { CREATOR = true },
 	[A.TEAM_DISSOLVE]  = { CREATOR = true },
-	[A.TEAM_RENAME]    = { CREATOR = true, CO_LEADER = true },
+	[A.TEAM_RENAME]    = { CREATOR = true },
 	[A.ANY_OFFICER]    = { CREATOR = true, CO_LEADER = true, MASTER_LOOTER = true },
 }
 

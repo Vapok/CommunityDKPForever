@@ -157,6 +157,11 @@ function CB.Rows()
 			if Ambiguate then founder = Ambiguate(founder, "short") end
 			row.suffix = "(" .. W.StripEscapes(founder) .. ")"
 		end
+		if t.archived then                                           -- AD-41 §6.5: the reason, after any founder suffix
+			local reason = t.team.meta.state == "dissolved" and (L["CTEAM_SUFFIX_DISSOLVED"] or "dissolved")
+				or (L["CTEAM_SUFFIX_ARCHIVED"] or "archived")
+			row.suffix = row.suffix and (row.suffix .. " " .. reason) or reason
+		end
 		if not t.archived and PRM.Trust then
 			local pip = PIP[(PRM.Trust:State(t.id))]
 			row.dotHex = pip and pip.hex
@@ -190,6 +195,18 @@ function CB:OpenDialog(kind)
 	local open = dialogs and dialogs[kind == "create" and "OpenCreate" or "OpenJoin"]
 	if open then open(dialogs)
 	else CommDKP:Print(L["PRMDIALOGSOON"] or "Creating and joining teams arrives in the next update.") end
+end
+
+-- Opens the team picker as a click would (the widget refuses while disabled). While an archived team is viewed, the
+-- Archived section opens expanded so the selected row and its reason are in sight (AD-41 §6.5).
+function CB:OpenPicker()
+	local bar = self.f and self.f.ContextBar
+	local picker = bar and bar.Picker
+	local click = picker and picker:GetScript("OnClick")
+	if not click then return end
+	picker:Close()
+	if bar.cdkpArchived then picker.cdkpArchivedOpen = true end
+	click(picker)
 end
 
 function CB:ClosePicker()
@@ -592,6 +609,73 @@ local function IsTeamArchived(team, teamId)
 end
 
 ------------------------------------------------
+-- AD-41 §6.5 (CDKP-035): archive banner, in the band between the Context Bar and the roster
+------------------------------------------------
+local ARCH_H, ARCH_INSET, ARCH_Y = 26, 14, -25
+
+function CB.PaintArchiveBanner(banner)
+	if banner.cdkpWindow.cdkpIsPRM ~= true then return end
+	banner.Fill:SetColorTexture(unpack(CommDKP.Theme:Kit("bg2", true)))
+	banner.Rail:SetColorTexture(Colour(ARCHIVED_HEX))
+	banner.Glyph:SetVertexColor(Colour(ARCHIVED_HEX))
+end
+
+-- Built on the first archived team shown, so Guild Mode never gains a frame.
+local function BuildArchiveBanner(f)
+	local banner = CreateFrame("Frame", nil, f.Body)
+	f.ArchiveBanner = banner
+	banner.cdkpNoTint, banner.cdkpWindow = true, f
+	banner:SetPoint("TOPLEFT", f.Body, "TOPLEFT", ARCH_INSET, ARCH_Y)
+	banner:SetPoint("TOPRIGHT", f.Body, "TOPRIGHT", -ARCH_INSET, ARCH_Y)
+	banner:SetHeight(ARCH_H)
+	banner.Fill = banner:CreateTexture(nil, "BACKGROUND")
+	banner.Fill:SetAllPoints()
+	banner.Rail = banner:CreateTexture(nil, "BORDER")
+	banner.Rail:SetPoint("TOPLEFT", 0, 0)
+	banner.Rail:SetPoint("BOTTOMLEFT", 0, 0)
+	banner.Rail:SetWidth(2)
+	banner.Glyph = banner:CreateTexture(nil, "ARTWORK")
+	banner.Glyph:SetSize(14, 14)
+	banner.Glyph:SetPoint("LEFT", banner, "LEFT", 10, 0)
+	SetGlyph(banner.Glyph, "lock")
+	banner.Text = W.CreateText(banner, "caption", nil, "LEFT", "text")
+	banner.Text:SetPoint("LEFT", banner.Glyph, "RIGHT", 8, 0)
+	banner.Text:SetPoint("RIGHT", banner, "RIGHT", -8, 0)
+	CommDKP.Theme:Register(banner, CB.PaintArchiveBanner)
+	return banner
+end
+
+local function ArchiveText(team, teamId)
+	if team.meta.state == "dissolved" then
+		local roles = team.roles or {}
+		local rop = roles.chain and roles.chain[team.meta.dissolvedRv]
+		local ts = rop and rop.ts
+		return (L["CTEAM_ARCH_DISSOLVED"] or "This team was dissolved by %s on %s. History is read-only."):format(
+			W.SafeText(rop and rop.a or roles.creator), ts and (date("%b ", ts) .. tonumber(date("%d", ts))) or "?")
+	end
+	local entry = CB:Entry()
+	local member = entry and type(entry.member) == "table" and entry.member[teamId]
+	if type(member) == "table" and member.state == "removed" then
+		return L["CTEAM_ARCH_REMOVED"] or "You were removed from this team. History is read-only."
+	end
+	return L["CTEAM_ARCH_LEFT"] or "You left this team. You can browse its history. Nothing can be changed."
+end
+
+-- team is nil without a team or in the empty state; archived is only true with a team record.
+local function LayoutArchiveBanner(f, team, teamId, archived)
+	local shown = archived and f.cdkpIsPRM == true and f.Body ~= nil
+	local banner = f.ArchiveBanner
+	if not shown then
+		if banner then banner:Hide() end
+		return
+	end
+	banner = banner or BuildArchiveBanner(f)
+	banner.Text:SetText(ArchiveText(team, teamId))
+	CB.PaintArchiveBanner(banner)
+	banner:Show()
+end
+
+------------------------------------------------
 -- AD-40 §6.2: four-state trust pip (Context Bar and roster footer)
 ------------------------------------------------
 -- The team the pips describe: nil without a team, in the empty state or for an archived team.
@@ -739,6 +823,7 @@ function CB:Layout()
 	local archived = IsTeamArchived(team, teamId)
 	bar.cdkpArchived = archived
 	CB.PaintBar(bar)
+	LayoutArchiveBanner(f, team, teamId, archived)
 
 	local named = team ~= nil and team.meta ~= nil
 	bar.Picker:SetTeamState({ name = named and team.meta.name or nil, archived = archived, empty = not named,

@@ -35,6 +35,7 @@ local ALERT = "Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew"
 
 local autoShown = {}                         -- [teamId] = true: its Join toast already appeared by itself this login
 local autoGuild = {}                         -- [teamId] = leader: asked for through guildmate auto-accept
+local blockedTeams = {}                      -- [teamId] = leader blocked with "Never" this session
 local lastAuto                               -- GetTime() of the last Join toast that appeared by itself
 local settling = false                       -- restricted, or not yet RELEASE_SECONDS past it
 local releasing                              -- generation of the pending release timer
@@ -43,7 +44,7 @@ local expirySerial = 0
 local polling = false
 local hooked = setmetatable({}, { __mode = "k" })
 
-local Pump, Arm, Show, Render, CheckHeld
+local Pump, Arm, Show, Render, CheckHeld, TrayRefresh, ToggleTray
 
 ------------------------------------------------
 -- State of the client
@@ -170,13 +171,34 @@ function Toasts:Count()
 	return #self.tray
 end
 
+-- The click target over the Context Bar's dot. Built on first use; ContextBar.lua only draws the dot.
+local function TrayButton(dot)
+	local bar = dot.GetParent and dot:GetParent()
+	if not bar then return nil end
+	if not bar.TrayButton then
+		local b = CreateFrame("Button", nil, bar)
+		b:SetSize(16, 16)
+		b:SetPoint("CENTER", dot, "CENTER", 0, 0)
+		b:SetScript("OnClick", function(self) ToggleTray(self) end)
+		bar.TrayButton = b
+	end
+	return bar.TrayButton
+end
+
 local function UpdateDot()
+	local waiting = Toasts:Count() > 0
 	local dot = PRM.ContextBar and PRM.ContextBar.TrayDot
-	if dot then dot:SetShown(Toasts:Count() > 0) end
+	if dot then
+		dot:SetShown(waiting)
+		local b = TrayButton(dot)
+		if b then b:SetShown(waiting) end
+	end
+	if CommDKP.UpdateMinimapTray then CommDKP:UpdateMinimapTray() end
 end
 
 local function TrayChanged()
 	UpdateDot()
+	TrayRefresh()
 	Notify("tray")
 end
 
@@ -358,10 +380,7 @@ local function Current(kind)
 	return nil
 end
 
-local function DoJoin()
-	local o = Current("join")
-	if not o then return end
-	Hide()
+local function AcceptJoin(o)
 	local ok, why = RequestJoin(o)
 	if ok then
 		Forget(o.key)
@@ -372,6 +391,13 @@ local function DoJoin()
 		PRM:Trace("raid: join request not sent (%s)", tostring(why))
 		ToTray(o)
 	end
+end
+
+local function DoJoin()
+	local o = Current("join")
+	if not o then return end
+	Hide()
+	AcceptJoin(o)
 	Toasts:Dismiss()
 end
 
@@ -425,8 +451,15 @@ local function DoNever()
 	entry.never[o.by] = true                                     -- at once; Undo takes it back
 	o.remaining, o.deadline = Remaining(o), nil
 	local function FromLeader(other) return other.kind == "join" and other.by == o.by end
+	blockedTeams[o.teamId] = o.by
+	for _, list in ipairs({ Toasts.queue, Toasts.tray }) do
+		for _, other in ipairs(list) do
+			if FromLeader(other) then blockedTeams[other.teamId] = o.by end
+		end
+	end
 	Sweep(Toasts.queue, FromLeader)
 	Untray(FromLeader)
+	Notify("tray")                                               -- the blocked list changed
 	Show({ kind = "undo", key = "undo:" .. o.key, original = o, remaining = UNDO_SECONDS })
 end
 
@@ -437,6 +470,8 @@ local function DoUndo()
 	local entry = MyEntry(true)
 	if entry then entry.never[o.by] = nil end
 	Unsnooze(o.teamId)
+	blockedTeams[o.teamId] = nil
+	Notify("tray")
 	Show(o)                                                      -- the original toast, with its remaining time
 end
 
@@ -489,6 +524,28 @@ local function DoPick(index)
 	Forget(o.key)
 	Forget(join.key)
 	Show(join)
+end
+
+-- Options → Community Teams: takes a leader off the "Never" list and forgets the snoozes of the teams they led.
+function Toasts:Unblock(name)
+	local entry = not PRM.Store.readOnly and MyEntry()
+	if not (entry and type(entry.never) == "table") then return false end
+	entry.never[name] = nil
+	for teamId, by in pairs(blockedTeams) do
+		if by == name then
+			Unsnooze(teamId)
+			blockedTeams[teamId] = nil
+		end
+	end
+	for teamId in pairs(Raid.seen) do
+		local join = Raid:JoinOffer(teamId)
+		if join and join.by == name then Unsnooze(teamId) end
+	end
+	for _, o in ipairs(self.tray) do
+		if o.by == name and o.teamId then Unsnooze(o.teamId) end
+	end
+	Notify("tray")
+	return true
 end
 
 ------------------------------------------------
@@ -915,6 +972,199 @@ function Toasts:Reset()
 	ClearHeld()
 	self.tray = {}
 	TrayChanged()
+end
+
+------------------------------------------------
+-- AD-42 §3.7: the pending tray popover
+------------------------------------------------
+-- A list-kit level no dropdown uses: its panel is ours alone, and the kit's catcher and CloseLists(1) close it.
+local TRAY_LEVEL = 9
+local TRAY_W, TRAY_ROW, TRAY_ROWS, TRAY_PAD, TRAY_HEAD = 280, 22, 6, 6, 20
+local TRAY_ACTION_W = 60
+local anchored = setmetatable({}, { __mode = "k" })
+local RenderTray
+
+local function TrayOpen()
+	return Toasts.popover ~= nil and Toasts.popover:IsShown() == true
+end
+
+-- The tray's own action: the same as the toast button, without the cooldown and snooze limits.
+local function TrayAccept(o)
+	local current = Toasts.current
+	local showing = current ~= nil and current.key == o.key
+	if o.kind == "contested" then
+		if showing then return end
+		Forget(o.key)
+		o.forced = true
+		if settling or Restricted() then
+			table.insert(Toasts.queue, 1, o)                         -- nothing appears in combat
+			TrimQueue()
+			return Arm()
+		end
+		if current and current.kind ~= "undo" then
+			current.remaining, current.deadline = Remaining(current), nil
+			table.insert(Toasts.queue, 1, current)
+		end
+		Hide()
+		Show(o)
+		return TrimQueue()
+	end
+	if showing then Hide() end
+	if o.kind == "join" then
+		Untray(function(other) return other.key == o.key end)        -- put back if the request is not sent
+		AcceptJoin(o)
+	else
+		TrySwitch(o)
+	end
+	if showing then Toasts:Dismiss() end
+end
+
+-- text, full text when a name was cut, glyph (nil: the warning icon), action label
+local function RowText(o)
+	if o.kind == "join" then
+		local team, fullTeam = TargetName(o.teamId, o.nm)
+		local by, fullBy = Cut(o.by)
+		local full = (fullTeam or fullBy) and ((fullTeam or team) .. " (" .. (fullBy or by) .. ")") or nil
+		return (L["TRAY_JOIN_ROW"] or 'Join "%s" (%s)'):format(team, by), full, "banner", L["RAIDJOIN_JOIN"] or "Join"
+	elseif o.kind == "switch" then
+		local name, full = TargetName(o.target)
+		return (L["TRAY_SWITCH_ROW"] or "Raid active: %s"):format(name), full, o.target == "gm" and "crest" or "banner",
+			L["RAIDSWITCH_SWITCH"] or "Switch"
+	end
+	return L["TRAY_CONTEST_ROW"] or "Teams claim this raid", nil, nil, L["TRAY_CHOOSE"] or "Choose"
+end
+
+local function NewTrayRow(panel)
+	local row = CreateFrame("Frame", nil, panel)
+	row:SetHeight(TRAY_ROW)
+	row.Glyph = row:CreateTexture(nil, "ARTWORK")
+	row.Glyph:SetSize(14, 14)
+	row.Glyph:SetPoint("LEFT", row, "LEFT", 2, 0)
+	row.Text = Line(row, "caption")
+	row.Text:SetPoint("LEFT", row.Glyph, "RIGHT", 6, 0)
+	row.Action = W.CreateButton(row, "", function()
+		local o = row.offer
+		if not o then return end
+		W.CloseLists(1)
+		TrayAccept(o)
+	end, { width = TRAY_ACTION_W })
+	row.Action:SetHeight(18)
+	row.Action:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+	row:EnableMouse(true)
+	row:SetScript("OnEnter", function(self)
+		if not (self.cdkpFull and GameTooltip) then return end
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText(W.SafeText(self.cdkpFull))
+		GameTooltip:Show()
+	end)
+	row:SetScript("OnLeave", function(self)
+		if self.cdkpFull and GameTooltip then GameTooltip:Hide() end
+	end)
+	return row
+end
+
+local function PaintTray(panel)
+	if panel.SetBackdropColor then panel:SetBackdropColor(Colour("prmBgWindow")) end
+	if panel.SetBackdropBorderColor then panel:SetBackdropBorderColor(Colour("prm")) end
+	if panel:IsShown() then RenderTray(panel) end
+end
+
+RenderTray = function(panel)
+	local total = Toasts:Count()
+	local visible, range = math.min(total, TRAY_ROWS), math.max(0, total - TRAY_ROWS)
+	panel.trayOffset = math.max(0, math.min(range, panel.trayOffset or 0))
+	local right = TRAY_PAD + (range > 0 and W.LIST_RAIL_COL or 0)
+	local textWidth = TRAY_W - TRAY_PAD - right - TRAY_ACTION_W - 28
+	panel.Title:SetText(W.SafeText((L["TRAY_TITLE"] or "Waiting for you (%d)"):format(total)))
+	for i = 1, TRAY_ROWS do
+		local row = panel.TrayRows[i]
+		local o = i <= visible and Toasts.tray[i + panel.trayOffset] or nil
+		if o then
+			if not row then
+				row = NewTrayRow(panel)
+				panel.TrayRows[i] = row
+			end
+			local y = -TRAY_PAD - TRAY_HEAD - (i - 1) * TRAY_ROW
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", panel, "TOPLEFT", TRAY_PAD, y)
+			row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -right, y)
+			local text, full, glyph, action = RowText(o)
+			if glyph then
+				W.SetGlyph(row.Glyph, glyph)
+				row.Glyph:SetVertexColor(Colour(glyph == "crest" and "gold" or "prm"))
+			else
+				row.Glyph:SetTexture(ALERT)
+				row.Glyph:SetTexCoord(0, 1, 0, 1)
+				row.Glyph:SetVertexColor(Colour("warning"))
+			end
+			row.offer, row.cdkpFull = o, full
+			row.Text:SetWidth(textWidth)
+			row.Text:SetText(W.SafeText(text))
+			row.Action:SetText(W.SafeText(action))
+			row:Show()
+		elseif row then
+			row.offer, row.cdkpFull = nil, nil
+			row:Hide()
+		end
+	end
+	panel:SetSize(TRAY_W, 2 * TRAY_PAD + TRAY_HEAD + visible * TRAY_ROW)
+	panel.rail:ClearAllPoints()
+	panel.rail:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -3, -TRAY_PAD - TRAY_HEAD)
+	panel.rail:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -3, TRAY_PAD)
+	panel.rail:SetShown(range > 0)
+	panel.traySyncing = true
+	panel.rail:SetMinMaxValues(0, range)
+	panel.rail:SetValue(panel.trayOffset)
+	panel.rail:SetViewport(TRAY_ROWS, range)
+	panel.traySyncing = false
+end
+
+local function SetUpTray(panel)
+	Toasts.popover = panel
+	panel.cdkpIsPRM = true                                           -- kit buttons take the Community Teams tint
+	panel.TrayRows = {}
+	panel.Title = W.CreateText(panel, "label", nil, "LEFT", "gold")
+	panel.Title:SetPoint("TOPLEFT", panel, "TOPLEFT", TRAY_PAD + 2, -TRAY_PAD - 2)
+	panel:SetScript("OnMouseWheel", function(self, delta)
+		self.trayOffset = (self.trayOffset or 0) - delta
+		RenderTray(self)
+	end)
+	panel.rail:SetScript("OnValueChanged", function(_, v)
+		if panel.traySyncing then return end
+		panel.trayOffset = math.floor((v or 0) + 0.5)
+		RenderTray(panel)
+	end)
+end
+
+function Toasts:OpenTray(anchor)
+	if not anchor or self:Count() == 0 then return false end
+	W.CloseLists(1)
+	local panel = W.OpenList(anchor, TRAY_LEVEL)
+	if not panel then return false end
+	local first = self.popover ~= panel
+	if first then SetUpTray(panel) end
+	panel.anchor, panel.trayOffset = anchor, 0
+	panel:ClearAllPoints()
+	panel:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
+	if not anchored[anchor] and anchor.HookScript then
+		anchored[anchor] = true
+		anchor:HookScript("OnHide", function(a)
+			if TrayOpen() and Toasts.popover.anchor == a then W.CloseLists(1) end
+		end)
+	end
+	if first then CommDKP.Theme:Register(panel, PaintTray) else PaintTray(panel) end
+	return true
+end
+
+ToggleTray = function(anchor)
+	if TrayOpen() and Toasts.popover.anchor == anchor then return W.CloseLists(1) end
+	Toasts:OpenTray(anchor)
+end
+
+TrayRefresh = function()
+	if not TrayOpen() then return end
+	if Toasts:Count() == 0 then return W.CloseLists(1) end
+	RenderTray(Toasts.popover)
 end
 
 ------------------------------------------------

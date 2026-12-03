@@ -87,7 +87,7 @@ function CommDKP:FocusWindow(target)             -- target: a floater, CommDKP.U
 end
 
 -- StaticPopups live in DIALOG: a FULLSCREEN floater would cover them (the §9 NOTIFY_ROLLS trap, now general).
-function CommDKP:ShowPopupOverFloaters(which, returnTo)
+function CommDKP:ShowPopupOverFloaters(which, returnTo, ...)
 	local d = StaticPopupDialogs[which]
 	popupReturn = returnTo or CommDKP.FocusedWindow
 	CommDKP:FocusWindow(nil)                     -- everything -> MEDIUM, before the hold starts
@@ -102,7 +102,7 @@ function CommDKP:ShowPopupOverFloaters(which, returnTo)
 			if r and r:IsShown() then CommDKP:FocusWindow(r) end
 		end
 	end
-	local shown = StaticPopup_Show(which)
+	local shown = StaticPopup_Show(which, ...)
 	if not shown then                            -- popup suppressed: never wedge the hold
 		popupActive = false
 		local r = popupReturn; popupReturn = nil

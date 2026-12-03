@@ -49,68 +49,75 @@ local function AwardRaid(amount, reason)
 		return;
 	end
 
-	local tempName
-	local tempList = "";
-	local curTime = time();
-	local curOfficer = CommDKP:GetPlayerName()
-	if not curOfficer then return end  -- AD-10.4
+	CommDKP:GateCommit{
+		action = "dkp.adjust",
+		automated = true,
+		describe = ("%s DKP raid bonus (%s)"):format(tostring(amount), tostring(reason)),
+		commit = function()
+			local tempName
+			local tempList = "";
+			local curTime = time();
+			local curOfficer = CommDKP:GetPlayerName()
+			if not curOfficer then return end  -- AD-10.4
 
-	local OnlineOnly = core.DB.modes.OnlineOnly
-	local limitToZone = core.DB.modes.SameZoneOnly
+			local OnlineOnly = core.DB.modes.OnlineOnly
+			local limitToZone = core.DB.modes.SameZoneOnly
 
-	for i=1, 40 do
-		local tempName, _rank, _subgroup, _level, _class, _fileName, zone, online = GetRaidRosterInfo(i)
-		tempName = tempName and CommDKP:NormalizeName(tempName)	-- AD-15.3(a)
+			for i=1, 40 do
+				local tempName, _rank, _subgroup, _level, _class, _fileName, zone, online = GetRaidRosterInfo(i)
+				tempName = tempName and CommDKP:NormalizeName(tempName)	-- AD-15.3(a)
 
-		if tempName then
-			local search_DKP = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), tempName, "player")
-			local isSameZone = zone == GetRealZoneText()
+				if tempName then
+					local search_DKP = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), tempName, "player")
+					local isSameZone = zone == GetRealZoneText()
 
-			if search_DKP and (not OnlineOnly or online) and (not limitToZone or isSameZone) then
-				CommDKP:AwardPlayer(tempName, amount)
-				tempList = tempList..tempName..",";
-			end
-		end
-	end
-
-	if #CommDKP:GetTable(CommDKP_Standby, true) > 0 and core.DB.DKPBonus.IncStandby then
-		local standbyBefore = #CommDKP:GetTable(CommDKP_Standby, true)   -- AD-36.7 (BR-28.21b)
-		local i = 1
-
-		while i <= #CommDKP:GetTable(CommDKP_Standby, true) do
-			local standbyProfile = CommDKP:GetTable(CommDKP_Standby, true)[i].player;
-			-- AD-15.7: standby players are not grouped; fall back to the guild roster's online flag.
-			local isOnline = standbyProfile and (UnitIsConnected(standbyProfile) or CommDKP:IsGuildMemberOnline(standbyProfile));
-			-- AD-15.3(b): whole-name, plain-text match ("Bank" must not match "Bank Robbers,").
-			if standbyProfile and strfind(","..tempList, ","..standbyProfile..",", 1, true) then
-				table.remove(CommDKP:GetTable(CommDKP_Standby, true), i)
-			else
-				if standbyProfile and (not OnlineOnly or isOnline) then
-					CommDKP:AwardPlayer(standbyProfile, amount)
-					tempList = tempList..standbyProfile..",";
+					if search_DKP and (not OnlineOnly or online) and (not limitToZone or isSameZone) then
+						CommDKP:AwardPlayer(tempName, amount)
+						tempList = tempList..tempName..",";
+					end
 				end
-				i=i+1
 			end
-		end
-		if #CommDKP:GetTable(CommDKP_Standby, true) < standbyBefore then   -- pruned: same snapshot as TableFunctions.lua
-			CommDKP.Sync:SendData("CommDKPStand", CommDKP:GetTable(CommDKP_Standby, true))
-		end
-	end
 
-	if tempList ~= "" then
-		local newIndex = curOfficer.."-"..curTime
-		tinsert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, {players=tempList, dkp=amount, reason=reason, date=curTime, index=newIndex})
+			if #CommDKP:GetTable(CommDKP_Standby, true) > 0 and core.DB.DKPBonus.IncStandby then
+				local standbyBefore = #CommDKP:GetTable(CommDKP_Standby, true)   -- AD-36.7 (BR-28.21b)
+				local i = 1
 
-		if CommDKP.ConfigTab6.history and CommDKP.ConfigTab6:IsShown() then
-			CommDKP:DKPHistory_Update(true)
-		end
-		CommDKP:DKPTable_Update()
+				while i <= #CommDKP:GetTable(CommDKP_Standby, true) do
+					local standbyProfile = CommDKP:GetTable(CommDKP_Standby, true)[i].player;
+					-- AD-15.7: standby players are not grouped; fall back to the guild roster's online flag.
+					local isOnline = standbyProfile and (UnitIsConnected(standbyProfile) or CommDKP:IsGuildMemberOnline(standbyProfile));
+					-- AD-15.3(b): whole-name, plain-text match ("Bank" must not match "Bank Robbers,").
+					if standbyProfile and strfind(","..tempList, ","..standbyProfile..",", 1, true) then
+						table.remove(CommDKP:GetTable(CommDKP_Standby, true), i)
+					else
+						if standbyProfile and (not OnlineOnly or isOnline) then
+							CommDKP:AwardPlayer(standbyProfile, amount)
+							tempList = tempList..standbyProfile..",";
+						end
+						i=i+1
+					end
+				end
+				if #CommDKP:GetTable(CommDKP_Standby, true) < standbyBefore then   -- pruned: same snapshot as TableFunctions.lua
+					CommDKP.Sync:SendData("CommDKPStand", CommDKP:GetTable(CommDKP_Standby, true))
+				end
+			end
 
-		CommDKP.Sync:SendData("CommDKPDKPDist", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
+			if tempList ~= "" then
+				local newIndex = curOfficer.."-"..curTime
+				tinsert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, {players=tempList, dkp=amount, reason=reason, date=curTime, index=newIndex})
 
-		CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDDKPADJUSTBY"].." "..amount.." "..L["FORREASON"]..": "..reason)
-		CommDKP:Print(L["RAIDDKPADJUSTBY"].." "..amount.." "..L["FORREASON"]..": "..reason)
-	end
+				if CommDKP.ConfigTab6.history and CommDKP.ConfigTab6:IsShown() then
+					CommDKP:DKPHistory_Update(true)
+				end
+				CommDKP:DKPTable_Update()
+
+				CommDKP.Sync:SendData("CommDKPDKPDist", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
+
+				CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDDKPADJUSTBY"].." "..amount.." "..L["FORREASON"]..": "..reason)
+				CommDKP:Print(L["RAIDDKPADJUSTBY"].." "..amount.." "..L["FORREASON"]..": "..reason)
+			end
+		end,
+	}
 end
 
 function CommDKP:StopRaidTimer()
@@ -133,7 +140,10 @@ function CommDKP:StopRaidTimer()
 	SecondTracker = 0;
 	StartBonus = 0;
 
-	if IsInRaid() and CommDKP:CheckRaidLeader() and CommDKP:CanManage("timer.run") then
+	if not CommDKP:GuildCommitAllowed() and core.DB.DKPBonus.GiveRaidEnd then   -- AD-40 C18: no guild, no completion bonus
+		CommDKP:Print((L.GUILDLEFTREFUSED or "You are no longer in a guild. Guild DKP was not changed: %s."):format(tostring(core.DB.DKPBonus.CompletionBonus).." DKP completion bonus"))
+		totalAwarded = 0;
+	elseif IsInRaid() and CommDKP:CheckRaidLeader() and CommDKP:CanManage("timer.run") then
 		if core.DB.DKPBonus.GiveRaidEnd then -- Award Raid Completion Bonus
 			AwardRaid(core.DB.DKPBonus.CompletionBonus, L["RAIDCOMPLETIONBONUS"])
 			totalAwarded = totalAwarded + tonumber(core.DB.DKPBonus.CompletionBonus);
@@ -242,7 +252,9 @@ function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCou
 		if SecondCount >= 60 then						-- counds minutes past toward interval
 			SecondCount = 0;
 			MinuteCount = MinuteCount + 1;
-			CommDKP.Sync:SendData("CommDKPRaidTime", "sync "..timer.." "..SecondCount.." "..MinuteCount.." "..totalAwarded)
+			if CommDKP:GuildCommitAllowed() then          -- AD-40 C13b: no guild, no channel to send on
+				CommDKP.Sync:SendData("CommDKPRaidTime", "sync "..timer.." "..SecondCount.." "..MinuteCount.." "..totalAwarded)
+			end
 			--print("Minute has passed!!!!")
 		end
 

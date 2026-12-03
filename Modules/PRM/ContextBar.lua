@@ -193,7 +193,8 @@ end
 
 local function GuildUnavailable()
 	local GS = PRM.GuildState                       -- 34C-2
-	return core.GuildLossPending == true or (GS ~= nil and GS:State() == "unguilded")
+	if GS == nil then return core.GuildLossPending == true end
+	return GS:IsGuildLocked()
 end
 
 -- AD-40 §3.3: lock tooltip per mode tab (nil = unlocked)

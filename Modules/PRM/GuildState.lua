@@ -31,8 +31,11 @@ function GS:State()
 	return "unknown"
 end
 
+-- AD-40 §9A C5: once known unguilded, zoning (State() "unknown" for 5 s) does not unlock the Guild tab
 function GS:IsGuildLocked()
-	return self:State() == "unguilded" or core.GuildLossPending == true
+	if core.GuildLossPending == true then return true end
+	if IsInGuild() then return false end
+	return self.last == "unguilded" or self:State() == "unguilded"
 end
 
 local function OfficerNow()
@@ -43,7 +46,8 @@ end
 -- startup that follows a join lists its teams. Same initialiser as OnInitialize; only when the team list is missing.
 local function EnsureGuildSettings()
 	PRM:RunGM(function()
-		if not GetGuildInfo("player") then return end        -- name not known yet; the next evaluation retries
+		GS.settingsSkipped = not GetGuildInfo("player") or nil
+		if GS.settingsSkipped then return end                -- name not known yet; a later roster tick retries
 		local db = CommDKP:GetTable(CommDKP_DB, false)
 		if db and db.teams == nil then CommDKP:InitializeCommDKPDB(db) end
 	end)
@@ -140,6 +144,12 @@ function GS:Evaluate()
 	end
 end
 
+-- captured before the ~1 s guild UI refresh resolves IsOfficer to false; a loss is confirmed after 2 s
+local function ConfirmLater()
+	if GS.officerAtEvent == nil then GS.officerAtEvent = OfficerNow() end
+	C_Timer.After(GS.CONFIRM_SECONDS, Evaluate)
+end
+
 local handlers = {
 	PLAYER_ENTERING_WORLD = function()
 		GS.pewAt = GetTime()                                 -- every PEW restarts the readiness window
@@ -154,12 +164,17 @@ local handlers = {
 	end,
 	PLAYER_GUILD_UPDATE = function(unit)
 		if unit ~= nil and unit ~= "player" then return end
-		-- captured before the ~1 s guild UI refresh resolves IsOfficer to false
-		if GS.officerAtEvent == nil then GS.officerAtEvent = OfficerNow() end
-		C_Timer.After(GS.CONFIRM_SECONDS, Evaluate)          -- a loss is confirmed after 2 s
+		ConfirmLater()
 	end,
+	-- AD-40 §9A C4: only a join is evaluated at once; a loss always waits for the confirmation window
 	GUILD_ROSTER_UPDATE = function()
-		if (IsInGuild() and true or false) ~= (GS.last == "guilded") then GS:Evaluate() end
+		if not IsInGuild() then
+			if GS.last == "guilded" then ConfirmLater() end
+		elseif GS.last ~= "guilded" then
+			GS:Evaluate()
+		elseif GS.settingsSkipped then
+			EnsureGuildSettings()
+		end
 	end,
 }
 

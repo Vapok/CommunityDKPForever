@@ -422,7 +422,11 @@ function CommDKP:UpdateGuildUIState(force)
 	for _, i in ipairs({ 1, 4, 5, 6, 7 }) do               -- AD-40 §2.3: always visible; re-shown after the empty state
 		if f.SideTabs[i] then f.SideTabs[i]:SetShown(true) end
 	end
-	local keep = core.GuildLossPending == true and core.GuildLossWasOfficer == true   -- AD-40 §3.7: end/cancel reachable
+	-- AD-40 §3.7 / §9A C6: end/cancel reachable during the 2 s loss confirmation and the /gquit wait
+	local GS = CommDKP.PRM and CommDKP.PRM.GuildState
+	local confirming = GS ~= nil and not inGuild and GS.last == "guilded" and GS.officerAtEvent == true
+		and CommDKP.PRM.uiMode == "GM"
+	local keep = confirming or (core.GuildLossPending == true and core.GuildLossWasOfficer == true)
 	if t2 then t2:SetShown(officer or keep) end
 	if t3 then t3:SetShown(officer or keep) end
 	if f.cdkpEmpty then                                    -- AD-40 R40-1: Community Teams with no team has no rail

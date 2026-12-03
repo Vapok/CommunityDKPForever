@@ -296,4 +296,79 @@ function Theme:IsPreviewing()
 	return preview ~= nil
 end
 
+------------------------------------------------
+-- Custom colour picker (AD-39 §2.4): the shared Blizzard ColorPickerFrame, raised only for our own opens
+------------------------------------------------
+local pick           -- state of our open picker session; nil for Blizzard / other-addon opens (every hook is then a no-op)
+local hooked, okHooked
+
+function Theme:CanPick()
+	return (ColorPickerFrame and type(ColorPickerFrame.SetupColorPickerAndShow) == "function") and true or false
+end
+
+local function OnSwatch()
+	if pick then Theme:PreviewAccent(ColorPickerFrame:GetColorRGB()) end
+end
+
+local function OnCancel()
+	if not pick then return end
+	pick.cancelled = true
+	Theme:CancelPreview()
+end
+
+local function OnPickerHide(f)
+	local s = pick
+	if not s then return end
+	pick = nil
+	f:SetFrameStrata(s.strata); f:SetFrameLevel(s.level)                     -- restore ALWAYS, first (AC-33.13)
+	if (s.ok or s.okUnknown) and not s.cancelled then
+		local r, g, b = f:GetColorRGB()
+		Theme:SetAccent("custom", rgb2hex(r, g, b))                            -- commits; clears the preview
+	else
+		Theme:CancelPreview()                                                  -- Cancel, Esc, any other hide
+	end
+end
+
+-- Post-hooks only (taint-safe); never replaces a script on a Blizzard frame.
+local function InstallPickerHooks(f)
+	if hooked then return end
+	hooked = true
+	local footer = f.Footer
+	local okay = (footer and footer.OkayButton) or ColorPickerOkayButton
+	local cancel = (footer and footer.CancelButton) or ColorPickerCancelButton
+	-- OK must be seen in PreClick: the Blizzard OnClick hides the frame before an OnClick post-hook would run.
+	if okay and okay.HookScript then
+		okay:HookScript("PreClick", function() if pick then pick.ok = true end end)
+		okHooked = true
+	end
+	if cancel and cancel.HookScript then
+		cancel:HookScript("PreClick", function() if pick then pick.cancelled = true end end)
+	end
+	f:HookScript("OnHide", OnPickerHide)
+end
+
+local function CloseAddonLists()
+	local W = CommDKP.Widgets
+	if W and W.CloseLists then W.CloseLists(1) end
+	if LibStub then
+		local ok, lib = pcall(LibStub.GetLibrary, LibStub, "LibUIDropDownMenu-4.0", true)
+		if ok and lib and lib.CloseDropDownMenus then lib:CloseDropDownMenus() end
+	end
+end
+
+-- Live preview while open; OK commits {custom}, anything else restores the saved accent.
+function Theme:OpenCustomPicker()
+	if pick or not self:CanPick() then return false end
+	CloseAddonLists()
+	local f = ColorPickerFrame
+	InstallPickerHooks(f)
+	local id, custom = self:GetAccent()
+	local r, g, b = hex2rgb(custom or BY_ID[id].hex)
+	pick = { strata = f:GetFrameStrata(), level = f:GetFrameLevel(), ok = false, okUnknown = not okHooked }  -- saved before any change
+	f:SetupColorPickerAndShow({ r = r, g = g, b = b, hasOpacity = false, swatchFunc = OnSwatch, cancelFunc = OnCancel })
+	f:SetFrameStrata("FULLSCREEN_DIALOG")
+	f:Raise()
+	return true
+end
+
 Theme:Resolve()   -- teal until the DB loads; init.lua resolves again on ADDON_LOADED

@@ -301,6 +301,7 @@ end
 ------------------------------------------------
 local pick           -- state of our open picker session; nil for Blizzard / other-addon opens (every hook is then a no-op)
 local hooked, okHooked
+local opening        -- true only while OpenCustomPicker is inside SetupColorPickerAndShow
 
 function Theme:CanPick()
 	return (ColorPickerFrame and type(ColorPickerFrame.SetupColorPickerAndShow) == "function") and true or false
@@ -329,6 +330,17 @@ local function OnPickerHide(f)
 	end
 end
 
+-- FU-33.1: someone else re-opened the shared picker over our session (no hide in between). End ours and hand
+-- the frame back at its saved strata/level; the new owner's picker stays open and its OK is never ours.
+local function OnPickerSetup(f, info)
+	local s = pick
+	if not s then return end
+	if opening and info and info.swatchFunc == OnSwatch then return end      -- our own open
+	pick = nil
+	f:SetFrameStrata(s.strata); f:SetFrameLevel(s.level)
+	Theme:CancelPreview()
+end
+
 -- Post-hooks only (taint-safe); never replaces a script on a Blizzard frame.
 local function InstallPickerHooks(f)
 	if hooked then return end
@@ -345,6 +357,9 @@ local function InstallPickerHooks(f)
 		cancel:HookScript("PreClick", function() if pick then pick.cancelled = true end end)
 	end
 	f:HookScript("OnHide", OnPickerHide)
+	if type(hooksecurefunc) == "function" then
+		hooksecurefunc(f, "SetupColorPickerAndShow", OnPickerSetup)
+	end
 end
 
 local function CloseAddonLists()
@@ -365,7 +380,10 @@ function Theme:OpenCustomPicker()
 	local id, custom = self:GetAccent()
 	local r, g, b = hex2rgb(custom or BY_ID[id].hex)
 	pick = { strata = f:GetFrameStrata(), level = f:GetFrameLevel(), ok = false, okUnknown = not okHooked }  -- saved before any change
+	opening = true
 	f:SetupColorPickerAndShow({ r = r, g = g, b = b, hasOpacity = false, swatchFunc = OnSwatch, cancelFunc = OnCancel })
+	opening = false
+	if not pick then return false end                                        -- taken over during our own open
 	f:SetFrameStrata("FULLSCREEN_DIALOG")
 	f:Raise()
 	return true

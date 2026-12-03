@@ -898,11 +898,12 @@ function TeamTab:ApplySubNav()
 			tab.cdkpRosterCards[tab.AddEntriesCard] = true
 		end
 		tab.cdkpSubNav = nil
+		if tab.ApplyRosterTools then tab.ApplyRosterTools() end                    -- AD-43 §4.1
 		return
 	end
 
 	tab.cdkpSubNav = true
-	local mayRoster = CommDKP:CanManage("any.officer", nil, ctx) and true or false     -- false for an archived team
+	local mayRoster = CommDKP:CanManage("roster.edit", nil, ctx) and true or false     -- Leader / Co-Leader; false if archived
 	local which = mayRoster and (self.selected or "roster") or "team"
 	nav:Show()
 	nav.Roster:SetShown(mayRoster)
@@ -918,6 +919,7 @@ function TeamTab:ApplySubNav()
 		pane:Hide()
 		tab:SetHeight(PANE_MIN_H)
 	end
+	if tab.ApplyRosterTools then tab.ApplyRosterTools() end                        -- AD-43 §4.1
 end
 
 function TeamTab:Select(which)

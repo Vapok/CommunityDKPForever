@@ -12,8 +12,8 @@ local OPTIONS_TAB = "CommDKPCommDKP.ConfigTabMenuTab4"   -- same global name Com
 
 -- Shared by the launcher button and the /dkp settings fallback (AD-6.4).
 function CommDKP:OpenOptionsTab()
-	if not core.Initialized then
-		CommDKP:Print("CommunityDKP has not completed initialization.")
+	if not CommDKP:GetMainWindow() then
+		CommDKP:ExplainWindowUnavailable()
 		return
 	end
 	if SettingsPanel and SettingsPanel:IsShown() and not InCombatLockdown() then HideUIPanel(SettingsPanel) end

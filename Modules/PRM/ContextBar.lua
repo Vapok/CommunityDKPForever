@@ -582,6 +582,8 @@ function CB:BuildEmpty(f)
 	holder:SetPoint("BOTTOMRIGHT", f.Body, "BOTTOMRIGHT", -14, 14)
 	holder.Title = W.CreateText(holder, "title", L["EMPTYTITLE"] or "You're not on a Community Team yet", "CENTER", "gold")
 	holder.Title:SetPoint("TOP", holder, "TOP", 0, -110)
+	holder.Title:SetWidth(480)                                   -- AD-40 §11.4: fits the 550 px empty state
+	if holder.Title.SetWordWrap then holder.Title:SetWordWrap(true) end
 	holder.Caption = W.CreateText(holder, "caption",
 		L["EMPTYCAPTION"] or "Create a team for your raid, or join one with a Team Code from its leader.", "CENTER", "textMuted")
 	holder.Caption:SetPoint("TOP", holder.Title, "BOTTOM", 0, -10)

@@ -119,17 +119,33 @@ function CommDKP:FocusChangeLog(focused)         -- unchanged API for existing c
 	if CommDKP.ChangeLogDisplay then CommDKP.ChangeLogDisplay:SetFrameStrata(BACK_STRATA) end
 end
 
+-- The main window once the deferred build succeeded, else nil (early in login, or the build failed: AD-8.4).
+function CommDKP:GetMainWindow()
+	local ui = core.CommDKPUI
+	if core.InitError == nil and type(ui) == "table" and type(ui.IsShown) == "function" then return ui end
+	return nil
+end
+
+function CommDKP:ExplainWindowUnavailable()
+	if core.InitError then
+		CommDKP:PrintAlways(L["UI_BUILD_FAILED"] or "The window failed to build. Type /reload (Guild Leader: /dkp test for details).")
+	else
+		CommDKP:PrintAlways(L["UI_NOT_READY"] or "CommunityDKP Forever is still loading. Try again in a few seconds.")
+	end
+end
+
 function CommDKP:Toggle()        -- toggles IsShown() state of CommDKP.UIConfig, the entire addon window
-	core.CommDKPUI =  core.CommDKPUI or CommDKP:CreateMenu();
-	core.CommDKPUI:SetShown(not core.CommDKPUI:IsShown())
+	local ui = CommDKP:GetMainWindow()
+	if not ui then CommDKP:ExplainWindowUnavailable(); return false end
+	ui:SetShown(not ui:IsShown())
 	CommDKP.UIConfig:SetFrameLevel(10)
-	if core.CommDKPUI:IsShown() then CommDKP:FocusWindow(CommDKP.UIConfig) end   -- UIConfig to the front; floaters -> MEDIUM
+	if ui:IsShown() then CommDKP:FocusWindow(CommDKP.UIConfig) end   -- UIConfig to the front; floaters -> MEDIUM
 	CommDKP.UIConfig:SetClampedToScreen(true)
 	if core.BiddingWindow then core.BiddingWindow:SetFrameLevel(6) end
 	if core.ModesWindow then core.ModesWindow:SetFrameLevel(2) end
 
 	CommDKP:UpdateGuildUIState()   -- AD-20.2.2 (CDKP-013a): resolve IsOfficer, tabs 2/3 shown iff officer, Roster notice
-	if core.CommDKPUI:IsShown() then CommDKP:QueueTalentSend("toggle") end   -- AD-26.5.1 (d) / BR-18.4(d)
+	if ui:IsShown() then CommDKP:QueueTalentSend("toggle") end   -- AD-26.5.1 (d) / BR-18.4(d)
 
 	if not OptionsLoaded then
 		core.CommDKPOptions = core.CommDKPOptions or CommDKP:Options()
@@ -152,7 +168,7 @@ function CommDKP:Toggle()        -- toggles IsShown() state of CommDKP.UIConfig,
 		CommDKP:ViewLimited()
 	end
 
-	core.CommDKPUI:SetScale(core.DB.defaults.CommDKPScaleSize)
+	ui:SetScale(core.DB.defaults.CommDKPScaleSize)
 	if CommDKP.ConfigTab6.history and CommDKP.ConfigTab6:IsShown() then
 		CommDKP:DKPHistory_Update(true)
 	elseif CommDKP.ConfigTab5 and CommDKP.ConfigTab5:IsShown() then
@@ -366,7 +382,9 @@ function CommDKP:SetWorkspaceShown(shown)
 	local f = CommDKP.UIConfig
 	if not f then return end
 	PinTopLeft(f)                                 -- grow/shrink rightward: medallion and roster never jump
-	core.ShowState = shown and true or false
+	local empty = f.cdkpEmpty == true
+	core.ShowState = (shown and not empty) and true or false      -- R40-8: the empty state is always collapsed
+	if not empty then f.cdkpKeptShown = core.ShowState end        -- BR-38.17: last non-empty choice; session only
 	f:SetWidth(core.ShowState and W_EXPANDED or W_COLLAPSED)
 	if f.TabMenu then f.TabMenu:SetShown(core.ShowState and not f.cdkpEmpty) end   -- AD-40 R40-1: never in the empty state
 	for i, tab in ipairs(f.SideTabs or {}) do tab:cdkpSetSelected(core.ShowState and i == f.activeTab) end
@@ -374,12 +392,13 @@ function CommDKP:SetWorkspaceShown(shown)
 end
 
 -- AD-40 §2.3 (CDKP-034): Guild / Community Teams window chrome. opts = { empty = bool } (PRM with no team, R40-1).
--- Idempotent; non-protected frames only (combat-safe). Width stays owned by SetWorkspaceShown (A-U3).
+-- Idempotent; non-protected frames only (combat-safe). Width stays owned by SetWorkspaceShown (A-U3, R40-8).
 local H_GUILD, H_PRM, BAR_DY = 590, 628, 38
 function CommDKP:SetModeChrome(isPRM, opts)
 	local f = CommDKP.UIConfig; if not f or not f.Body then return end
 	local empty = isPRM and opts and opts.empty == true
 	local dy = isPRM and BAR_DY or 0
+	local wasEmpty = f.cdkpEmpty == true                     -- AD-40 §11.3: read before it is overwritten
 	PinTopLeft(f)                                            -- before any resize
 	f.cdkpIsPRM, f.cdkpEmpty, f.cdkpBodyDy = isPRM and true or false, empty or false, dy
 	f:SetHeight(isPRM and H_PRM or H_GUILD)
@@ -393,6 +412,9 @@ function CommDKP:SetModeChrome(isPRM, opts)
 	if f.RosterCard then f.RosterCard:SetShown(not empty) end
 	if f.TabMenu then f.TabMenu:SetShown(core.ShowState and not empty) end
 	if f.EmptyState then f.EmptyState:SetShown(empty) end    -- built in 34D
+	if empty or wasEmpty then                                -- entering, staying in or leaving the empty state
+		CommDKP:SetWorkspaceShown(not empty and f.cdkpKeptShown ~= false)   -- nil (no non-empty state yet) -> expanded
+	end                                                      -- must precede UpdateGuildUIState (it reads core.ShowState)
 	CommDKP:UpdateGuildUIState()                             -- officer-tab visibility, empty-state hide, restack with dy
 	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Layout() end
 	if CommDKP.Theme then CommDKP.Theme:Refresh() end        -- overlays + tint (§2.4) follow the new mode

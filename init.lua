@@ -32,27 +32,27 @@ local lastSecretNotice = 0
 --------------------------------------
 CommDKP.Commands = {
   ["config"] = function()
-    if core.Initialized then
-      local pass, err = pcall(CommDKP.Toggle)
-      if not pass then
-        CommDKP:Print(err)
-        core.CommDKPUI:SetShown(false)
-        StaticPopupDialogs["SUGGEST_RELOAD"] = {
-          text = "|CFFFF0000"..L["WARNING"].."|r: "..L["MUSTRELOADUI"],
-          button1 = L["YES"],
-          button2 = L["NO"],
-          OnAccept = function()
-            ReloadUI();
-          end,
-          timeout = 0,
-          whileDead = true,
-          hideOnEscape = true,
-          preferredIndex = 3,
-        }
-        StaticPopup_Show ("SUGGEST_RELOAD")
-      end
-    else
-      CommDKP:Print("CommunityDKP has not completed initialization.")
+    if not CommDKP:GetMainWindow() then
+      CommDKP:ExplainWindowUnavailable()
+      return
+    end
+    local pass, err = pcall(CommDKP.Toggle)
+    if not pass then
+      CommDKP:Print(err)
+      local ui = CommDKP:GetMainWindow(); if ui then ui:SetShown(false) end
+      StaticPopupDialogs["SUGGEST_RELOAD"] = {
+        text = "|CFFFF0000"..L["WARNING"].."|r: "..L["MUSTRELOADUI"],
+        button1 = L["YES"],
+        button2 = L["NO"],
+        OnAccept = function()
+          ReloadUI();
+        end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        preferredIndex = 3,
+      }
+      StaticPopup_Show ("SUGGEST_RELOAD")
     end
   end,
   ["reset"] = CommDKP.ResetPosition,
@@ -687,7 +687,8 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		elseif not IsInGroup() then
 			core.LastGroupSize = 0
 		end
-		if CommDKP.UIConfig and core.CommDKPUI:IsShown() then
+		local ui = CommDKP:GetMainWindow()
+		if ui and ui:IsShown() then
 			if core.CurSubView == "raid" then
 				CommDKP:ViewLimited(true)
 			elseif core.CurSubView == "raid and standby" then

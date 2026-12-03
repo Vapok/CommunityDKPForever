@@ -346,7 +346,7 @@ local function CommDKPDeleteDKPEntry(index, header)
 				commit = function()
 					local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true), index, "index")
 
-					if search then
+					if search and not CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].deletedby then  -- already deleted by sync while held: no second refund
 						local players = {strsplit(",", strsub(CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].players, 1, -2))} 	-- cuts off last "," from string to avoid creating an empty value
 						local dkp, mod;
 						local dkpString = "";

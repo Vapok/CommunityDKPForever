@@ -94,7 +94,8 @@ end
 function Store.H32(s)
 	local h = 2166136261
 	for i = 1, #s do
-		h = bit.bxor(h, s:byte(i)) % 4294967296                       -- bit returns signed; normalise
+		local lo = h % 256
+		h = h - lo + bit.bxor(lo, s:byte(i))             -- byte-limb XOR: identical on signed/unsigned bit (AD-38 §16.3)
 		h = ((h % 256) * 16777216 + h * 403) % 4294967296             -- h * 16777619 mod 2^32 without >2^53 products
 	end
 	return h

@@ -10,7 +10,9 @@ local PRM = CommDKP.PRM
 PRM.Hash = PRM.Hash or {}
 local Hash = PRM.Hash
 
-local band, bxor, bnot, rshift, ror, tobit = bit.band, bit.bxor, bit.bnot, bit.rshift, bit.ror, bit.tobit
+-- AD-38 §16.2: the client's BitLib differs from LuaJIT BitOp. Only bxor is used, only on 0..65535, where
+-- signed and unsigned libraries agree. Nothing at file scope may call it, so loading cannot fail.
+local bxor = type(bit) == "table" and bit.bxor or nil
 local byte, char, format, rep = string.byte, string.char, string.format, string.rep
 local floor, huge = math.floor, math.huge
 local concat, sort = table.concat, table.sort
@@ -19,8 +21,36 @@ local pairs, type = pairs, type
 Hash.ZERO = "0000000000000000"      -- p of an author's first op / first roles op
 
 ------------------------------------------------
--- AD-38 §3.2: SHA-256
+-- AD-38 §16.2: SHA-256. Every 32-bit word is a non-negative integer in [0, 2^32).
 ------------------------------------------------
+local M32 = 4294967296
+local POW = {}
+for n = 0, 32 do POW[n] = 2 ^ n end
+
+local function XOR(a, b)
+	local al, bl = a % 65536, b % 65536
+	return bxor((a - al) / 65536, (b - bl) / 65536) * 65536 + bxor(al, bl)
+end
+
+-- a + b == (a XOR b) + 2 * (a AND b)
+local function AND(a, b)
+	return (a + b - XOR(a, b)) / 2
+end
+
+local function ROR(x, n)
+	local lo = x % POW[n]
+	return (x - lo) / POW[n] + lo * POW[32 - n]
+end
+
+local function SHR(x, n)
+	return (x - x % POW[n]) / POW[n]
+end
+
+-- Two 16-bit halves: 8-digit %x of a value >= 2^31 is undefined where C long is 32 bits.
+local function Hex32(w)
+	return format("%04x%04x", floor(w / 65536), w % 65536)
+end
+
 local K = {
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
 	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -31,7 +61,6 @@ local K = {
 	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
 	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 }
-for i = 1, #K do K[i] = tobit(K[i]) end
 
 -- Message + 0x80 + zero fill + 8-byte big-endian bit length. Valid for messages < 2^32 bytes.
 local function Pad(s)
@@ -46,44 +75,43 @@ local function Pad(s)
 end
 
 function Hash.SHA256Hex(s)
+	if not bxor then error("PRM.Hash: bit.bxor unavailable", 2) end
 	local msg = Pad(s)
-	local h0, h1, h2, h3 = tobit(0x6a09e667), tobit(0xbb67ae85), tobit(0x3c6ef372), tobit(0xa54ff53a)
-	local h4, h5, h6, h7 = tobit(0x510e527f), tobit(0x9b05688c), tobit(0x1f83d9ab), tobit(0x5be0cd19)
+	local h0, h1, h2, h3 = 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a
+	local h4, h5, h6, h7 = 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
 	local W = {}
 
 	for offset = 1, #msg, 64 do
 		for t = 0, 15 do
 			local i = offset + t * 4
 			local b1, b2, b3, b4 = byte(msg, i, i + 3)
-			W[t] = tobit(b1 * 16777216 + b2 * 65536 + b3 * 256 + b4)
+			W[t] = b1 * 16777216 + b2 * 65536 + b3 * 256 + b4
 		end
 		for t = 16, 63 do
 			local x, y = W[t - 15], W[t - 2]
-			local s0 = bxor(ror(x, 7), ror(x, 18), rshift(x, 3))
-			local s1 = bxor(ror(y, 17), ror(y, 19), rshift(y, 10))
-			W[t] = tobit(W[t - 16] + s0 + W[t - 7] + s1)
+			local s0 = XOR(XOR(ROR(x, 7), ROR(x, 18)), SHR(x, 3))
+			local s1 = XOR(XOR(ROR(y, 17), ROR(y, 19)), SHR(y, 10))
+			W[t] = (W[t - 16] + s0 + W[t - 7] + s1) % M32
 		end
 
 		local a, b, c, d, e, f, g, h = h0, h1, h2, h3, h4, h5, h6, h7
 		for t = 0, 63 do
-			local S1 = bxor(ror(e, 6), ror(e, 11), ror(e, 25))
-			local ch = bxor(band(e, f), band(bnot(e), g))
-			local temp1 = tobit(h + S1 + ch + K[t + 1] + W[t])
-			local S0 = bxor(ror(a, 2), ror(a, 13), ror(a, 22))
-			local maj = bxor(band(a, b), band(a, c), band(b, c))
-			local temp2 = tobit(S0 + maj)
-			h, g, f, e = g, f, e, tobit(d + temp1)
-			d, c, b, a = c, b, a, tobit(temp1 + temp2)
+			local S1 = XOR(XOR(ROR(e, 6), ROR(e, 11)), ROR(e, 25))
+			local ch = XOR(g, AND(e, XOR(f, g)))
+			local temp1 = h + S1 + ch + K[t + 1] + W[t]          -- reduced once, in e and a below
+			local S0 = XOR(XOR(ROR(a, 2), ROR(a, 13)), ROR(a, 22))
+			local ab = XOR(a, b)
+			local maj = (a + b - ab) / 2 + AND(c, ab)            -- the two terms share no set bits
+			h, g, f, e = g, f, e, (d + temp1) % M32
+			d, c, b, a = c, b, a, (temp1 + S0 + maj) % M32
 		end
 
-		h0, h1, h2, h3 = tobit(h0 + a), tobit(h1 + b), tobit(h2 + c), tobit(h3 + d)
-		h4, h5, h6, h7 = tobit(h4 + e), tobit(h5 + f), tobit(h6 + g), tobit(h7 + h)
+		h0, h1, h2, h3 = (h0 + a) % M32, (h1 + b) % M32, (h2 + c) % M32, (h3 + d) % M32
+		h4, h5, h6, h7 = (h4 + e) % M32, (h5 + f) % M32, (h6 + g) % M32, (h7 + h) % M32
 	end
 
-	-- % 2^32 maps the signed words to unsigned; bit.tohex sign handling is not relied on.
-	return format("%08x%08x%08x%08x%08x%08x%08x%08x",
-		h0 % 4294967296, h1 % 4294967296, h2 % 4294967296, h3 % 4294967296,
-		h4 % 4294967296, h5 % 4294967296, h6 % 4294967296, h7 % 4294967296)
+	return Hex32(h0) .. Hex32(h1) .. Hex32(h2) .. Hex32(h3)
+		.. Hex32(h4) .. Hex32(h5) .. Hex32(h6) .. Hex32(h7)
 end
 
 function Hash.H64(s)
@@ -213,6 +241,7 @@ local function BuildSample(reverse)
 end
 
 function Hash.RunKAT()
+	if not bxor then return false, "bit.bxor unavailable" end
 	for i = 1, #SHA_KATS do
 		local name, input, expected = SHA_KATS[i][1], SHA_KATS[i][2], SHA_KATS[i][3]
 		local got = Hash.SHA256Hex(input)

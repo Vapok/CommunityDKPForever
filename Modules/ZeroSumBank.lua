@@ -5,72 +5,79 @@ local L = core.L;
 local W = CommDKP.Widgets
 
 local function ZeroSumDistribution()
-	if IsInRaid() and CommDKP:CanManage("loot.award") then
-		local curTime = time();
-		local distribution, balance;
-		local reason = core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss
-		local players = "";
-		local VerifyTable = {};
-		local curOfficer = CommDKP:GetPlayerName()
-		if not curOfficer then return end  -- AD-10.4
+	-- AD-40 §7.5: gated at entry, so an archived team or a departed guild is told why before any permission check
+	CommDKP:GateCommit{
+		action = "loot.award",
+		describe = "distribute the Zero Sum bank",
+		commit = function()
+			if IsInRaid() and CommDKP:CanManage("loot.award") then
+				local curTime = time();
+				local distribution, balance;
+				local reason = core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss
+				local players = "";
+				local VerifyTable = {};
+				local curOfficer = CommDKP:GetPlayerName()
+				if not curOfficer then return end  -- AD-10.4
 
-		if core.DB.modes.ZeroSumStandby then
-			for i=1, #CommDKP:GetTable(CommDKP_Standby, true) do
-				tinsert(VerifyTable, CommDKP:GetTable(CommDKP_Standby, true)[i].player)
-			end
-		end		
+				if core.DB.modes.ZeroSumStandby then
+					for i=1, #CommDKP:GetTable(CommDKP_Standby, true) do
+						tinsert(VerifyTable, CommDKP:GetTable(CommDKP_Standby, true)[i].player)
+					end
+				end		
 
-		for i=1, 40 do
-			local tempName, _rank, _subgroup, _level, _class, _fileName, zone, online = GetRaidRosterInfo(i)
-			local search = CommDKP:Table_Search(VerifyTable, tempName)
-			local search2 = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), tempName)
-			local OnlineOnly = core.DB.modes.OnlineOnly
-			local limitToZone = core.DB.modes.SameZoneOnly
-			local isSameZone = zone == GetRealZoneText()
+				for i=1, 40 do
+					local tempName, _rank, _subgroup, _level, _class, _fileName, zone, online = GetRaidRosterInfo(i)
+					local search = CommDKP:Table_Search(VerifyTable, tempName)
+					local search2 = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), tempName)
+					local OnlineOnly = core.DB.modes.OnlineOnly
+					local limitToZone = core.DB.modes.SameZoneOnly
+					local isSameZone = zone == GetRealZoneText()
 
-			if not search and search2 and (not OnlineOnly or online) and (not limitToZone or isSameZone) then
-				tinsert(VerifyTable, tempName)
-			end
-		end
-
-		balance = tonumber(core.ZeroSumBank.Balance:GetText())
-		distribution = CommDKP_round(balance / #VerifyTable, core.DB.modes.rounding) + core.DB.modes.Inflation
-
-		for i=1, #VerifyTable do
-			local name = VerifyTable[i]
-			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), name)
-
-			if search then
-				CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp + distribution
-				if tonumber(distribution) and tonumber(distribution) > 0 then   -- AD-36.8.1 (BR-28.22, CM-14): DKPDistReceived's rule
-					local row = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]]
-					row.lifetime_gained = (tonumber(row.lifetime_gained) or 0) + distribution
+					if not search and search2 and (not OnlineOnly or online) and (not limitToZone or isSameZone) then
+						tinsert(VerifyTable, tempName)
+					end
 				end
-				players = players..name..","
-			end
-		end
-		
-		local newIndex = curOfficer.."-"..curTime
-		tinsert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, {players=players, dkp=distribution, reason=reason, date=curTime, index=newIndex})
-		if CommDKP.ConfigTab6.history then
-			CommDKP:DKPHistory_Update(true)
-		end
 
-		CommDKP.Sync:SendData("CommDKPDKPDist", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
-		CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDDKPADJUSTBY"].." "..distribution.." "..L["AMONG"].." "..#VerifyTable.." "..L["PLAYERSFORREASON"]..": "..reason)
-		CommDKP:Print("Raid DKP Adjusted by "..distribution.." "..L["AMONG"].." "..#VerifyTable.." "..L["PLAYERSFORREASON"]..": "..reason)
+				balance = tonumber(core.ZeroSumBank.Balance:GetText())
+				distribution = CommDKP_round(balance / #VerifyTable, core.DB.modes.rounding) + core.DB.modes.Inflation
+
+				for i=1, #VerifyTable do
+					local name = VerifyTable[i]
+					local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), name)
+
+					if search then
+						CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp + distribution
+						if tonumber(distribution) and tonumber(distribution) > 0 then   -- AD-36.8.1 (BR-28.22, CM-14): DKPDistReceived's rule
+							local row = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]]
+							row.lifetime_gained = (tonumber(row.lifetime_gained) or 0) + distribution
+						end
+						players = players..name..","
+					end
+				end
 		
-		table.wipe(VerifyTable)
-		table.wipe(core.DB.modes.ZeroSumBank)
-		core.DB.modes.ZeroSumBank.balance = 0
-		core.ZeroSumBank.LootFrame.LootList:SetText("")
-		CommDKP:DKPTable_Update()
-		CommDKP.Sync:SendData("CommDKPZSumBank", core.DB.modes.ZeroSumBank)
-		CommDKP:ZeroSumBank_Update()
-		core.ZeroSumBank:Hide();
-	else
-		CommDKP:Print(L["NOTINRAIDPARTY"])
-	end
+				local newIndex = curOfficer.."-"..curTime
+				tinsert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, {players=players, dkp=distribution, reason=reason, date=curTime, index=newIndex})
+				if CommDKP.ConfigTab6.history then
+					CommDKP:DKPHistory_Update(true)
+				end
+
+				CommDKP.Sync:SendData("CommDKPDKPDist", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
+				CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDDKPADJUSTBY"].." "..distribution.." "..L["AMONG"].." "..#VerifyTable.." "..L["PLAYERSFORREASON"]..": "..reason)
+				CommDKP:Print("Raid DKP Adjusted by "..distribution.." "..L["AMONG"].." "..#VerifyTable.." "..L["PLAYERSFORREASON"]..": "..reason)
+		
+				table.wipe(VerifyTable)
+				table.wipe(core.DB.modes.ZeroSumBank)
+				core.DB.modes.ZeroSumBank.balance = 0
+				core.ZeroSumBank.LootFrame.LootList:SetText("")
+				CommDKP:DKPTable_Update()
+				CommDKP.Sync:SendData("CommDKPZSumBank", core.DB.modes.ZeroSumBank)
+				CommDKP:ZeroSumBank_Update()
+				core.ZeroSumBank:Hide();
+			else
+				CommDKP:Print(L["NOTINRAIDPARTY"])
+			end
+		end,
+	}
 end
 
 function CommDKP:ZeroSumBank_Update()

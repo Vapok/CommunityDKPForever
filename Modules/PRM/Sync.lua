@@ -32,6 +32,9 @@ local CP_INTERVAL = 600
 local MAX_AUTHORS = 200
 local MAX_NEEDS = 80
 local MAX_NAME = 64
+local PUSH_COOLDOWN = 60           -- per target
+local MAX_PUSH_QUEUE = 5
+local PUSH_HOLD = 5                -- a push waits out a messaging lockdown, looking again this often
 local MAX_INT = 4503599627370496   -- 2^52
 local RH_LENGTH = 8                -- enough of the roles tip hash to tell two branches apart, and keeps HEAD short
 local BUCKET = "0"
@@ -55,7 +58,7 @@ end
 ------------------------------------------------
 -- Session state and timers
 ------------------------------------------------
--- [teamId] = { head, lastHead, peers, need, window, served, transfer, lastCheckpoint }
+-- [teamId] = { head, lastHead, peers, need, window, served, transfer, pushQueue, pushed, lastCheckpoint }
 Engine._teams = Engine._teams or {}
 
 local function State(teamId)
@@ -323,14 +326,34 @@ local function FitPage(teamId, kind, list, first, data)
 	return lo, Size(lo)
 end
 
-local function SendPage(teamId)
+local SendPage, StartPush
+
+-- Starts the next queued push once no transfer is running.
+local function NextPush(teamId)
+	local st = State(teamId)
+	while not st.transfer and st.pushQueue and st.pushQueue[1] do
+		StartPush(teamId, table.remove(st.pushQueue, 1))
+	end
+end
+
+local function EndTransfer(teamId, completed)
+	State(teamId).transfer = nil
+	if completed then Engine:ScheduleHead(teamId) end
+	NextPush(teamId)
+end
+
+-- A transfer is the group's (the answer to NEEDs) or, with t.target set, a push to one player by whisper.
+SendPage = function(teamId)
 	local st = State(teamId)
 	local t = st.transfer
 	if not t then return end
-	if not (IsInGroup() and IAmOfficer(teamId)) or CommDKP:IsMessagingRestricted() then
-		st.transfer = nil                                    -- the HEAD after the lockdown starts over
+	if not ((t.target or IsInGroup()) and IAmOfficer(teamId)) then return EndTransfer(teamId) end
+	if CommDKP:IsMessagingRestricted() then
+		if not t.target then return EndTransfer(teamId) end      -- the HEAD after the lockdown starts over
+		Arm(t, PUSH_HOLD, function() SendPage(teamId) end)       -- no HEAD reaches a joiner: keep the place
 		return
 	end
+	local dist = t.target and "WHISPER" or nil
 	local kind, list, first = "ROLES", t.rops, t.nextRop
 	if first > #list then kind, list, first = "BATCH", t.ops, t.nextOp end
 	local function Data(n)
@@ -338,14 +361,13 @@ local function SendPage(teamId)
 		return { ops = Slice(list, first, n), more = first + n - 1 < #list, pg = t.pg, id = t.id }
 	end
 	local n, size = FitPage(teamId, kind, list, first, Data)
-	local ok, why = PRM.Wire:Send(teamId, kind, Data(n))
+	local ok, why = PRM.Wire:Send(teamId, kind, Data(n), dist, t.target)
 	while not ok and why == "too_large" and n > 1 do
 		n = n - 1
-		ok, why = PRM.Wire:Send(teamId, kind, Data(n))
+		ok, why = PRM.Wire:Send(teamId, kind, Data(n), dist, t.target)
 	end
 	if not ok and why ~= "too_large" then                    -- a single oversized item is skipped, not retried
-		st.transfer = nil
-		return
+		return EndTransfer(teamId)
 	end
 	if kind == "ROLES" then
 		t.nextRop = first + n
@@ -355,24 +377,87 @@ local function SendPage(teamId)
 	if t.nextRop <= #t.rops or t.nextOp <= #t.ops then
 		Arm(t, ceil((size + SIZE_SLACK) / REFILL_BYTES), function() SendPage(teamId) end)
 	else
-		st.transfer = nil
-		Engine:ScheduleHead(teamId)
+		EndTransfer(teamId, true)
 	end
+end
+
+-- The roles chain from version fromRv (nil: none). A former Creator delivers no roles pages (AD-41 §1.5).
+local function RolePages(team, fromRv)
+	local rops = {}
+	if not fromRv or PRM.Trust:IsFormerCreator(team, Me()) then return rops end
+	for rv = max(fromRv, 2), team.roles.rv do
+		if team.roles.chain and team.roles.chain[rv] then rops[#rops + 1] = team.roles.chain[rv] end
+	end
+	return rops
+end
+
+local function NewTransfer(st, rops, ops, target)
+	st.serial = (st.serial or 0) + 1
+	return { rops = rops, ops = ops, nextRop = 1, nextOp = 1, pg = 1, target = target,
+		id = format("%06x-%d", math.random(0, 16777215), st.serial) }
+end
+
+------------------------------------------------
+-- AD-41 §2.4: whisper push to a joiner
+------------------------------------------------
+-- What is sent is read when the push starts, not when it was queued.
+StartPush = function(teamId, target)
+	local team = PRM:ResolveTeam(teamId)
+	if not (team and IAmOfficer(teamId)) then return end
+	local rops, ops = RolePages(team, 2), PRM.Ops:Missing(teamId, {})
+	if #rops == 0 and #ops == 0 then return end
+	local st = State(teamId)
+	st.transfer = NewTransfer(st, rops, ops, target)
+	SendPage(teamId)
+end
+
+-- Sends the roles chain (ROLES pages from rv 2, unless I am a former Creator) then every op I hold (BATCH pages) to
+-- one player by WHISPER, with the normal pager and pacing. Officers only.
+-- ok, why: "sent" | "queued" | "not_officer" | "throttled" | "bad_target"
+function Engine:Push(teamId, target)
+	if not IAmOfficer(teamId) then return false, "not_officer" end
+	if IsSecret(target) or type(target) ~= "string" then return false, "bad_target" end
+	local name = PRM.Store.CanonicalName(target)
+	if not (name and PRM.Store.IsFullName(name)) or name == Me() then return false, "bad_target" end
+	local st = State(teamId)
+	local now = GetTime()
+	st.pushed = st.pushed or {}
+	st.pushQueue = st.pushQueue or {}
+	if st.pushed[name] and now - st.pushed[name] < PUSH_COOLDOWN then return false, "throttled" end
+	for _, queued in ipairs(st.pushQueue) do
+		if queued == name then return false, "throttled" end     -- still waiting for its turn
+	end
+	if st.transfer then
+		if #st.pushQueue >= MAX_PUSH_QUEUE then return false, "throttled" end
+		st.pushed[name] = now
+		st.pushQueue[#st.pushQueue + 1] = name
+		return true, "queued"
+	end
+	st.pushed[name] = now
+	local held = CommDKP:IsMessagingRestricted()
+	StartPush(teamId, name)                                      -- in a lockdown it waits before the first page
+	return true, held and "queued" or "sent"
 end
 
 ------------------------------------------------
 -- AD-38 §10.2: responder election
 ------------------------------------------------
 -- Another officer answers instead of me if their recent HEAD covers mine and either they hold more, or their name
--- sorts first, or they never heard a HEAD from me (so they cannot be deferring to me).
-local function Yields(teamId, team, mine, asking)
+-- sorts first, or they never heard a HEAD from me (so they cannot be deferring to me). When the answer needs roles
+-- pages, which a former Creator cannot send, he yields to any other such officer and nobody else defers to him.
+local function Yields(teamId, team, mine, asking, rolesWanted)
 	local st = State(teamId)
 	local me, now = Me(), GetTime()
 	local announced = st.lastHead ~= nil and now - st.lastHead <= PEER_SECONDS
+	local meFormer = rolesWanted and PRM.Trust:IsFormerCreator(team, me)
 	for name, peer in pairs(st.peers) do
 		if name ~= me and not asking[name] and now - peer.at <= PEER_SECONDS and PRM.Trust:IsOfficerNow(team, name)
 			and Covers(team, peer, mine) then
-			if peer.rv > team.roles.rv or Ahead(peer.vv, mine) or not announced or name < me then return true end
+			local peerFormer = rolesWanted and PRM.Trust:IsFormerCreator(team, name)
+			if meFormer and not peerFormer then return true end
+			if meFormer or not peerFormer then
+				if peer.rv > team.roles.rv or Ahead(peer.vv, mine) or not announced or name < me then return true end
+			end
 		end
 	end
 	return false
@@ -432,31 +517,25 @@ local function Respond(teamId)
 	if st.transfer or not (IsInGroup() and IAmOfficer(teamId)) or CommDKP:IsMessagingRestricted() then return end
 
 	local mine = PRM.Ops:GetVV(teamId)
-	if Yields(teamId, team, mine, window.asking) then return end
+	local fromRv
+	for _, need in ipairs(window.needs) do
+		local from = RolesFrom(team, need)
+		if from and (not fromRv or from < fromRv) then fromRv = from end
+	end
+	if Yields(teamId, team, mine, window.asking, fromRv ~= nil) then return end
 
-	local lowest, fromRv = {}, nil
+	local lowest = {}
 	for a in pairs(team.log or {}) do
 		for _, need in ipairs(window.needs) do
 			local s = Seq(need.vv, a)
 			if not lowest[a] or s < lowest[a].s then lowest[a] = { s = s } end
 		end
 	end
-	for _, need in ipairs(window.needs) do
-		local from = RolesFrom(team, need)
-		if from and (not fromRv or from < fromRv) then fromRv = from end
-	end
-	local rops = {}
-	if fromRv then
-		for rv = max(fromRv, 2), team.roles.rv do
-			if team.roles.chain and team.roles.chain[rv] then rops[#rops + 1] = team.roles.chain[rv] end
-		end
-	end
+	local rops = RolePages(team, fromRv)
 	local ops = PRM.Ops:Missing(teamId, lowest)
 	if #rops == 0 and #ops == 0 then return end
 
-	st.serial = (st.serial or 0) + 1
-	st.transfer = { rops = rops, ops = ops, nextRop = 1, nextOp = 1, pg = 1,
-		id = format("%06x-%d", math.random(0, 16777215), st.serial) }
+	st.transfer = NewTransfer(st, rops, ops)
 	MarkServed(st, team, window.needs)
 	SendPage(teamId)
 end
@@ -557,6 +636,7 @@ function Engine:MakeCheckpoint(teamId)
 	PRM.Ops:MaterializeNow(teamId)
 	local team = PRM:ResolveTeam(teamId)
 	local vv = PRM.Ops:GetVV(teamId)
+	if team._pinRepair and next(team._pinRepair) then return nil, "repair_pending" end   -- vv does not describe bal
 	local bal = Balances(team)
 	if next(vv) == nil or next(bal) == nil then return nil, "empty" end
 	local op, why = PRM.Ops:Append(teamId, "CHECKPOINT", { vv = vv, bal = bal, sh = StateHash(vv, bal) })
@@ -572,8 +652,18 @@ end
 local HANDLERS = PRM.Shell.HANDLERS
 
 HANDLERS.HEAD = function(team, env, from, dist)
-	if dist == "WHISPER" or not PRM.Trust:IsOfficerNow(team, from) then return false end
+	if dist == "WHISPER" then return false end
 	local teamId = env.t
+	-- AD-41 §12A R1: a dissolve may be forged, so a dissolved team still asks a stored officer for another roles
+	-- chain. Nothing else is taken from this HEAD: no attestation, no peer, no HEAD of mine.
+	if team.meta.state == "dissolved" and PRM.Trust:MayRelayRoles(team, from) then
+		local head = ReadSummary(env)
+		if not (head.rv > team.roles.rv or Forked(team, head.rv, head.rh)) then return false end
+		head.vv = {}
+		Want(teamId, team, head)
+		return true
+	end
+	if not PRM.Trust:IsOfficerNow(team, from) then return false end
 	PRM.Trust:OnDirectHead(team, from, env.d.vv, env.rv)
 	local head = ReadSummary(env)
 	head.at = GetTime()
@@ -670,14 +760,19 @@ end
 ------------------------------------------------
 local wasInRaid, wasRaiding, raidTeam = false, false, nil
 
+-- Leaving the group ends the group's traffic. Pushes go by whisper and carry on.
 local function StopAll()
-	for _, st in pairs(Engine._teams) do
+	for teamId, st in pairs(Engine._teams) do
 		Cancel(st.head)
 		Cancel(st.window)
-		Cancel(st.transfer)
 		DropNeed(st)
-		st.head, st.window, st.transfer, st.served = nil, nil, nil, nil
+		st.head, st.window, st.served = nil, nil, nil
 		st.peers = {}
+		if st.transfer and not st.transfer.target then
+			Cancel(st.transfer)
+			st.transfer = nil
+			NextPush(teamId)
+		end
 	end
 end
 

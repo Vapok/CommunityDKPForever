@@ -580,8 +580,15 @@ local PREPARE = {
 		-- the cutoff is the highest op of theirs we have seen, including any still waiting for a rebuild
 		if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
 		local seen = PRM.Ops:GetVV(teamId)[who]
-		fields.cutoff = seen and seen.s or 0
-		fields.th = fields.cutoff > 0 and seen.h or PRM.Hash.ZERO
+		if team._pinRepair and team._pinRepair[who] then
+			-- AD-41 35H2-R1: never sign the zeroed VV of a chain in repair; sign its highest pin again
+			local pins = Trust:PinsOf(team, who)
+			fields.cutoff = pins[#pins].s
+			fields.th = PRM.Ops:Expected(team, who, fields.cutoff)
+		else
+			fields.cutoff = seen and seen.s or 0
+			fields.th = fields.cutoff > 0 and seen.h or PRM.Hash.ZERO
+		end
 		return true
 	end,
 	TRANSFER = function(team, teamId, fields)

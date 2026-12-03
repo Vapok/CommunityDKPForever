@@ -321,6 +321,50 @@ function Store:SetMembership(key, id, state)
 	return true
 end
 
+-- AD-41 §6.3: a team this character knows that is read-only for it (left or removed, or no longer active).
+function Store:IsArchivedFor(key, id)
+	local e = self:GetCharEntry(key)
+	local member = e and type(e.member) == "table" and e.member[id]
+	local team = self:GetTeam(id)
+	if not (type(member) == "table" and team and type(team.meta) == "table") then return false end
+	return not (member.state == "active" and team.meta.state == "active")
+end
+
+-- AD-41 §8.2: local only. The team's record stays, as a read-only archive.
+function Store:LeaveTeam(key, id)
+	return self:SetMembership(key, id, "left")
+end
+
+-- AD-41 §8.5: removes this character's archive of a team; nothing is sent. The shared record goes too unless another
+-- character of this computer is still an active member. true, or false + "store_readonly" | "invalid_id" |
+-- "not_member" | "active".
+function Store:DeleteLocalArchive(key, id)
+	if self.readOnly then return false, "store_readonly" end
+	if not self.IsValidTeamId(id) then return false, "invalid_id" end
+	local e = self:GetCharEntry(key)
+	local member = e and type(e.member) == "table" and e.member[id]
+	if type(member) ~= "table" then return false, "not_member" end
+	local team = self:GetTeam(id)
+	if member.state == "active" and team and type(team.meta) == "table" and team.meta.state == "active" then
+		return false, "active"
+	end
+	e.member[id] = nil
+	if type(e.pending) == "table" then e.pending[id] = nil end
+	if e.active == id then e.active = nil end
+
+	local chars = Chars()
+	for _, other in pairs(chars) do
+		local m = type(other) == "table" and type(other.member) == "table" and other.member[id]
+		if type(m) == "table" and m.state == "active" then return true end
+	end
+	local teams = Teams()
+	if teams then teams[id] = nil end
+	for _, other in pairs(chars) do                            -- their archive would point at nothing
+		if type(other) == "table" and type(other.member) == "table" then other.member[id] = nil end
+	end
+	return true
+end
+
 -- Sorted keys of my other characters on this realm and faction. Local data only: never sent on the wire.
 function Store:GetLocalAlts()
 	local alts = {}

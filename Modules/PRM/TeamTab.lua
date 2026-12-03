@@ -1,8 +1,9 @@
 --[[
 	CDKP-035 (AD-41 §6): the Community Teams side of the Manage tab. The Roster | Team sub-nav, the Team pane and its
-	card stack: the quarantine band container (filled by the quarantine review), the Join requests strip (Creator and
-	Co-Leader), the Team Code card (Creator and Co-Leader, active team; O-30.4), the officers card (full controls for the
-	Creator, a read-only authority list for everyone else; AD-41 §7) and the Team Settings card (Creator). In Guild Mode
+	card stack: the quarantine band (Creator and Co-Leader; §8.6), the Join requests strip (Creator and Co-Leader), the
+	Team Code card (Creator and Co-Leader, active team; O-30.4), the officers card (full controls for the Creator, a
+	read-only authority list for everyone else; AD-41 §7), the Team Settings card (Creator) and the Lifecycle card
+	(Rename, Transfer, Dissolve for the Creator; Leave for members; Delete Local Archive on an archive; §8). In Guild Mode
 	the pills and the pane are hidden and the roster card sits at its original anchor. Insecure frames only (combat-safe).
 	Theme painters read their `owner` argument only (weak-key rule, Theme.lua).
 --]]
@@ -32,6 +33,8 @@ local OFFICER_ROW_H, OFFICER_STRIDE, LINE_H = 18, 22, 26
 local CARD_CHROME_H = W.CARD_HDR + 14
 local REVOKE_SECONDS = 3
 local ALT_MAX = 3
+local BAND_H, BAND_RAIL_W, BAND_WASH = 26, 2, 0.15
+local ALERT_ICON = "Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew"
 local GRANT_LABEL_W, GRANT_NAME_W, GRANT_ROLE_W = 46, 232, 140
 local ROLE_RANK = { CO_LEADER = 1, MASTER_LOOTER = 2 }
 local ROLE_GLYPH = { CREATOR = "crown", CO_LEADER = "star", MASTER_LOOTER = "gavel" }
@@ -650,6 +653,125 @@ local function BuildSettingsCard(pane)
 end
 
 ------------------------------------------------
+-- Quarantine band (AD-41 §8.6, prm_08 G)
+------------------------------------------------
+local function BuildBand(pane)
+	local band = CreateFrame("Frame", nil, pane)
+	band:SetSize(PANE_W, BAND_H)
+	local r, g, b = W.Colour("negative")
+	band.Wash = band:CreateTexture(nil, "BACKGROUND")
+	band.Wash:SetAllPoints()
+	band.Wash:SetColorTexture(r, g, b, BAND_WASH)
+	band.Rail = band:CreateTexture(nil, "BORDER")
+	band.Rail:SetPoint("TOPLEFT", band, "TOPLEFT", 0, 0)
+	band.Rail:SetPoint("BOTTOMLEFT", band, "BOTTOMLEFT", 0, 0)
+	band.Rail:SetWidth(BAND_RAIL_W)
+	band.Rail:SetColorTexture(r, g, b, 1)
+	band.Icon = band:CreateTexture(nil, "ARTWORK")
+	band.Icon:SetSize(14, 14)
+	band.Icon:SetPoint("LEFT", band, "LEFT", W.PAD, 0)
+	band.Icon:SetTexture(ALERT_ICON)
+	band.Review = W.CreateButton(band, L["CTEAM_REVIEW"] or "Review", function()
+		if band.teamId then PRM.Dialogs:OpenQuarantineReview(band.teamId) end
+	end, { width = BTN_W })
+	band.Review:SetPoint("RIGHT", band, "RIGHT", -W.GUT, 0)
+	band.Text = W.CreateText(band, "caption", nil, "LEFT", "text")
+	band.Text:SetPoint("LEFT", band, "LEFT", W.PAD + 20, 0)
+	band.Text:SetPoint("RIGHT", band.Review, "LEFT", -W.GUT, 0)
+	if band.Text.SetWordWrap then band.Text:SetWordWrap(false) end
+	return band
+end
+
+-- Returns false when nothing is held.
+local function FillBand(band, teamId, team)
+	local held = type(team.quarantine) == "table" and team.quarantine or {}
+	if #held == 0 then return false end
+	local seen, authors, first = {}, 0, nil
+	for _, q in ipairs(held) do
+		if not seen[q.a] then
+			seen[q.a] = true
+			authors, first = authors + 1, first or q.a
+		end
+	end
+	band.teamId = teamId
+	if authors == 1 then
+		band.Text:SetText(string.format(L["CTEAM_QBAND1"] or "%d ops by %s arrived after their revocation.",
+			#held, W.SafeText(first)))
+	else
+		band.Text:SetText(string.format(L["CTEAM_QBANDN"] or "%d ops by %d former officers arrived after their revocation.",
+			#held, authors))
+	end
+	return true
+end
+
+------------------------------------------------
+-- Lifecycle card (AD-41 §6.3, §8)
+------------------------------------------------
+local function CardButton(card, text, width, tone, open)
+	return W.CreateButton(card.Body, text, function()
+		if card.teamId then PRM.Dialogs[open](PRM.Dialogs, card.teamId) end
+	end, { width = width, tone = tone })
+end
+
+local function BuildLifecycleCard(pane)
+	local card = W.CreateCard(pane, L["CTEAM_LIFECYCLE"] or "Team Lifecycle", PANE_W, CARD_CHROME_H + LINE_H)
+	card.Rename = CardButton(card, L["CTEAM_RENAME_BTN"] or "Rename…", 100, nil, "OpenRename")
+	card.Rename:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -6)
+	card.Transfer = CardButton(card, L["CTEAM_TRANSFER_BTN"] or "Transfer Leadership…", 160, nil, "OpenTransfer")
+	card.Transfer:SetPoint("LEFT", card.Rename, "RIGHT", W.GUT, 0)
+	card.Dissolve = CardButton(card, L["CTEAM_DISSOLVE_BTN"] or "Dissolve Team…", 130, "caution", "OpenDissolve")
+	card.Dissolve:SetPoint("LEFT", card.Transfer, "RIGHT", W.GUT, 0)
+	if card.Transfer.SetMotionScriptsWhileDisabled then card.Transfer:SetMotionScriptsWhileDisabled(true) end
+	card.Transfer:HookScript("OnEnter", function(self)
+		if self:IsEnabled() or not GameTooltip then return end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(L["CTEAM_NEED_COLEADER"] or "Grant a Co-Leader first.", 1, 0.82, 0, 1, true)
+		GameTooltip:Show()
+	end)
+	card.Transfer:HookScript("OnLeave", HideTip)
+
+	card.Leave = CardButton(card, L["CTEAM_LEAVE_BTN"] or "Leave Team", 110, "caution", "OpenLeave")
+	card.Leave:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -6)
+	card.Delete = CardButton(card, L["CTEAM_DELETE_BTN"] or "Delete Local Archive…", 170, "caution", "OpenDeleteArchive")
+	card.Delete:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -6)
+
+	card.Note = W.CreateText(card.Body, "caption", nil, "LEFT", "textMuted")
+	card.Note:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -8 - LINE_H)
+	card.Note:SetPoint("TOPRIGHT", card.Body, "TOPRIGHT", -W.PAD, -8 - LINE_H)
+	return card
+end
+
+local function HasCoLeader(team)
+	for _, role in pairs(type(team.roles.officers) == "table" and team.roles.officers or {}) do
+		if role == "CO_LEADER" then return true end
+	end
+	return false
+end
+
+-- The Creator is offered Rename, Transfer and Dissolve instead of Leave; an archive offers only its local deletion.
+local function FillLifecycle(card, teamId, team)
+	local archived = PRM.Store:IsArchivedFor(PRM.Store:GetMyCharKey(), teamId)
+	local leads = not archived and PRM.Roles.RoleOf(team, CommDKP:GetPlayerName()) == "CREATOR"
+	local member = not archived and not leads
+	card.teamId = teamId
+	card.Rename:SetShown(leads)
+	card.Transfer:SetShown(leads)
+	card.Dissolve:SetShown(leads)
+	card.Transfer:SetEnabled(leads and HasCoLeader(team))
+	card.Leave:SetShown(member)
+	card.Delete:SetShown(archived)
+	local note
+	if archived then
+		note = L["CTEAM_DELETE_NOTE"] or "Only this computer. Never touches other members."
+	elseif member then
+		note = L["CTEAM_LEADER_ONLY"] or "Rename, Transfer and Dissolve are Leader only."
+	end
+	card.Note:SetText(note or "")
+	card.Note:SetShown(note ~= nil)
+	card:SetHeight(CARD_CHROME_H + LINE_H + (note and 20 or 0))
+end
+
+------------------------------------------------
 -- Pane
 ------------------------------------------------
 local function Stack(pane, cards)
@@ -668,8 +790,7 @@ local function FillPane(pane, teamId, team, ctx)
 	local officer = CommDKP:CanManage("roster.edit", nil, ctx)     -- Creator or Co-Leader, active team and membership
 	local cards = {}
 
-	-- Quarantine band container: empty, and so not stacked, until the quarantine review fills it.
-	if officer and pane.QuarantineBand:GetHeight() > 1 then cards[#cards + 1] = pane.QuarantineBand
+	if officer and FillBand(pane.QuarantineBand, teamId, team) then cards[#cards + 1] = pane.QuarantineBand
 	else pane.QuarantineBand:Hide() end
 
 	if officer and FillStrip(pane.Strip, teamId, team) then cards[#cards + 1] = pane.Strip
@@ -696,6 +817,9 @@ local function FillPane(pane, teamId, team, ctx)
 		pane.Settings:Hide()
 	end
 
+	FillLifecycle(pane.Lifecycle, teamId, team)
+	cards[#cards + 1] = pane.Lifecycle
+
 	local height = Stack(pane, cards)
 	pane:SetHeight(max(1, height))
 	return height
@@ -706,8 +830,7 @@ local function BuildPane(tab)
 	pane:SetPoint("TOPLEFT", tab, "TOPLEFT", 0, -NAV_H)
 	pane:SetSize(PANE_W, 1)
 	pane:Hide()
-	pane.QuarantineBand = CreateFrame("Frame", nil, pane)
-	pane.QuarantineBand:SetSize(PANE_W, 1)
+	pane.QuarantineBand = BuildBand(pane)
 	pane.QuarantineBand:Hide()
 	pane.Strip = BuildStrip(pane)
 	pane.Strip:Hide()
@@ -717,6 +840,8 @@ local function BuildPane(tab)
 	pane.Officers:Hide()
 	pane.Settings = BuildSettingsCard(pane)
 	pane.Settings:Hide()
+	pane.Lifecycle = BuildLifecycleCard(pane)
+	pane.Lifecycle:Hide()
 	pane:HookScript("OnHide", function(self)
 		self.CodeCard.Box:ClearFocus()
 		self.Officers.Grant.Name:ClearFocus()

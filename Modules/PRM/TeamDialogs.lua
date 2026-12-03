@@ -1,7 +1,8 @@
 --[[
 	CDKP-035 (AD-41 §3, §4): Community Teams dialogs. The shared tinted dialog factory (Esc and focus release, one
 	dialog at a time), the team code helpers and the Create Community Team dialog. Insecure frames only (combat-safe).
-	Theme painters read their `owner` argument only (weak-key rule, Theme.lua).
+	Theme painters read their `owner` argument only (weak-key rule, Theme.lua). The Join dialog (§5.7) drives
+	PRM.Join and shows only what this client knows: a request is never reported as having arrived.
 --]]
 
 local _, core = ...
@@ -18,6 +19,8 @@ local NOTE_MAX = 80
 local LED_CAP, MEMBER_CAP = 5, 10
 local COPIED_SECONDS = 2
 local LABEL_MAX_W = 200
+local NO_ANSWER_SECONDS = 15
+local CODE_MAX_LETTERS = 128
 local BUCKET = "0"
 
 ------------------------------------------------
@@ -528,4 +531,217 @@ function Dialogs:OpenCreate()
 	Validate(f)
 	Present(f)
 	form.Name:SetFocus()
+end
+
+------------------------------------------------
+-- AD-41 §5.7: the Join dialog (prm_05)
+------------------------------------------------
+local function MemberOf(teamId)
+	local entry = PRM.ContextBar:Entry()
+	local member = entry and type(entry.member) == "table" and entry.member[teamId]
+	return type(member) == "table" and member.state == "active"
+end
+
+local function SetLine(fs, text, colorRole)
+	fs:SetText(text or "")
+	if colorRole then fs:SetTextColor(W.Colour(colorRole)) end
+	fs:SetShown(text ~= nil)
+end
+
+local function JoinLabel()
+	return L["CTEAM_JOIN_BTN"] or "Join"
+end
+
+-- States A-D, I and J: what the typed code allows right now. ready, teamId, contact.
+local function CheckCode(f)
+	local form = f.Entry
+	local text = Trim(form.Code:GetText() or "")
+	local id, contact, err = Dialogs.ParseCode(text)
+	local status, colour = nil, "warning"
+	local caption = L["CTEAM_JOIN_CAPTION"]
+		or "Paste the code your raid leader sent. The code is not a password: an officer approves each join."
+	local bareNote = L["CTEAM_JOIN_BARE_NOTE"] or "A code without @Contact only works while you are in their group."
+	local ready, label = false, JoinLabel()
+	local member = id ~= nil and MemberOf(id)
+	if text ~= "" and err then
+		status = L["CTEAM_JOIN_NOTCODE"] or "That isn't a team code. It looks like CDKP:<teamId>@<ContactName>."
+	elseif member then
+		ready = true                                           -- Join simply opens the team
+	elseif id and not contact and not IsInGroup() then
+		status, caption = L["CTEAM_JOIN_BARE"] or "Ask for a full team code, or join their raid.", bareNote
+	elseif id then
+		local left = PRM.Join:RateLeft(id)
+		if left > 0 then
+			status = L["CTEAM_JOIN_RATE"] or "One request per team every 60 seconds."
+			label = string.format(L["CTEAM_JOIN_RATE_BTN"] or "Join (%d:%02d)", math.floor(left / 60), left % 60)
+		else
+			ready = true
+			if contact then
+				status, colour = string.format(L["CTEAM_JOIN_VALID"]
+					or "Contact: %s. Sent over raid/party if grouped, else by whisper.", W.SafeText(contact)), "positive"
+			else
+				caption = bareNote
+			end
+		end
+	end
+	if not member and Dialogs.Counts().member >= MEMBER_CAP then
+		status, colour, ready = L["CTEAM_MEMBER_CAP"]
+			or "You're a member of 10 teams, the most allowed. Leave one to join another.", "warning", false
+	end
+	SetLine(form.Status, status, colour)
+	form.Caption:SetText(caption)
+	form.Join:SetText(label)
+	form.Join:SetEnabled(ready)
+	return ready, id, contact
+end
+
+local function ShowEntry(f)
+	f.waitId, f.state = nil, nil
+	f.Reply:Hide()
+	f.Entry:Show()
+	CheckCode(f)
+end
+
+-- state: "sent"|"noanswer"|"declined"|"ok". f.waitId names the team the dialog is waiting on.
+local function ShowReply(f, state, info)
+	local reply = f.Reply
+	f.state = state
+	ReleaseFocus(f)
+	f.Entry:Hide()
+	reply:Show()
+	reply.Retry:SetShown(state == "noanswer")
+	reply.Open:SetShown(state == "ok")
+	local first, second, third
+	if state == "sent" then
+		if f.where == "group" then
+			first = L["CTEAM_JOIN_SENT_GROUP"] or "Request sent to your group."
+		else
+			first = string.format(L["CTEAM_JOIN_SENT"] or "Request sent to %s.", W.SafeText(f.teamCode.contact))
+		end
+		second = L["CTEAM_JOIN_WAIT"] or "You'll be added when an officer approves. You can close this window."
+		third = L["CTEAM_JOIN_WAITING"] or "Waiting…"
+	elseif state == "noanswer" then
+		first = L["CTEAM_JOIN_NOANSWER"] or "No officer answered. Your request will retry next login, or join their raid."
+		second = L["CTEAM_JOIN_PENDINGNOTE"] or "Kept as pending for 7 days; retried at most once per login."
+		local left = PRM.Join:RateLeft(f.waitId)
+		if left > 0 then third = L["CTEAM_JOIN_RATE"] or "One request per team every 60 seconds." end
+		reply.Retry:SetEnabled(left == 0)
+	elseif state == "declined" then
+		first = L["CTEAM_JOIN_DECLINED"] or "Your request was declined."
+		second = L["CTEAM_JOIN_DECLINED_NOTE"] or "Nothing was stored. Talk to the raid leader before asking again."
+	else
+		local name = W.StripEscapes(info.name)
+		first = string.format(L["CTEAM_JOIN_OK"] or "You joined %s.", name)
+		if info.auto then
+			second = L["CTEAM_JOIN_OK_AUTO"] or "Already on the roster: an online officer replied automatically."
+		end
+		SetTeamLabel(f, string.format(L["CTEAM_PILL"] or "Community: %s", name))
+	end
+	SetLine(reply.First, first)
+	SetLine(reply.Second, second)
+	SetLine(reply.Third, third)
+end
+
+local function OpenJoined(f, teamId)
+	if CommDKP:SetUIMode("PRM", { teamId = teamId, persist = true }) then f:Hide() end
+end
+
+-- Sends the request for the code in f.teamCode. AC-35.5: after 15 s without a reply the dialog says only that.
+local function SendRequest(f)
+	local id, contact = f.teamCode.id, f.teamCode.contact
+	local ok, why, where = PRM.Join:Request(id, contact)
+	if not ok then
+		if why == "already" then
+			OpenJoined(f, id)
+		elseif why == "rate" or why == "cap" or why == "bare_ungrouped" then
+			ShowEntry(f)                                       -- the entry state explains each of these
+		else
+			CommDKP:Print(string.format(L["CTEAM_ROLES_FAIL"] or "That change could not be made: %s.", tostring(why)))
+		end
+		return
+	end
+	f.waitId, f.where = id, where
+	f.attempt = (f.attempt or 0) + 1
+	local attempt = f.attempt
+	ShowReply(f, "sent")
+	C_Timer.After(NO_ANSWER_SECONDS, function()
+		if f.attempt == attempt and f.state == "sent" and f:IsShown() then ShowReply(f, "noanswer") end
+	end)
+end
+
+local function SubmitCode(f)
+	local ready, id, contact = CheckCode(f)
+	if not ready then return end
+	f.teamCode = { id = id, contact = contact }
+	SendRequest(f)
+end
+
+-- The 1 s ticker behind both countdowns; it ends with the showing that started it.
+local function Tick(f, serial)
+	if f.serial ~= serial or not f:IsShown() then return end
+	if f.Entry:IsShown() then
+		CheckCode(f)
+	elseif f.state == "noanswer" then
+		ShowReply(f, "noanswer")
+	end
+	C_Timer.After(1, function() Tick(f, serial) end)
+end
+
+local function BuildEntry(f)
+	local form = Panel(f)
+	f.Entry = form
+	Text(form, 0, "label", "text", L["CTEAM_CODE"] or "Team Code")
+	form.Code = Input(f, form, -14, CODE_MAX_LETTERS, function() CheckCode(f) end,
+		L["CTEAM_JOIN_HINT"] or "CDKP:<teamId>@<ContactName>")
+	form.Code:SetScript("OnEnterPressed", function() SubmitCode(f) end)
+	form.Status = Text(form, -40, "caption", "warning", nil, 2)
+	form.Caption = Text(form, -70, "caption", "textMuted", nil, 2)
+
+	form.Cancel = W.CreateButton(form, CANCEL or "Cancel", function() f:Hide() end, { width = 90 })
+	form.Cancel:SetPoint("BOTTOMRIGHT", form, "BOTTOMRIGHT", 0, 0)
+	form.Join = W.CreateButton(form, JoinLabel(), function() SubmitCode(f) end, { width = 110, tone = "primary" })
+	form.Join:SetPoint("RIGHT", form.Cancel, "LEFT", -W.GUT, 0)
+end
+
+local function BuildReply(f)
+	local reply = Panel(f)
+	f.Reply = reply
+	reply:Hide()
+	reply.First = Text(reply, 0, "heading", nil, nil, 2)
+	reply.Second = Text(reply, -36, "caption", "textMuted", nil, 2)
+	reply.Third = Text(reply, -68, "caption", "textMuted", nil, 2)
+
+	reply.Close = W.CreateButton(reply, CLOSE or "Close", function() f:Hide() end, { width = 90 })
+	reply.Close:SetPoint("BOTTOMRIGHT", reply, "BOTTOMRIGHT", 0, 0)
+	reply.Retry = W.CreateButton(reply, L["CTEAM_RETRY"] or "Retry", function() SendRequest(f) end,
+		{ width = 100, tone = "primary" })
+	reply.Retry:SetPoint("RIGHT", reply.Close, "LEFT", -W.GUT, 0)
+	reply.Open = W.CreateButton(reply, L["CTEAM_OPEN_TEAM"] or "Open Team", function() OpenJoined(f, f.waitId) end,
+		{ width = 120, tone = "primary" })
+	reply.Open:SetPoint("RIGHT", reply.Close, "LEFT", -W.GUT, 0)
+end
+
+-- true while the open Join dialog is waiting on teamId, so its answer is shown there and not in chat.
+function Dialogs:IsJoinWatching(teamId)
+	local f = built["CommDKP_TeamJoin"]
+	return f ~= nil and f:IsShown() and f.waitId == teamId
+end
+
+function Dialogs:OpenJoin()
+	local f = Build("CommDKP_TeamJoin", 400, 190, "CTEAM_JOIN_TITLE", "Join via Team Code")
+	if not f.Entry then
+		BuildEntry(f)
+		BuildReply(f)
+		PRM.Join.listeners[function(event, teamId, info)
+			if (event == "ok" or event == "declined") and Dialogs:IsJoinWatching(teamId) then ShowReply(f, event, info) end
+		end] = true
+	end
+	f.teamCode = nil
+	SetTeamLabel(f, L["CTEAM_PILL_JOIN"] or "Community: join")
+	f.Entry.Code:SetText("")
+	ShowEntry(f)
+	Present(f)
+	f.serial = (f.serial or 0) + 1
+	Tick(f, f.serial)
+	f.Entry.Code:SetFocus()
 end

@@ -4,6 +4,7 @@
 	whole group can see: rank in the roster, claim target, Lamport value and claimer name.
 	Session memory only: nothing here is written to SavedVariables. The only identity used is the sender the server
 	reports. Loads after Wire.lua, Shell.lua and Join.lua; CommDKP's messaging functions are only used at call time.
+	CDKP-037 (AD-43 §3): addon sightings, the not-on-roster !bid session list and its NOROSTER relay to officers.
 --]]
 
 local _, core = ...
@@ -21,7 +22,9 @@ Raid.claims = Raid.claims or {}          -- [by] = { target = "gm" | teamId, L, 
 Raid.seen = Raid.seen or {}              -- [teamId] = { nm, f, c, n, at }: teams I am not a member of (display only)
 Raid.roster = Raid.roster or {}          -- [canonical name] = { unit, rank = 0|1|2, guild, friend }
 Raid.result = Raid.result or { state = "none" }
-Raid.listeners = Raid.listeners or {}    -- { [fn] = true }: fn("changed", result, previous)
+Raid.listeners = Raid.listeners or {}    -- { [fn] = true }: fn("changed", result, previous) | fn("nor", teamId)
+Raid.addon = Raid.addon or {}            -- [canonical name] = true: heard on CDKPF-* while in my group
+Raid.nor = Raid.nor or {}                -- [teamId] = { order, info, ignored, toasted }: !bid, not on the roster
 Raid.mlSource = "none"                   -- the loot method API that answered (Gate 2 checklist)
 
 local floor = math.floor
@@ -40,6 +43,7 @@ local BUCKET = "0"
 local PRES_ROLES = { CREATOR = true, CO_LEADER = true, MASTER_LOOTER = true }
 local TIMER_OPS = { start = true, pause = true, stop = true, sync = true }
 local SYNC_SECONDS = 5                                         -- BR-36.11: floor between two RTIMER sync
+local NOR_MAX = 20                                             -- per team and group session: names held, relays sent
 
 local myClaim                  -- { teamId, L }: this client's standing Community Team claim
 local sentPres = {}            -- [teamId] = GetTime() of the last PRES sent
@@ -50,6 +54,7 @@ local whoPending = {}          -- [teamId] = true: a jittered WHO is waiting
 local session = 0              -- bumped when the group ends: older timers do nothing
 local presSerial = 0
 local rebuildOwed = false      -- a roster change arrived in combat
+local relayed = {}             -- [teamId] = { n, [name] = true }: NOROSTER relays of this group session
 
 ------------------------------------------------
 -- AD-42 §1.1: kinds and lockdown (registered at load; an existing mapping is never overwritten)
@@ -64,6 +69,8 @@ RegisterKind("PRES", Wire.PREFIXES.CTL)
 RegisterKind("RCLAIM", Wire.PREFIXES.CTL)                      -- not dropped in lockdown: CommGate defers it
 RegisterKind("WHO", Wire.PREFIXES.CTL)
 Wire.DROP_IN_LOCKDOWN.WHO = true
+RegisterKind("NOROSTER", Wire.PREFIXES.RAID)
+Wire.DROP_IN_LOCKDOWN.NOROSTER = true                          -- the auctioneer's own prompt still works; no retry
 
 ------------------------------------------------
 -- Value checks
@@ -582,6 +589,190 @@ Shell.HANDLERS.WHO = function(_, env, _, dist)
 end
 
 ------------------------------------------------
+-- AD-43 §3.1 (D-1): "addon" = this client received a CDKPF-* envelope from the character while grouped with it
+------------------------------------------------
+-- Never errors: it runs ahead of every check Shell makes.
+local function NoteSighting(prefix, env, sender, dist)
+	if IsSecret(prefix) or IsSecret(env) or IsSecret(sender) or IsSecret(dist) then return end
+	if not (dist and Wire.GROUP_DIST[dist]) or type(prefix) ~= "string" or type(env) ~= "table" then return end
+	local from = Wire.Sender(sender)
+	if not from or CommDKP:IsSelf(from) or not Raid.roster[from] then return end
+	local kind = env.k
+	if not IsText(kind) or rawget(Wire.KINDS, kind) ~= prefix then return end
+	Raid.addon[from] = true
+end
+
+local onMessage = Shell.OnMessage
+function Shell:OnMessage(prefix, env, sender, dist)
+	NoteSighting(prefix, env, sender, dist)
+	return onMessage(self, prefix, env, sender, dist)
+end
+
+-- The canonical full name, or nil.
+local function FullName(name)
+	if not IsText(name) then return nil end
+	local n = PRM.Store.CanonicalName(name)
+	if n and PRM.Store.IsFullName(n) then return n end
+	return nil
+end
+
+function Raid:HasAddon(name)
+	local n = FullName(name)
+	return n ~= nil and self.addon[n] == true
+end
+
+------------------------------------------------
+-- AD-43 §3.2: group members who bid by !bid and are not on the roster. "Session" = the current group.
+------------------------------------------------
+local function NotifyNor(teamId)
+	for fn in pairs(Raid.listeners) do
+		xpcall(function() fn("nor", teamId) end, geterrorhandler())
+	end
+end
+
+local function NorState(teamId)
+	local state = Raid.nor[teamId]
+	if not state then
+		state = { order = {}, info = {}, ignored = {}, toasted = {} }
+		Raid.nor[teamId] = state
+	end
+	return state
+end
+
+local function OnTeamRoster(teamId, name)
+	return PRM.Roster ~= nil and PRM.Roster:Row(teamId, name) ~= nil
+end
+
+local function ClassToken(cl)
+	if not IsText(cl) or #cl > 12 or not cl:match("^[A-Z]+$") then return nil end
+	if type(RAID_CLASS_COLORS) == "table" and not RAID_CLASS_COLORS[cl] then return nil end
+	return cl
+end
+
+local function UnitToken(unit)
+	local ok, token = pcall(function()
+		local _, class = UnitClass(unit)
+		return ClassToken(class)
+	end)
+	return ok and token or nil
+end
+
+local function DropEntry(teamId, name)
+	local state = Raid.nor[teamId]
+	if not (state and state.info[name]) then return false end
+	state.info[name], state.toasted[name] = nil, nil
+	for i = #state.order, 1, -1 do
+		if state.order[i] == name then table.remove(state.order, i) end
+	end
+	return true
+end
+
+-- AD-43 §13.3: names added to the roster since they were noted give up their slots. No listener call.
+local function PruneAdded(teamId)
+	local state = Raid.nor[teamId]
+	for i = state and #state.order or 0, 1, -1 do
+		local name = state.order[i]
+		if OnTeamRoster(teamId, name) then DropEntry(teamId, name) end
+	end
+end
+
+-- "new" | "known" | "ignored" | "refused", and for "new" the canonical name and class. Sends nothing.
+local function Record(teamId, name, clHint)
+	local n = FullName(name)
+	if not (n and IsText(teamId) and PRM:ResolveTeam(teamId)) then return "refused" end
+	local member = Raid.roster[n]
+	if not member then return "refused" end                    -- only group members are offered
+	local state = Raid.nor[teamId]
+	if state and state.ignored[n] then return "ignored" end
+	if OnTeamRoster(teamId, n) then return "refused" end
+	if state and state.info[n] then return "known" end
+	PruneAdded(teamId)
+	if state and #state.order >= NOR_MAX then return "refused" end
+	state = NorState(teamId)
+	local cl = UnitToken(member.unit) or clHint
+	state.order[#state.order + 1] = n
+	state.info[n] = { cl = cl, at = GetTime() }
+	NotifyNor(teamId)
+	return "new", n, cl
+end
+
+-- AD-43 §3.4 (D-3): the auctioneer tells the officers who may edit the roster. Once per name, never retried.
+local function Relay(teamId, name, cl)
+	local ctx = PRM:TeamContext(teamId)
+	if not (ctx and IsInGroup() and CommDKP:CanManage("bid.run", nil, ctx)) then return end
+	local sent = relayed[teamId] or { n = 0 }
+	relayed[teamId] = sent
+	if sent[name] or sent.n >= NOR_MAX or #name > FIELD_BYTES then return end
+	sent[name], sent.n = true, sent.n + 1
+	Wire:Send(teamId, "NOROSTER", { n = name, cl = cl })
+end
+
+-- For the client that received the !bid whisper.
+function Raid:NoteNotOnRoster(teamId, name)
+	local status, n, cl = Record(teamId, name)
+	if status == "new" then Relay(teamId, n, cl) end
+	return status
+end
+
+-- Pending names, oldest first; a name another officer has since added is left out.
+function Raid:NotOnRoster(teamId)
+	local out, state = {}, self.nor[teamId]
+	for _, name in ipairs(state and state.order or {}) do
+		if not OnTeamRoster(teamId, name) then out[#out + 1] = { name = name, cl = state.info[name].cl } end
+	end
+	return out
+end
+
+function Raid:IgnoreNotOnRoster(teamId, name)
+	local n = FullName(name)
+	if not (n and IsText(teamId)) then return end
+	NorState(teamId).ignored[n] = true
+	DropEntry(teamId, n)
+	NotifyNor(teamId)
+end
+
+function Raid:ResolveNotOnRoster(teamId, name)
+	local n = FullName(name)
+	if n and DropEntry(teamId, n) then NotifyNor(teamId) end
+end
+
+-- Bookkeeping for the toasts: nothing to redraw, so no listener call.
+function Raid:MarkToasted(teamId, name)
+	local n = FullName(name)
+	local state = self.nor[teamId]
+	if n and state and state.info[n] then state.toasted[n] = true end
+end
+
+function Raid:WasToasted(teamId, name)
+	local n = FullName(name)
+	local state = self.nor[teamId]
+	return n ~= nil and state ~= nil and state.toasted[n] == true
+end
+
+-- Members only; Shell runs this in the team's context. Only an officer who may edit the roster keeps the name.
+Shell.HANDLERS.NOROSTER = function(team, env, from, dist)
+	if not (FromGroup(dist) and Raid.roster[from]) then return false end
+	if not PRM.Roles.Allows(PRM.Roles.RoleOf(team, from), "bid.run") then
+		PRM:Trace("raid: not-on-roster notice from a sender who cannot run bids dropped")
+		return false
+	end
+	local n = env.d.n
+	if not (IsText(n) and #n <= FIELD_BYTES and FullName(n) == n) then
+		PRM:Trace("raid: not-on-roster notice with a bad payload dropped")
+		return false
+	end
+	local ctx = PRM:TeamContext(env.t)
+	if not (ctx and CommDKP:CanManage("roster.edit", nil, ctx)) then return false end
+	return Record(env.t, n, ClassToken(env.d.cl)) == "new"
+end
+
+local refresh = PRM.RefreshTeamUI
+function PRM:RefreshTeamUI(teamId)
+	refresh(self, teamId)
+	if teamId and Raid.nor[teamId] then NotifyNor(teamId) end     -- a rebuilt roster may settle a pending name
+end
+
+------------------------------------------------
 -- AD-42 §2.2: roster snapshot
 ------------------------------------------------
 local function UnitFlag(fn, ...)
@@ -644,6 +835,9 @@ local function Reset()
 	myClaim, rebuildOwed = nil, false
 	Raid.claims, Raid.seen, Raid.roster = {}, {}, {}
 	heard, whoPending, presPending = {}, {}, {}
+	local pending = Raid.nor
+	Raid.addon, Raid.nor, relayed = {}, {}, {}                  -- sightings, Ignore and relays end with the group
+	for teamId in pairs(pending) do NotifyNor(teamId) end
 	Raid:Recompute()
 	if PRM.Toasts then PRM.Toasts:Reset() end
 end

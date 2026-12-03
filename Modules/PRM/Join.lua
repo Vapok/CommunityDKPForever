@@ -33,6 +33,7 @@ local heard = {}                                               -- [teamId .. "\0
 local retried = {}                                             -- [teamId] = true: retried during this login
 local seen = {}                                                -- [teamId] = { creator, state } last announced
 local recheck = {}                                             -- [teamId] = tries: a removal waiting for sync
+local approving = {}                                           -- [teamId .. "\0" .. requester]: Approve is answering
 
 local function IsSecret(v)
 	return issecretvalue ~= nil and issecretvalue(v) == true
@@ -346,6 +347,7 @@ PRM.Shell.HANDLERS.JOINREQ = function(team, env, from)
 	if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
 	if OnRoster(team, from) then
 		RemoveRow(teamId, from)
+		if PRM.Roster then PRM.Roster:FlipToAddon(teamId, from, ClassHint(env.d.cl)) end   -- AD-43 §3.3
 		if not SendAccept(teamId, team, from, true) then return false end
 		PRM.SyncEngine:Push(teamId, from)
 		return true
@@ -369,18 +371,23 @@ function Join:Approve(teamId, requester)
 	local name = PRM.Store.CanonicalName(requester)
 	local _, row = RowOf(teamId, name)
 	if not row then return false, "no_request" end
+	local key = teamId .. "\0" .. name
+	approving[key] = true                                      -- a rebuild during this answer must not answer again
 	local ok, why = PRM:WithContext(ctx, function()
 		if not OnRoster(team, name) then
 			local op, refused, ops = PRM.Ops:Append(teamId, "ROSTER_ADD",
-				{ rows = { { player = name, class = row.cl or "NONE" } } })
+				{ rows = { { player = name, class = row.cl or "NONE", src = "addon" } } })
 			if not op then return false, refused end
 			for _, each in ipairs(ops or {}) do PRM.Wire:Send(teamId, "OP", each) end
+		elseif PRM.Roster then
+			PRM.Roster:FlipToAddon(teamId, name, row.cl)
 		end
 		local sent, reason = SendAccept(teamId, team, name, false)
 		if not sent then return false, reason end
 		PRM.SyncEngine:Push(teamId, name)
 		return true, "approved"
 	end)
+	approving[key] = nil
 	if not ok then return false, why end
 	RemoveRow(teamId, name)
 	CommDKP:Print(string.format(L["CTEAM_REQ_ADDED"] or "%s added to %s.", W.SafeText(name), TeamName(team)))
@@ -398,18 +405,34 @@ function Join:Decline(teamId, requester)
 	return true, "declined"
 end
 
--- Another officer may have added a requester: their row goes.
+-- The same automatic accept a JOINREQ from a player on the roster gets.
+local function AnswerAdded(teamId, row)
+	local team, ctx = MayAnswer(teamId)
+	if not (team and OnRoster(team, row.name)) then return end
+	PRM:WithContext(ctx, function()
+		if PRM.Roster then PRM.Roster:FlipToAddon(teamId, row.name, row.cl) end
+		if SendAccept(teamId, team, row.name, true) then PRM.SyncEngine:Push(teamId, row.name) end
+	end)
+end
+
+-- A requester was added to the roster (here or by another officer): their row goes, and an officer who may answer
+-- accepts them (AD-43 §3.3). The answer waits a frame: this runs from inside a rebuild, and the flip authors an op.
 local function ResolveQueue(teamId, team)
 	local list = Join._queue[teamId]
 	if not list then return end
-	local changed = false
+	local added = {}
 	for i = #list, 1, -1 do
-		if OnRoster(team, list[i].name) then
-			table.remove(list, i)
-			changed = true
+		local name = list[i].name
+		if not approving[teamId .. "\0" .. name] and OnRoster(team, name) then
+			table.insert(added, 1, table.remove(list, i))
 		end
 	end
-	if changed then Notify("queue", teamId, {}) end
+	if #added == 0 then return end
+	Notify("queue", teamId, {})
+	if not MayAnswer(teamId) then return end
+	for _, row in ipairs(added) do
+		C_Timer.After(0, function() AnswerAdded(teamId, row) end)
+	end
 end
 
 ------------------------------------------------

@@ -23,6 +23,16 @@ local function PaintRowKit(row)
 	row.cdkpPRMRow = prm or nil
 end
 
+-- AD-43 §5.1 (CDKP-037): the row's addon / "!bid only" glyph tint; the accent colour is read at paint time.
+local function PaintFlagTint(row)
+	if not (row.Flag and row.cdkpFlag) then return end
+	if row.cdkpFlag == "bid" then
+		row.Flag:SetVertexColor(W.Colour("textMuted"))
+	else
+		row.Flag:SetVertexColor(CommDKP.Theme:Color("prm"))
+	end
+end
+
 -- Theme painter (reads `owner` only): the Community Teams table fill, created on first use, and the rows.
 local function PaintTableKit(owner, Theme)
 	local f = CommDKP.UIConfig
@@ -35,7 +45,10 @@ local function PaintTableKit(owner, Theme)
 		if prm then owner.cdkpPRMBg:SetColorTexture(unpack(Theme:Kit("prmBgTable", true))) end
 		owner.cdkpPRMBg:SetShown(prm)
 	end
-	for _, row in ipairs(owner.Rows or {}) do PaintRowKit(row) end
+	for _, row in ipairs(owner.Rows or {}) do
+		PaintRowKit(row)
+		PaintFlagTint(row)
+	end
 end
 
 local function PaintRow(row, selected)
@@ -148,6 +161,174 @@ local function Invite_OnEvent(self, event, arg1, ...)
 	end
 end
 
+---------------------------------------
+-- AD-43 §5 (CDKP-037): Community Team roster rows. Everything here runs only while CommDKP.PRM.routing; a Guild
+-- Mode row never gets the extra regions, and a row that had them is restored. No child frame takes the row's mouse.
+---------------------------------------
+local FLAG_SIZE, FLAG_RIGHT = 12, 194          -- glyph box; its right edge, from the row's left
+local NAME_CELL, NAME_FLAG_ROOM = 166, 16      -- name cell x 30 .. 196; room kept for the flag
+local TAG_GAP, TAG_TEXT_GAP = 4, 3
+
+-- the viewed Community Team's id and context, or nil
+local function PRMTeam()
+	local PRM = CommDKP.PRM
+	if not (PRM and PRM.routing == true and PRM.Roster) then return nil end
+	local ctx = PRM:GetExecContext()
+	if not (ctx and ctx.teamId) then return nil end
+	return ctx.teamId, ctx
+end
+
+-- player -> true for the team's standby list; build once per paint pass
+local function StandbySet()
+	local set = {}
+	for _, entry in pairs(CommDKP:GetTable(CommDKP_Standby, true) or {}) do
+		if type(entry) == "table" and entry.player then set[entry.player] = true end
+	end
+	return set
+end
+
+local function TextWidth(fs)
+	local get = fs.GetUnboundedStringWidth or fs.GetStringWidth
+	return math.ceil((get and get(fs)) or 0)
+end
+
+local function BuildRosterRegions(row)
+	if row.Flag then return end
+	row.Flag = row:CreateTexture(nil, "ARTWORK")
+	row.Flag:SetSize(FLAG_SIZE, FLAG_SIZE)
+	row.Flag:SetPoint("RIGHT", row, "LEFT", FLAG_RIGHT, 0)
+	row.SbGlyph = row:CreateTexture(nil, "ARTWORK")
+	row.SbGlyph:SetSize(FLAG_SIZE, FLAG_SIZE)
+	row.SbGlyph:SetPoint("LEFT", row.DKPInfo[1], "RIGHT", TAG_GAP, 0)
+	W.SetGlyph(row.SbGlyph, "clock")
+	row.SbGlyph:SetVertexColor(W.Colour("textMuted"))
+	row.SbText = W.CreateText(row, "caption", L["ROSTER_STANDBY"] or "Standby", "LEFT", "textMuted")
+	row.SbText:SetWordWrap(false)
+	row.SbText:SetPoint("LEFT", row.SbGlyph, "RIGHT", TAG_TEXT_GAP, 0)
+end
+
+local function PaintRosterRow(row, record, standby)
+	BuildRosterRegions(row)
+	local name = row.DKPInfo[1]
+	if not row.cdkpRosterPRM then
+		local wrap, nonSpace
+		if name.CanWordWrap then wrap = name:CanWordWrap() end
+		if name.CanNonSpaceWrap then nonSpace = name:CanNonSpaceWrap() end
+		row.cdkpNameWrap = { wrap ~= false, nonSpace == true }
+		row.cdkpRosterPRM = true
+	end
+
+	row.cdkpFlag = CommDKP.PRM.Roster.Flag(record)
+	W.SetGlyph(row.Flag, row.cdkpFlag == "bid" and "bidwave" or "check")
+	PaintFlagTint(row)
+	row.Flag:Show()
+	row.SbGlyph:SetShown(standby)
+	row.SbText:SetShown(standby)
+
+	-- the name's box narrows for the tag and the flag, then cuts with "..."; it never wraps
+	local widest = NAME_CELL - NAME_FLAG_ROOM
+	if standby then widest = widest - (TAG_GAP + FLAG_SIZE + TAG_TEXT_GAP + TextWidth(row.SbText)) end
+	name:SetWordWrap(false)
+	if name.SetNonSpaceWrap then name:SetNonSpaceWrap(false) end
+	name:SetWidth(math.min(TextWidth(name), widest))
+end
+
+local function ClearRosterRow(row)
+	if not row.cdkpRosterPRM then return end
+	row.cdkpRosterPRM, row.cdkpFlag = nil, nil
+	row.Flag:Hide()
+	row.SbGlyph:Hide()
+	row.SbText:Hide()
+	local name = row.DKPInfo[1]
+	name:SetWidth(0)
+	name:SetWordWrap(row.cdkpNameWrap[1])
+	if name.SetNonSpaceWrap then name:SetNonSpaceWrap(row.cdkpNameWrap[2]) end
+end
+
+-- the flag and Standby explained in words, above the history lines
+local function AddRosterTooltipLines(player, record)
+	local teamId = PRMTeam()
+	if not teamId then return end
+	local Roster = CommDKP.PRM.Roster
+	if Roster.Flag(record) == "bid" then
+		GameTooltip:AddLine(L["ROSTER_FLAG_BID"] or "!bid only", 1.0, 0.82, 0)
+		GameTooltip:AddLine(L["ROSTER_FLAG_BID_TT"] or "Bids by chat. The flag flips when this character joins with the addon.", 1.0, 1.0, 1.0, true)
+	else
+		GameTooltip:AddLine(L["ROSTER_FLAG_ADDON"] or "Addon: Yes", 1.0, 0.82, 0)
+		GameTooltip:AddLine(L["ROSTER_FLAG_ADDON_TT"] or "Uses the CommunityDKP Forever addon.", 1.0, 1.0, 1.0, true)
+	end
+	if Roster:IsStandby(teamId, player) then
+		GameTooltip:AddLine(L["ROSTER_STANDBY"] or "Standby", 1.0, 0.82, 0)
+		GameTooltip:AddLine(L["ROSTER_STANDBY_TT"] or "On the team's standby list.", 1.0, 1.0, 1.0, true)
+	end
+end
+
+-- the viewed team's id when the viewer may change its standby list, else nil
+local function MayEditStandby()
+	local teamId, ctx = PRMTeam()
+	if teamId and CommDKP:CanManage("standby.edit", nil, ctx) then return teamId end
+	return nil
+end
+
+local function ExistingPromote()
+	return CommDKP.DKPTable and rawget(CommDKP.DKPTable, "PromoteButton") or nil
+end
+
+local function HidePromote()
+	local button = ExistingPromote()
+	if button then button:Hide() end
+end
+
+-- one shared button, moved to the hovered Standby row
+local function PromoteButton()
+	local button = ExistingPromote()
+	if button then return button end
+	button = W.CreateButton(CommDKP.DKPTable, L["ROSTER_PROMOTE"] or "Promote", function(self)
+		local teamId, player = self.teamId, self.player
+		self:Hide()
+		GameTooltip:Hide()
+		if teamId and player and MayEditStandby() == teamId then
+			CommDKP.PRM.Roster:SetStandby(teamId, { player }, false)
+		end
+	end, { width = 58 })
+	button:SetSize(58, 16)
+	button:HookScript("OnLeave", function(self)
+		if not (self.row and self.row.IsMouseOver and self.row:IsMouseOver()) then self:Hide() end
+	end)
+	button:Hide()
+	CommDKP.DKPTable.PromoteButton = button
+	return button
+end
+
+local function ShowPromoteFor(row, player)
+	local teamId = MayEditStandby()
+	if not (teamId and CommDKP.PRM.Roster:IsStandby(teamId, player)) then return HidePromote() end
+	local button = PromoteButton()
+	button.row, button.player, button.teamId = row, player, teamId
+	button:ClearAllPoints()
+	button:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+	button:SetFrameLevel(row:GetFrameLevel() + 5)
+	button:Show()
+end
+
+local function LeaveRosterRow()
+	GameTooltip:Hide()
+	local button = ExistingPromote()
+	if button and not (button.IsMouseOver and button:IsMouseOver()) then button:Hide() end
+end
+
+-- after a repaint the button stays only if its row still shows the same Standby player of the same team
+local function CheckPromote(standbySet)
+	local button = ExistingPromote()
+	if not (button and button:IsShown()) then return end
+	local row = button.row
+	local record = row and row:IsShown() and core.WorkingTable[row.index]
+	if not (standbySet and record and record.player == button.player and standbySet[button.player]
+		and MayEditStandby() == button.teamId) then
+		button:Hide()
+	end
+end
+
 -- AD-24.2 (CDKP-017, BR-17.1): the ONE Roster / officer-Bidding "Recent History" tooltip. On normal data it is call-for-call
 -- the former file-local DisplayUserHistory (BR-17.3); the AD-24 guards only change cases that used to throw (BR-17.4/17.6).
 function CommDKP:ShowPlayerHistoryTooltip(owner, player)
@@ -176,6 +357,10 @@ function CommDKP:ShowPlayerHistoryTooltip(owner, player)
 
 	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT", 0, 0);
 	GameTooltip:SetText(L["RECENTHISTORYFOR"].." |c"..c.hex..player.."|r\n", 0.25, 0.75, 0.90, 1, true);
+
+	if CommDKP.PRM and CommDKP.PRM.routing and profileEntry and profileEntry.player == player then
+		AddRosterTooltipLines(player, profileEntry)                                    -- AD-43 §5.3 (Community Team only)
+	end
 
 	if PlayerSearch then
 		for i=1, #PlayerSearch do
@@ -390,6 +575,60 @@ function CommDKP:ViewLimited(raid, standby, raiders)
 		end
 		CommDKPFilterChecks(CommDKP.ConfigTab1.checkBtn[1])
 	end
+end
+
+-- AD-43 §5.5 (CDKP-037): in a Community Team the guild-team list tools give way to the synced roster actions;
+-- without roster.edit the Manage sections are removed, not greyed. `menu` is the finished v1.0.0 menu.
+local function ApplyPRMMenu(menu, rowIndex)
+	local teamId, ctx = PRMTeam()
+	if not teamId then return end
+	local first, last
+	for i, item in ipairs(menu) do
+		if item.isTitle and item.text == L["MANAGELISTS"] then first = i end
+		if item.text == L["RESETPREVIOUS"] then last = i - 1 end
+	end
+	if not (first and last) then return end
+	for i = last, first, -1 do table.remove(menu, i) end
+	if not CommDKP:CanManage("roster.edit", nil, ctx) then return end
+
+	local clicked = core.WorkingTable[rowIndex]
+	local targets = {}
+	if #core.SelectedData > 1 then
+		for _, entry in ipairs(core.SelectedData) do targets[#targets + 1] = entry.player end
+	elseif clicked then
+		targets[1] = clicked.player
+	end
+
+	local standby = StandbySet()
+	local onStandby, active = {}, {}
+	for _, player in ipairs(targets) do
+		if standby[player] then onStandby[#onStandby + 1] = player else active[#active + 1] = player end
+	end
+	local mayStandby = CommDKP:CanManage("standby.edit", nil, ctx)
+
+	local function SetStandby(names, on)
+		LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+		CommDKP.PRM.Roster:SetStandby(teamId, names, on)
+	end
+
+	local section = {
+		{ text = L["MANAGELISTS"], isTitle = true, notCheckable = true },
+		{ text = L["ROSTER_MENU_PROMOTE"] or "Promote to active", notCheckable = true,
+			disabled = not (mayStandby and #onStandby > 0), func = function() SetStandby(onStandby, false) end },
+		{ text = L["ROSTER_MENU_STANDBY"] or "Move to standby", notCheckable = true,
+			disabled = not (mayStandby and #active > 0), func = function() SetStandby(active, true) end },
+		{ text = L["ROSTER_MENU_REMOVE"] or "Remove from roster…", notCheckable = true, func = function()
+			LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+			if PRMTeam() ~= teamId then return end
+			if #core.SelectedData == 0 and clicked then
+				tinsert(core.SelectedData, clicked)
+				CommDKPSelectionCount_Update()
+				CommDKP:DKPTable_Update()
+			end
+			CommDKP:ConfirmRemoveEntries()
+		end },
+	}
+	for i, item in ipairs(section) do table.insert(menu, first + i - 1, item) end
 end
 
 local function RightClickMenu(self)
@@ -707,6 +946,8 @@ local function RightClickMenu(self)
 		--table.remove(menu[6].menuList, 4)
 	end
 
+	if CommDKP.PRM and CommDKP.PRM.routing then ApplyPRMMenu(menu, self.index) end
+
 	LibDD:EasyMenu(menu, menuFrame, "cursor", 0 , 0, "MENU", 1);
 end
 
@@ -803,6 +1044,9 @@ function CommDKP:DKPTable_Update()
 	--[[for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do
 		if CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp < 0 then CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp = 0 end  -- cleans negative numbers from SavedVariables
 	end--]]
+	local teamId = PRMTeam()                               -- AD-43 §5.2: one standby set per pass
+	local standbySet = teamId and StandbySet() or nil
+
 	for i=1, core.TableNumRows do     -- show rows if they have values
 		row = CommDKP.DKPTable.Rows[i]
 		index = offset + i
@@ -903,12 +1147,22 @@ function CommDKP:DKPTable_Update()
 				row.DKPInfo[3]:SetText("|cff00ff00"..CommDKP_round(core.WorkingTable[index].dkp, core.DB.modes.rounding).."|r")
 				CommDKP.DKPTable.Rows[i]:GetNormalTexture():SetAlpha(0.8)
 			end
-			CommDKP.DKPTable.Rows[i]:SetScript("OnEnter", function(self)
-				CommDKP:ShowPlayerHistoryTooltip(self, CurPlayer)       -- AD-24.2.5 (BR-17.1): shared helper
-			end)
-			CommDKP.DKPTable.Rows[i]:SetScript("OnLeave", function()
-				GameTooltip:Hide()
-			end)
+			if teamId then
+				PaintRosterRow(row, core.WorkingTable[index], standbySet[CurPlayer] == true)
+				row:SetScript("OnEnter", function(self)
+					CommDKP:ShowPlayerHistoryTooltip(self, CurPlayer)
+					ShowPromoteFor(self, CurPlayer)
+				end)
+				row:SetScript("OnLeave", LeaveRosterRow)
+			else
+				ClearRosterRow(row)
+				CommDKP.DKPTable.Rows[i]:SetScript("OnEnter", function(self)
+					CommDKP:ShowPlayerHistoryTooltip(self, CurPlayer)       -- AD-24.2.5 (BR-17.1): shared helper
+				end)
+				CommDKP.DKPTable.Rows[i]:SetScript("OnLeave", function()
+					GameTooltip:Hide()
+				end)
+			end
 		else
 			row:Hide()
 		end
@@ -916,6 +1170,7 @@ function CommDKP:DKPTable_Update()
 
 	if #core.WorkingTable == 0 then  		-- Displays "No Entries Returned" if the result of filter combinations yields an empty table
 		--CommDKP_RestoreFilterOptions()
+		ClearRosterRow(CommDKP.DKPTable.Rows[1])
 		CommDKP.DKPTable.Rows[1].DKPInfo[1].rowCounter:SetText("")
 		CommDKP.DKPTable.Rows[1].DKPInfo[1]:SetText("")
 		CommDKP.DKPTable.Rows[1].DKPInfo[2]:SetText("|cffff6060"..L["NOENTRIESRETURNED"].."|r")
@@ -939,6 +1194,8 @@ function CommDKP:DKPTable_Update()
 		end)
 		CommDKP.DKPTable.Rows[1]:SetScript("OnClick", DKPTable_OnClick)
 	end
+
+	CheckPromote(standbySet)
 
 	CommDKP.DKPTable.counter.t:SetText(#core.WorkingTable.." "..L["ENTRIESSHOWN"]);    -- updates "Entries Shown" at bottom of DKPTable
 

@@ -1,6 +1,7 @@
 --[[
 	CDKP-036 (AD-42 §3): non-modal Join, Switch and Contested toasts. One toast is visible, up to three wait, and the
-	rest sit in the pending tray. Nothing shows in combat or lockdown (release: 3 s after it ends). While an auction,
+	rest sit in the pending tray. CDKP-037 (AD-43 §6.3, §6.4) adds the not-on-roster toast and the Review list; a click
+	on their buttons is the only way an unlisted !bid bidder reaches a roster. Nothing shows in combat or lockdown (release: 3 s after it ends). While an auction,
 	award, timer or bidding window is in the way, a switch offer is held instead of floating over it.
 	Unprotected frames only, all anonymous. Before a Join, the only writes are this character's snooze counter and
 	"never" list. Loads after ContextBar.lua, Join.lua and Raid.lua.
@@ -22,6 +23,7 @@ Toasts.stay = Toasts.stay or {}              -- [target] = true: "Stay", until t
 Toasts.listeners = Toasts.listeners or {}    -- { [fn] = true }: fn("held" | "cleared" | "tray")
 
 local WIDTH, HEIGHT, HEIGHT_WARN, HEIGHT_COMPACT = 340, 68, 82, 30
+local HEIGHT_NOROSTER = 52
 local TIMEOUT, UNDO_SECONDS = 20, 3
 local RELEASE_SECONDS = 3
 local COOLDOWN = 90                          -- between two Join toasts that appear by themselves
@@ -44,7 +46,7 @@ local expirySerial = 0
 local polling = false
 local hooked = setmetatable({}, { __mode = "k" })
 
-local Pump, Arm, Show, Render, CheckHeld, TrayRefresh, ToggleTray
+local Pump, Arm, Show, Render, CheckHeld, TrayRefresh, ToggleTray, CloseReview, OnNotOnRoster
 
 ------------------------------------------------
 -- State of the client
@@ -91,9 +93,38 @@ local function InCommunityMode()
 	return PRM.uiMode == "PRM" or PRM:IsPRMContext(PRM:GetActiveContext())
 end
 
+-- AD-43 §6.5: only a viewer who may edit the team's roster is asked about unlisted bidders.
+local function MayEditRoster(teamId)
+	local ctx = PRM:TeamContext(teamId)
+	return ctx ~= nil and CommDKP:CanManage("roster.edit", nil, ctx) == true
+end
+
+-- AD-43 §13.6: true only while the Bidding window's not-on-roster strip would show this team.
+local function StripShows(teamId)
+	local ctx = core.AuctionCtx
+	return Visible(core.BiddingWindow) and ctx ~= nil and PRM:IsPRMContext(ctx) and ctx.teamId == teamId
+		and MayEditRoster(teamId)
+end
+
+local stripHooked = setmetatable({}, { __mode = "k" })
+
+-- A toast is held for the strip: once the window closes, every pending team is asked about again.
+local function WatchStrip()
+	local frame = core.BiddingWindow
+	if not (frame and frame.HookScript) or stripHooked[frame] then return end
+	stripHooked[frame] = true
+	frame:HookScript("OnHide", function()
+		local teams = {}
+		for teamId in pairs(Raid.nor) do teams[#teams + 1] = teamId end
+		for _, teamId in ipairs(teams) do OnNotOnRoster(teamId) end
+		Pump()
+	end)
+end
+
 -- The offer has nothing left to ask.
 local function Satisfied(o)
 	if o.kind == "join" then return IsActiveMember(o.teamId) end
+	if o.kind == "notroster" then return not MayEditRoster(o.teamId) or #Raid:NotOnRoster(o.teamId) == 0 end
 	if o.kind ~= "switch" then return false end
 	if o.target == "gm" then return not InCommunityMode() end
 	local active = PRM:GetActiveContext()
@@ -103,6 +134,7 @@ end
 local function KeyOf(o)
 	if o.kind == "join" then return "join:" .. o.teamId end
 	if o.kind == "switch" then return "switch:" .. o.target end
+	if o.kind == "notroster" then return "nor:" .. o.teamId end
 	return "contested:" .. table.concat(o.targets, ",")
 end
 
@@ -414,7 +446,7 @@ local function Expire()
 	if not o then return end
 	if o.kind == "join" then return Decline(o) end
 	Hide()
-	if SwitchLike(o) then ToTray(o) end                          -- a switch timeout is not "Stay"
+	if SwitchLike(o) or o.kind == "notroster" then ToTray(o) end -- a switch timeout is not "Stay"
 	Toasts:Dismiss()
 end
 
@@ -432,6 +464,12 @@ local function StartExpiry(o)
 	end)
 end
 
+-- The Review list is open under the toast: the toast waits for it.
+local function ReviewOnToast()
+	local panel = Toasts.review
+	return panel ~= nil and panel:IsShown() == true and panel.anchor == Toasts.frame
+end
+
 local function Pause()
 	local o = Toasts.current
 	if not (o and o.deadline) then return end
@@ -441,7 +479,7 @@ end
 
 local function Resume()
 	local o = Toasts.current
-	if o and not o.deadline then StartExpiry(o) end
+	if o and not o.deadline and not ReviewOnToast() then StartExpiry(o) end
 end
 
 local function DoNever()
@@ -524,6 +562,58 @@ local function DoPick(index)
 	Forget(o.key)
 	Forget(join.key)
 	Show(join)
+end
+
+------------------------------------------------
+-- AD-43 §6.2: Add to Roster for an unlisted bidder (strip, toast and Review). Always a click; never automatic.
+------------------------------------------------
+local function TeamName(teamId)
+	local team = PRM.Store:GetTeam(teamId)
+	local name = team and team.meta and team.meta.name
+	return name and W.StripEscapes(name) or Raid:Label(teamId)
+end
+
+local PRE_REFUSALS = { no_team = true, not_allowed = true, readonly = true }   -- PRM.Roster prints the others
+
+-- true if the name no longer needs asking about
+function Toasts:AddNotOnRoster(teamId, name, cl)
+	local result, why = PRM.Roster:Add(teamId, { { player = name, class = cl, src = "bid" } }, { standby = false })
+	if not result then
+		if PRE_REFUSALS[why] then
+			CommDKP:Print((L["ROSTER_FAIL"] or "That roster change could not be made: %s."):format(tostring(why)))
+		end
+		return false
+	end
+	if result.added == 0 and result.already == 0 then return false end
+	Raid:ResolveNotOnRoster(teamId, name)
+	if result.added > 0 then
+		CommDKP:Print((L["NOROSTER_ADDED_CHAT"] or "%s added to %s. Ask them to bid again."):format(
+			W.StripEscapes(name), TeamName(teamId)))
+	end
+	return true
+end
+
+-- The one name the toast's Add to Roster and Ignore speak for.
+local function SoleBidder()
+	local o = Current("notroster")
+	local list = o and Raid:NotOnRoster(o.teamId)
+	if list and #list == 1 then return list[1], o.teamId end
+	return nil
+end
+
+local function DoNorAdd()
+	local entry, teamId = SoleBidder()
+	if entry then Toasts:AddNotOnRoster(teamId, entry.name, entry.cl) end
+end
+
+local function DoNorIgnore()
+	local entry, teamId = SoleBidder()
+	if entry then Raid:IgnoreNotOnRoster(teamId, entry.name) end
+end
+
+local function DoNorReview()
+	local o = Current("notroster")
+	if o then Toasts:OpenNotOnRosterReview(Toasts.frame, o.teamId) end
 end
 
 -- Options → Community Teams: takes a leader off the "Never" list and forgets the snoozes of the teams they led.
@@ -683,6 +773,9 @@ local function Build()
 	f.Picks = {}
 	for i = 1, PICKS do f.Picks[i] = Button(f, "", 72, function() DoPick(i) end) end
 	f.Neither = Button(f, L["RAIDCONTEST_NEITHER"] or "Neither", 60, DoNeither)
+	f.NorAdd = Button(f, L["NOROSTER_ADD"] or "Add to Roster", 96, DoNorAdd, "primary")
+	f.NorIgnore = Button(f, L["NOROSTER_IGNORE"] or "Ignore", 60, DoNorIgnore)
+	f.NorReview = Button(f, L["NOROSTER_REVIEW"] or "Review", 70, DoNorReview)
 
 	local never = CreateFrame("Button", nil, f)
 	never.Text = W.CreateText(never, "caption", nil, "RIGHT", "textMuted")
@@ -814,16 +907,46 @@ local function RenderContested(f, o)
 	At(f.Neither, f, x, -40)
 end
 
-local RENDER = { join = RenderJoin, undo = RenderUndo, switch = RenderSwitch, contested = RenderContested }
+-- AD-43 §6.3. Every name this toast speaks for counts as asked: it raises no second toast.
+local function RenderNotOnRoster(f, o)
+	local list = Raid:NotOnRoster(o.teamId)
+	f:SetHeight(HEIGHT_NOROSTER)
+	local title, full
+	if #list == 1 then
+		local name
+		name, full = Cut(list[1].name)
+		title = (L["NOROSTER_ONE"] or "%s bid via !bid (not on roster)"):format(name)
+		At(f.NorAdd, f, 32, -27)
+		At(f.NorIgnore, f, 134, -27)
+	else
+		title = (L["NOROSTER_MANY"] or "%d bidders not on roster"):format(#list)
+		At(f.NorReview, f, 32, -27)
+	end
+	f.Grip.cdkpFull = full
+	At(f.Title, f, 32, -9)
+	f.Title:SetWidth(WIDTH - 40)
+	f.Title:SetText(W.SafeText(title))
+	for _, entry in ipairs(list) do Raid:MarkToasted(o.teamId, entry.name) end
+end
+
+local RENDER = { join = RenderJoin, undo = RenderUndo, switch = RenderSwitch, contested = RenderContested,
+	notroster = RenderNotOnRoster }
 
 Render = function(o)
 	local f = Toasts.frame or Build()
+	local nor = o.kind == "notroster"
+	if ReviewOnToast() and not (nor and Toasts.review.teamId == o.teamId) then CloseReview() end
 	for _, widget in ipairs({ f.Title, f.Body, f.Warn, f.Join, f.NotNow, f.Close, f.Undo, f.Switch, f.Stay, f.Neither,
-		f.Never, f.Picks[1], f.Picks[2], f.Picks[3] }) do
+		f.Never, f.Picks[1], f.Picks[2], f.Picks[3], f.NorAdd, f.NorIgnore, f.NorReview }) do
 		widget:Hide()
 	end
-	f.warn = o.kind == "contested"
-	if f.warn then
+	f.warn = o.kind == "contested" or nor
+	f.Glyph:SetSize(nor and 12 or 20, nor and 12 or 20)
+	f.Glyph:ClearAllPoints()
+	f.Glyph:SetPoint("TOPLEFT", f, "TOPLEFT", nor and 14 or 10, nor and -9 or -5)
+	if nor then
+		W.SetGlyph(f.Glyph, "bidwave")
+	elseif f.warn then
 		f.Glyph:SetTexture(ALERT)
 		f.Glyph:SetTexCoord(0, 1, 0, 1)
 	else
@@ -879,6 +1002,9 @@ Pump = function()
 			ToTray(o)
 		elseif o.kind == "join" and (IsHeld() or (Cooling() and not (o.shown or o.forced))) then
 			i = i + 1
+		elseif o.kind == "notroster" and not o.forced and StripShows(o.teamId) then
+			WatchStrip()
+			i = i + 1                                                -- the window's strip is the surface
 		else
 			table.remove(Toasts.queue, i)
 			return Show(o)
@@ -908,6 +1034,7 @@ local function AutoJoin(o)
 end
 
 -- offer: { kind = "join", teamId, by, nm, c, n } | { kind = "switch", target, by, c } | { kind = "contested", targets }
+--        | { kind = "notroster", teamId }
 function Toasts:Offer(o)
 	if PRM.Store.readOnly or not IsInGroup() then return false end
 	if Blocked(o) or Stayed(o) or Satisfied(o) then return false end
@@ -928,6 +1055,7 @@ function Toasts:Offer(o)
 		self.current = o
 		Render(o)
 		StartExpiry(o)
+		if ReviewOnToast() then Pause() end
 		return true
 	end
 	Forget(o.key)
@@ -969,6 +1097,7 @@ end
 
 -- AD-42 §2.1: the group ended.
 function Toasts:Reset()
+	CloseReview()
 	Hide()
 	self.queue, self.stay = {}, {}
 	ClearHeld()
@@ -994,7 +1123,7 @@ end
 local function TrayAccept(o)
 	local current = Toasts.current
 	local showing = current ~= nil and current.key == o.key
-	if o.kind == "contested" then
+	if o.kind == "contested" or o.kind == "notroster" then      -- "Choose" brings the toast back
 		if showing then return end
 		Forget(o.key)
 		o.forced = true
@@ -1032,6 +1161,17 @@ local function RowText(o)
 		local name, full = TargetName(o.target)
 		return (L["TRAY_SWITCH_ROW"] or "Raid active: %s"):format(name), full, o.target == "gm" and "crest" or "banner",
 			L["RAIDSWITCH_SWITCH"] or "Switch"
+	elseif o.kind == "notroster" then
+		local list = Raid:NotOnRoster(o.teamId)
+		local text, full
+		if #list == 1 then
+			local name
+			name, full = Cut(list[1].name)
+			text = (L["NOROSTER_TRAY_ROW"] or "Not on roster: %s"):format(name)
+		else
+			text = (L["NOROSTER_MANY"] or "%d bidders not on roster"):format(#list)
+		end
+		return text, full, "bidwave", L["TRAY_CHOOSE"] or "Choose"
 	end
 	return L["TRAY_CONTEST_ROW"] or "Teams claim this raid", nil, nil, L["TRAY_CHOOSE"] or "Choose"
 end
@@ -1093,7 +1233,7 @@ RenderTray = function(panel)
 			local text, full, glyph, action = RowText(o)
 			if glyph then
 				W.SetGlyph(row.Glyph, glyph)
-				row.Glyph:SetVertexColor(Colour(glyph == "crest" and "gold" or "prm"))
+				row.Glyph:SetVertexColor(Colour(glyph == "crest" and "gold" or glyph == "bidwave" and "warning" or "prm"))
 			else
 				row.Glyph:SetTexture(ALERT)
 				row.Glyph:SetTexCoord(0, 1, 0, 1)
@@ -1170,6 +1310,169 @@ TrayRefresh = function()
 end
 
 ------------------------------------------------
+-- AD-43 §6.4: the Review list, one anonymous popover for the strip and the toast
+------------------------------------------------
+local REVIEW_MIN_W, REVIEW_ROW, REVIEW_ROWS = 340, 26, 8
+local REVIEW_PAD, REVIEW_HEAD, REVIEW_FOOT = 6, 22, 16
+local REVIEW_NAME_W, REVIEW_BID_W = 150, 34
+local REVIEW_BUTTONS_W = 96 + 4 + 60 + REVIEW_PAD
+local reviewAnchors = setmetatable({}, { __mode = "k" })
+
+CloseReview = function()
+	local panel = Toasts.review
+	if not (panel and panel.anchor) then return end
+	local onToast = panel.anchor == Toasts.frame
+	panel.anchor, panel.teamId = nil, nil
+	panel:Hide()
+	if onToast then Resume() end
+end
+
+local function PaintReview(panel)
+	panel.Fill:SetColorTexture(Colour("prmBgWindow"))
+	CommDKP:SetPixelBorderColor(panel.Edges, { Colour("prm") })
+end
+
+local function NewReviewRow(panel)
+	local row = CreateFrame("Frame", nil, panel)
+	row:SetHeight(REVIEW_ROW)
+	row.Name = Line(row, "caption")
+	row.Name:SetPoint("LEFT", row, "LEFT", REVIEW_PAD + 2, 0)
+	row.Bid = Line(row, "caption", "textMuted")
+	row.Bid:SetPoint("LEFT", row.Name, "RIGHT", 6, 0)
+	row.Bid:SetText("!bid")
+	row.Ignore = W.CreateButton(row, L["NOROSTER_IGNORE"] or "Ignore", function()
+		local entry, teamId = row.entry, panel.teamId
+		if entry and teamId then Raid:IgnoreNotOnRoster(teamId, entry.name) end
+	end, { width = 60 })
+	row.Add = W.CreateButton(row, L["NOROSTER_ADD"] or "Add to Roster", function()
+		local entry, teamId = row.entry, panel.teamId
+		if entry and teamId then Toasts:AddNotOnRoster(teamId, entry.name, entry.cl) end
+	end, { width = 96, tone = "primary" })
+	row.Ignore:SetHeight(18)
+	row.Add:SetHeight(18)
+	row.Ignore:SetPoint("RIGHT", row, "RIGHT", -REVIEW_PAD, 0)
+	row.Add:SetPoint("RIGHT", row.Ignore, "LEFT", -4, 0)
+	return row
+end
+
+local function ClassColour(cl)
+	local c = CommDKP:GetCColors(cl or "UNKNOWN")
+	if c then return c.r, c.g, c.b, 1 end
+	return Colour("text")
+end
+
+local function RenderReview(panel)
+	if not (panel.teamId and MayEditRoster(panel.teamId)) then return CloseReview() end
+	local list = Raid:NotOnRoster(panel.teamId)
+	if #list == 0 then return CloseReview() end
+	local nameMax = math.min(REVIEW_NAME_W, panel:GetWidth() - REVIEW_BUTTONS_W - REVIEW_BID_W - REVIEW_PAD - 8)
+	local visible, extra = math.min(#list, REVIEW_ROWS), math.max(0, #list - REVIEW_ROWS)
+	panel.Title:SetText(W.SafeText((L["NOROSTER_REVIEW_TITLE"] or "Bidders not on roster (%d)"):format(#list)))
+	for i = 1, REVIEW_ROWS do
+		local row, entry = panel.Rows[i], i <= visible and list[i] or nil
+		if entry then
+			if not row then
+				row = NewReviewRow(panel)
+				panel.Rows[i] = row
+				local y = -REVIEW_PAD - REVIEW_HEAD - (i - 1) * REVIEW_ROW
+				row:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, y)
+				row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, y)
+			end
+			row.entry = entry
+			row.Name:SetWidth(0)                                     -- measure the new name unconstrained
+			row.Name:SetText(W.SafeText(W.StripEscapes(entry.name)))
+			local text = row.Name.GetStringWidth and row.Name:GetStringWidth() or 0
+			row.Name:SetWidth(text > 0 and math.min(nameMax, math.ceil(text) + 1) or nameMax)
+			row.Name:SetTextColor(ClassColour(entry.cl))
+			row:Show()
+		elseif row then
+			row.entry = nil
+			row:Hide()
+		end
+	end
+	panel.More:SetShown(extra > 0)
+	if extra > 0 then panel.More:SetText(W.SafeText((L["NOROSTER_REVIEW_MORE"] or "+%d more"):format(extra))) end
+	panel:SetHeight(2 * REVIEW_PAD + REVIEW_HEAD + visible * REVIEW_ROW + (extra > 0 and REVIEW_FOOT or 0))
+end
+
+local function BuildReview()
+	local panel = CreateFrame("Frame", nil, UIParent)
+	panel:Hide()
+	Toasts.review = panel
+	panel.cdkpIsPRM = true                                           -- kit buttons take the Community Teams tint
+	panel:SetFrameStrata("FULLSCREEN_DIALOG")
+	panel:SetClampedToScreen(true)
+	panel:EnableMouse(true)
+	panel.Fill = panel:CreateTexture(nil, "BACKGROUND")
+	panel.Fill:SetAllPoints()
+	panel.Edges = CommDKP:CreatePixelBorder(panel, core.Palette and core.Palette.line)
+	panel.Title = Line(panel, "label", "gold")
+	panel.Title:SetPoint("TOPLEFT", panel, "TOPLEFT", REVIEW_PAD + 2, -REVIEW_PAD - 3)
+	panel.Close = W.CreateCloseButton(panel, function() CloseReview() end)
+	panel.Close:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -REVIEW_PAD, -REVIEW_PAD)
+	panel.More = Line(panel, "caption", "textMuted")
+	panel.More:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", REVIEW_PAD + 2, REVIEW_PAD)
+	panel.Rows = {}
+	CommDKP.Theme:Register(panel, PaintReview)
+	return panel
+end
+
+-- anchor: the Bidding strip (the list opens above it) or the toast (below it)
+function Toasts:OpenNotOnRosterReview(anchor, teamId)
+	if not (anchor and teamId and MayEditRoster(teamId)) or #Raid:NotOnRoster(teamId) == 0 then return false end
+	CloseReview()
+	local panel = self.review or BuildReview()
+	panel.anchor, panel.teamId = anchor, teamId
+	local mine = UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()
+	local theirs = anchor.GetEffectiveScale and anchor:GetEffectiveScale()
+	if mine and theirs and mine > 0 and theirs > 0 then panel:SetScale(theirs / mine) end
+	panel:SetWidth(math.max(REVIEW_MIN_W, anchor:GetWidth() or 0))
+	panel:ClearAllPoints()
+	if anchor == self.frame then
+		panel:SetPoint("TOP", anchor, "BOTTOM", 0, -4)
+	else
+		panel:SetPoint("BOTTOM", anchor, "TOP", 0, 4)
+	end
+	if not reviewAnchors[anchor] and anchor.HookScript then
+		reviewAnchors[anchor] = true
+		anchor:HookScript("OnHide", function(a)
+			if Toasts.review and Toasts.review.anchor == a then CloseReview() end
+		end)
+	end
+	panel:Show()
+	if anchor == self.frame then Pause() end
+	RenderReview(panel)
+	return true
+end
+
+------------------------------------------------
+-- AD-43 §6.3: a team's pending list changed
+------------------------------------------------
+OnNotOnRoster = function(teamId)
+	local offer = { kind = "notroster", teamId = teamId }
+	local key = KeyOf(offer)
+	local showing = Toasts.current ~= nil and Toasts.current.key == key
+	if Satisfied(offer) then
+		Forget(key)
+		if showing then Toasts:Dismiss() end
+	else
+		local fresh = false
+		for _, entry in ipairs(Raid:NotOnRoster(teamId)) do
+			if not Raid:WasToasted(teamId, entry.name) then fresh = true break end
+		end
+		local held = fresh and StripShows(teamId)
+		if held then WatchStrip() end
+		if fresh and not held then
+			Toasts:Offer(offer)
+		else
+			if showing then Render(Toasts.current) end
+			TrayRefresh()
+		end
+	end
+	if Toasts.review and Toasts.review.anchor then RenderReview(Toasts.review) end
+end
+
+------------------------------------------------
 -- AD-42 §3.5: combat and encounter deferral
 ------------------------------------------------
 -- The visible toast goes back to the head of the queue with the time it had left.
@@ -1239,6 +1542,12 @@ end
 ------------------------------------------------
 -- Hooks and events
 ------------------------------------------------
+if Raid.listeners then
+	Raid.listeners[function(event, teamId)
+		if event == "nor" and teamId then OnNotOnRoster(teamId) end
+	end] = true
+end
+
 if PRM.Join and PRM.Join.listeners then
 	PRM.Join.listeners[function(event, teamId)
 		if event == "declined" then

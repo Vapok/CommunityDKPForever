@@ -534,6 +534,460 @@ end
 
 
 ---------------------------------------
+-- CDKP-037 (AD-43 §4): Manage -> Roster tools in Community Teams. Every change goes through PRM.Roster (authored,
+-- synced ops). Guild Mode keeps the v1.0.0 card: nothing here is created or changed until a Community Team is shown.
+---------------------------------------
+local PRM_TARGET_W, CARET_W = 146, 18        -- 146 + 1 + 18 = MANAGE_COL
+local SUGGEST_ROWS = 3
+local addActive = false                       -- "Add as active": session only, shared by Add Target and Add Player
+
+-- The viewed Community Team and its context, or nil in Guild Mode.
+local function ActivePRMTeam()
+	local PRM = CommDKP.PRM
+	if not (PRM and PRM.routing == true) then return nil end
+	local ctx = PRM:GetActiveContext()
+	if not PRM:IsPRMContext(ctx) then return nil end
+	return ctx.teamId, ctx
+end
+
+local function RosterTeamName(teamId)
+	local team = teamId and CommDKP.PRM:ResolveTeam(teamId)
+	local name = team and team.meta and team.meta.name
+	if not name then return L["PRMTEAMFALLBACK"] or "Community Team" end
+	return W.StripEscapes(name)
+end
+
+local function RosterFail(why)
+	CommDKP:Print((L["ROSTER_FAIL"] or "That roster change could not be made: %s."):format(tostring(why)))
+end
+
+-- PRM.Roster prints a refused Append itself; only the refusals made before it are reported here.
+local PRE_REFUSALS = { no_team = true, not_allowed = true, readonly = true }
+
+local function PrintAlready(teamId, name)
+	CommDKP:Print((L["ROSTER_ALREADY"] or "%s is already on %s."):format(W.StripEscapes(name), RosterTeamName(teamId)))
+end
+
+-- AD-43 §13.4: a confirmation only acts in the mode and team it was opened in. true = refused (and said so).
+local function ContextChanged(captured)
+	local PRM = CommDKP.PRM
+	if PRM:SameContext(captured, PRM:GetActiveContext()) then return false end
+	CommDKP:Print(L["PRMCONTEXTCHANGED"] or "Mode or team changed; nothing was changed.")
+	return true
+end
+
+local function CurrentTargetName()
+	local ok, name, class = pcall(function()
+		if UnitIsPlayer("target") ~= true then return nil end
+		local full = CommDKP:GetUnitFullName("target")
+		if issecretvalue and issecretvalue(full) then return nil end
+		local _, token = UnitClass("target")
+		if issecretvalue and issecretvalue(token) then token = nil end
+		return full, token
+	end)
+	if ok then return name, class end
+	return nil
+end
+
+-- One player from Add Target or Add Player: Standby unless "Add as active" is checked.
+local function AddOnePlayer(teamId, name, class)
+	local Roster = CommDKP.PRM.Roster
+	if Roster:Row(teamId, name) then return PrintAlready(teamId, name) end
+	local standby = not addActive
+	local res, why = Roster:Add(teamId, { { player = name, class = class } }, { standby = standby })
+	if not res then
+		if PRE_REFUSALS[why] then RosterFail(why) end
+		return
+	end
+	if res.added > 0 then
+		local text = standby and (L["ROSTER_ADDED_ONE_SB"] or "%s added to %s as Standby.")
+			or (L["ROSTER_ADDED_ONE_ACT"] or "%s added to %s.")
+		CommDKP:Print(text:format(W.StripEscapes(name), RosterTeamName(teamId)))
+	elseif res.already > 0 then
+		PrintAlready(teamId, name)
+	else
+		RosterFail("invalid")
+	end
+end
+
+local function ShowChip(teamId, res)
+	local tab = CommDKP.ConfigTab3
+	local chip = tab and tab.ResultChip
+	if not chip or ActivePRMTeam() ~= teamId then return end
+	chip.teamId = teamId
+	chip.Text:ClearAllPoints()
+	if res.added > 0 then
+		chip.Glyph:Show()
+		chip.Text:SetPoint("LEFT", chip.Glyph, "RIGHT", 6, 0)
+		chip.Text:SetText((L["ROSTER_CHIP"] or "+%d added (%d addon, %d !bid only)"):format(res.added, res.addon, res.bid))
+	else
+		chip.Glyph:Hide()
+		chip.Text:SetPoint("LEFT", chip, "LEFT", 8, 0)
+		chip.Text:SetText(L["ROSTER_CHIP_NONE"] or "No one to add: everyone in your group is on the roster.")
+	end
+	chip.Text:SetPoint("RIGHT", chip.Team, "LEFT", -8, 0)
+	chip.Team:SetText(RosterTeamName(teamId))
+	chip:Show()
+end
+
+local function PRMAddRaid(teamId)
+	local res, why = CommDKP.PRM.Roster:AddCurrentRaid(teamId)
+	if not res then
+		if why == "no_group" then CommDKP:Print(L["NOPARTYORRAID"])
+		elseif PRE_REFUSALS[why] then RosterFail(why) end
+		return
+	end
+	ShowChip(teamId, res)
+	if res.added > 0 then
+		CommDKP:Print((L["ROSTER_ADDED_CHAT"] or "%s: added %d (%d addon, %d !bid only)."):format(
+			RosterTeamName(teamId), res.added, res.addon, res.bid))
+	end
+end
+
+-- A part of the Manage tab built here, or nil. rawget: only fields this file assigned, never a frame method.
+local function Part(tab, key)
+	return tab and rawget(tab, key) or nil
+end
+
+local function ClosePopup()
+	local tab = CommDKP.ConfigTab3
+	local popup = Part(tab, "AddPlayerPopup")
+	if not popup then return end
+	popup.Box:ClearFocus()                                  -- focus is always released
+	popup:Hide()
+	local caret = Part(tab, "AddPlayerCaret")
+	if caret then caret.Glyph:SetTexCoord(0, 1, 0, 1) end
+end
+
+local function RefreshSuggestions(popup)
+	local found = popup.teamId and CommDKP.PRM.Roster:Suggest(popup.teamId, popup.Box:GetText() or "", SUGGEST_ROWS) or {}
+	local captions = {
+		raid = L["ROSTER_SRC_RAID"] or "raid",
+		friend = L["ROSTER_SRC_FRIEND"] or "friend",
+		whisper = L["ROSTER_SRC_WHISPER"] or "recent whisper",
+	}
+	popup.suggestions = found
+	for i, row in ipairs(popup.Rows) do
+		local s = found[i]
+		if s then
+			local colour = s.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[s.class]
+			row.value = s.name
+			row.Name:SetText(W.StripEscapes(s.name))
+			if colour then row.Name:SetTextColor(colour.r, colour.g, colour.b, 1)
+			else row.Name:SetTextColor(W.Colour("text")) end
+			row.Source:SetText(captions[s.source] or "")
+			row:Show()
+		else
+			row.value = nil
+			row:Hide()
+		end
+	end
+end
+
+local function FillName(popup, name)
+	if not name then return end
+	popup.Box:SetText(name)
+	popup.Box:SetFocus()
+	RefreshSuggestions(popup)
+end
+
+local function PaintSubmit(popup)
+	popup.Active:SetChecked(addActive)
+	popup.Submit:SetText(addActive and (L["ROSTER_ADD_ACTIVE_BTN"] or "Add") or (L["ROSTER_ADD_STANDBY_BTN"] or "Add to Standby"))
+end
+
+local function SubmitPopup()
+	local popup = Part(CommDKP.ConfigTab3, "AddPlayerPopup")
+	if popup and ContextChanged(popup.ctx) then return end
+	local teamId = popup and popup.teamId
+	if not teamId then return end
+	local Store, Roster = CommDKP.PRM.Store, CommDKP.PRM.Roster
+	local name = Store.CanonicalName(popup.Box:GetText())
+	if not (name and Store.IsFullName(name)) then
+		CommDKP:Print(L["ROSTER_NOTFULLNAME"] or "Enter a full character name (First Last).")
+		return                                               -- the popup stays open
+	end
+	local class
+	for _, s in ipairs(Roster:Suggest(teamId, name, SUGGEST_ROWS)) do
+		if s.name:lower() == name:lower() then name, class = s.name, s.class; break end
+	end
+	if Roster:Row(teamId, name) then return PrintAlready(teamId, name) end
+	AddOnePlayer(teamId, name, class)
+	ClosePopup()
+end
+
+local function BuildPopup(tab)
+	local popup = W.CreateCard(tab, nil, 260, 150, { noHeader = true })
+	popup:Hide()
+	popup:SetPoint("TOPRIGHT", tab.AddPlayerCaret, "BOTTOMRIGHT", 0, -2)
+	popup:SetFrameStrata("FULLSCREEN_DIALOG")
+	popup:EnableMouse(true)
+
+	popup.Title = W.CreateText(popup, "label", nil, "LEFT")
+	popup.Title:SetPoint("TOPLEFT", popup, "TOPLEFT", 12, -8)
+	popup.Title:SetPoint("TOPRIGHT", popup, "TOPRIGHT", -12, -8)
+	popup.Title:SetWordWrap(false)
+
+	local box = CreateFrame("EditBox", nil, popup)
+	box:SetSize(236, W.H)
+	box:SetPoint("TOPLEFT", popup, "TOPLEFT", 12, -23)
+	box:SetAutoFocus(false)
+	box:SetMaxLetters(64)
+	box:SetScript("OnTextChanged", function() RefreshSuggestions(popup) end)
+	box:SetScript("OnTabPressed", function()
+		local first = popup.suggestions and popup.suggestions[1]
+		FillName(popup, first and first.name)
+	end)
+	box:SetScript("OnEnterPressed", SubmitPopup)
+	box:SetScript("OnEscapePressed", ClosePopup)
+	popup.Box = box
+	popup.Rows = {}
+	W.StyleEditBox(box, { placeholder = L["ROSTER_ADDPLAYER_HINT"] or "First Last", align = "LEFT" })
+
+	for i = 1, SUGGEST_ROWS do
+		local row = CreateFrame("Button", nil, popup)
+		row:SetSize(236, 18)
+		row:SetPoint("TOPLEFT", popup, "TOPLEFT", 12, -47 - (i - 1) * 18)
+		local hover = row:CreateTexture(nil, "HIGHLIGHT")
+		hover:SetAllPoints()
+		hover:SetColorTexture(W.Colour("bg3"))
+		row.Source = W.CreateText(row, "caption", nil, "RIGHT", "textMuted")
+		row.Source:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+		row.Name = W.CreateText(row, "caption", nil, "LEFT")
+		row.Name:SetPoint("LEFT", row, "LEFT", 4, 0)
+		row.Name:SetPoint("RIGHT", row.Source, "LEFT", -6, 0)
+		row.Name:SetWordWrap(false)
+		row:SetScript("OnClick", function(self) FillName(popup, self.value) end)
+		row:Hide()
+		popup.Rows[i] = row
+	end
+
+	popup.Active = W.CreateCheckbox(popup, nil, L["ROSTER_ADDACTIVE"] or "Add as active", function(self)
+		addActive = self:GetChecked() and true or false
+		PaintSubmit(popup)
+		popup.Box:SetFocus()                                -- Esc in the name box still closes the popup
+	end)
+	popup.Active:SetPoint("TOPLEFT", popup, "TOPLEFT", 12, -102)
+
+	popup.Submit = W.CreateButton(popup, L["ROSTER_ADD_STANDBY_BTN"] or "Add to Standby", SubmitPopup, { width = 134, tone = "primary" })
+	popup.Submit:SetPoint("BOTTOMLEFT", popup, "BOTTOMLEFT", 12, 8)
+	popup.Cancel = W.CreateButton(popup, L["CANCEL"] or "Cancel", ClosePopup, { width = 94 })
+	popup.Cancel:SetPoint("BOTTOMRIGHT", popup, "BOTTOMRIGHT", -12, 8)
+
+	popup:SetScript("OnHide", function(self) self.Box:ClearFocus() end)
+	return popup
+end
+
+local function TogglePopup()
+	local tab = CommDKP.ConfigTab3
+	local popup = Part(tab, "AddPlayerPopup")
+	if popup and popup:IsShown() then return ClosePopup() end
+	local teamId, ctx = ActivePRMTeam()
+	if not (teamId and CommDKP:CanManage("roster.edit", nil, ctx)) then return end
+	popup = popup or BuildPopup(tab)
+	tab.AddPlayerPopup = popup
+	popup.teamId, popup.ctx = teamId, ctx
+	popup.Title:SetText((L["ROSTER_ADDPLAYER_TITLE"] or "Add Player to %s"):format(RosterTeamName(teamId)))
+	popup.Box:SetText("")
+	PaintSubmit(popup)
+	RefreshSuggestions(popup)
+	popup:Show()
+	tab.AddPlayerCaret.Glyph:SetTexCoord(0, 1, 1, 0)       -- chevron up while open
+	popup.Box:SetFocus()
+end
+
+local function BuildCaret(tab)
+	local caret = CreateFrame("Button", nil, tab.AddEntriesCard.Body)
+	caret:SetSize(CARET_W, W.H)
+	caret:SetPoint("LEFT", tab.AddTargetToDKP, "RIGHT", 1, 0)
+	caret:SetScript("OnClick", TogglePopup)
+	caret:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(L["ROSTER_CARET_TT"] or "Add a player by name", 0.25, 0.75, 0.90, 1, true)
+		GameTooltip:Show()
+	end)
+	caret:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	W.StyleButton(caret)
+	caret.Glyph = caret:CreateTexture(nil, "ARTWORK")
+	caret.Glyph:SetSize(10, 10)
+	caret.Glyph:SetPoint("CENTER")
+	caret.Glyph:SetTexture(W.TEX.chevron)
+	caret.Glyph:SetVertexColor(W.Colour("gold"))
+	return caret
+end
+
+local function PaintLegend(card)
+	for _, line in ipairs(card.Lines) do
+		if line.tint == "prm" then line.Glyph:SetVertexColor(CommDKP.Theme:Color("prm"))
+		else line.Glyph:SetVertexColor(W.Colour(line.tint)) end
+	end
+end
+
+local function BuildLegend(tab)
+	local card = W.CreateCard(tab.AddEntriesCard, L["ROSTER_FLAGS_TITLE"] or "Roster flags", 548, 92)
+	card:SetPoint("TOPLEFT", tab.AddEntriesCard, "BOTTOMLEFT", 0, -8)
+	card.Lines = {}
+	for i, def in ipairs({
+		{ "check", "prm", L["ROSTER_LEGEND_ADDON"] or "Addon: Yes — uses the CommunityDKP Forever addon" },
+		{ "bidwave", "textMuted", L["ROSTER_LEGEND_BID"] or "!bid only — bids by chat" },
+		{ "clock", "textMuted", L["ROSTER_LEGEND_STANDBY"] or "Standby — tag after the name" },
+	}) do
+		local glyph = card.Body:CreateTexture(nil, "ARTWORK")
+		glyph:SetSize(12, 12)
+		glyph:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -11 - (i - 1) * 20)   -- 18 px lines at -8 / -28 / -48
+		W.SetGlyph(glyph, def[1])
+		local text = W.CreateText(card.Body, "caption", def[3], "LEFT")
+		text:SetPoint("LEFT", glyph, "RIGHT", 6, 0)
+		card.Lines[i] = { Glyph = glyph, Text = text, tint = def[2] }
+	end
+	CommDKP.Theme:Register(card, PaintLegend)              -- the accent colour can change
+	return card
+end
+
+local function BuildChip(tab)
+	local chip = CreateFrame("Frame", nil, tab.AddEntriesCard)
+	chip:SetSize(548, 26)
+	chip:SetPoint("TOPLEFT", tab.RosterFlagsCard, "BOTTOMLEFT", 0, -8)
+	chip.Fill = chip:CreateTexture(nil, "BACKGROUND")
+	chip.Fill:SetAllPoints()
+	chip.Fill:SetColorTexture(W.Colour("bg2"))
+	chip.Edges = CommDKP:CreatePixelBorder(chip, { W.Colour("line") })
+	chip.Glyph = chip:CreateTexture(nil, "ARTWORK")
+	chip.Glyph:SetSize(12, 12)
+	chip.Glyph:SetPoint("LEFT", chip, "LEFT", 8, 0)
+	W.SetGlyph(chip.Glyph, "check")
+	chip.Glyph:SetVertexColor(W.Colour("positive"))
+	chip.Team = W.CreateText(chip, "caption", nil, "RIGHT", "textMuted")
+	chip.Team:SetPoint("RIGHT", chip, "RIGHT", -8, 0)
+	chip.Team:SetWidth(160)
+	chip.Team:SetWordWrap(false)
+	chip.Text = W.CreateText(chip, "body", nil, "LEFT")
+	chip.Text:SetWordWrap(false)
+	chip:Hide()
+	return chip
+end
+
+-- AD-43 §4.1: the Add/Remove card follows the mode, the team and the role. Called after every sub-nav layout.
+local function ApplyRosterTools()
+	local tab = CommDKP.ConfigTab3
+	if not (tab and tab.AddEntriesCard and tab.add_raid_to_table and tab.AddTargetToDKP
+		and tab.GuildRankDropDown and tab.AddGuildToDKP) then return end
+	local teamId, ctx = ActivePRMTeam()
+
+	if not teamId then
+		if not tab.cdkpRosterPRM then return end            -- never shown in a Community Team: untouched
+		tab.cdkpRosterPRM = nil
+		ClosePopup()
+		tab.add_raid_to_table:SetText(L["ADDRAIDMEMBERS"])
+		tab.AddTargetToDKP:SetWidth(MANAGE_COL)
+		local caret = Part(tab, "AddPlayerCaret")
+		if caret then caret:Hide() end
+		if tab.RosterFlagsCard then tab.RosterFlagsCard:Hide() end
+		if tab.ResultChip then tab.ResultChip.teamId = nil; tab.ResultChip:Hide() end
+		tab.GuildRankDropDown:Show()
+		tab.AddGuildToDKP:Show()
+		tab.AddEntriesCard:SetNote("")
+		return
+	end
+
+	tab.cdkpRosterPRM = true
+	local may = CommDKP:CanManage("roster.edit", nil, ctx) and true or false
+	tab.AddEntriesCard:SetNote(RosterTeamName(teamId))
+	tab.add_raid_to_table:SetText(L["ROSTER_ADDRAID"] or "Add Current Raid")
+	tab.AddTargetToDKP:SetWidth(PRM_TARGET_W)
+	tab.GuildRankDropDown:Hide()                            -- guild-rank tools mean nothing for a Community Team
+	tab.AddGuildToDKP:Hide()
+
+	if may then
+		tab.AddPlayerCaret = Part(tab, "AddPlayerCaret") or BuildCaret(tab)
+		tab.RosterFlagsCard = tab.RosterFlagsCard or BuildLegend(tab)
+		tab.ResultChip = tab.ResultChip or BuildChip(tab)
+	end
+	local caret = Part(tab, "AddPlayerCaret")
+	if caret then caret:SetShown(may) end
+	if tab.RosterFlagsCard then tab.RosterFlagsCard:SetShown(may) end
+	local chip = tab.ResultChip
+	if chip and (not may or chip.teamId ~= teamId) then chip.teamId = nil; chip:Hide() end
+	local popup = Part(tab, "AddPlayerPopup")
+	if popup and popup:IsShown() and (not may or popup.teamId ~= teamId or not tab.AddEntriesCard:IsShown()) then ClosePopup() end
+
+	if not tab.cdkpRosterHideHook then
+		tab.cdkpRosterHideHook = true
+		tab:HookScript("OnHide", ClosePopup)
+	end
+end
+
+-- The Remove Entries confirmation; the roster row context menu opens it too (AD-43 §4.5).
+function CommDKP:ConfirmRemoveEntries()
+	if #core.SelectedData > 0 then
+		local selected = L["CONFIRMREMOVESELECT"]..": \n\n";
+		local c
+
+		for i=1, #core.SelectedData do
+			local classSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.SelectedData[i].player)
+
+			if classSearch then
+				c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[classSearch[1][1]].class)
+			else
+				c = { hex="ffffffff" }
+			end
+			if i == 1 then
+				selected = selected.."|c"..c.hex..core.SelectedData[i].player.."|r"
+			else
+				selected = selected..", |c"..c.hex..core.SelectedData[i].player.."|r"
+			end
+		end
+		selected = selected.."?"
+
+		local text = CommDKP:NameTeamInConfirm(selected, nil, true)   -- AD-42 §7.2: names a Community Team
+		if CommDKP.PRM.routing then
+			text = text.."\n"..(L["ROSTER_REMOVE_ARCHIVE"] or "The entry and balance are archived; adding again restores them.")
+		end
+
+		local captured = CommDKP.PRM:GetActiveContext()      -- AD-43 §13.4
+		StaticPopupDialogs["REMOVE_ENTRIES"] = {
+			text = text,
+			button1 = L["YES"],
+			button2 = L["NO"],
+			OnAccept = function()
+				if ContextChanged(captured) then return end
+				Remove_Entries()
+			end,
+			timeout = 0,
+			whileDead = true,
+			hideOnEscape = true,
+			preferredIndex = 3,
+		}
+		StaticPopup_Show ("REMOVE_ENTRIES")
+	else
+		CommDKP:Print(L["NOENTRIESSELECTED"])
+	end
+end
+
+-- AD-43 §4.6: the same players the guild Purge drops (0 DKP, no history), removed by a synced ROSTER_DEL.
+local function PRMPurge()
+	if CommDKP:PRMDenies("roster.edit") then return end
+	local teamId = ActivePRMTeam()
+	if not teamId then return end
+	local names, purged = {}, {}
+	for _, row in ipairs(CommDKP:GetTable(CommDKP_DKPTable, true)) do
+		if row.dkp == 0 and not CommDKP:TableStrFind(CommDKP:GetTable(CommDKP_DKPHistory, true), row.player, "players") then
+			local c = CommDKP:GetCColors(row.class)
+			names[#names + 1] = row.player
+			purged[#purged + 1] = "|c"..c.hex..row.player.."|r"
+		end
+	end
+	if #names == 0 then return end
+	local ok, why = CommDKP.PRM.Roster:Remove(teamId, names)
+	if not ok then
+		if PRE_REFUSALS[why] then RosterFail(why) end
+		return
+	end
+	CommDKP:Print(L["PURGELIST"].." ("..#names.."):")
+	CommDKP:Print(table.concat(purged, ", "))
+end
+
+---------------------------------------
 -- Manage DKP TAB.Create()
 ---------------------------------------
 -- AD-9.5.2: Guild Leader-only controls. Uses IsPlayerGuildLeader() (roster-independent), so it is
@@ -553,6 +1007,7 @@ local function ApplyLeaderVisibility()
 		end
 	end
 	if tab.LayoutWhitelistCard then tab.LayoutWhitelistCard() end   -- AD-21.3.1
+	if tab.ApplyRosterTools then tab.ApplyRosterTools() end         -- AD-43 §4.1
 	if CommDKP.PRM and CommDKP.PRM.TeamTab then CommDKP.PRM.TeamTab:ApplySubNav() end   -- AD-41 §6.1
 end
 
@@ -588,8 +1043,13 @@ function CommDKP:ManageEntries()
 		CommDKP.ConfigTab3.add_raid_to_table:SetScript("OnEnter", 
 			function(self)
 				GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
-				GameTooltip:SetText(L["ADDRAIDMEMBERS"], 0.25, 0.75, 0.90, 1, true);
-				GameTooltip:AddLine(L["ADDRAIDMEMBERSTTDESC"], 1.0, 1.0, 1.0, true);
+				if CommDKP.PRM.routing then
+					GameTooltip:SetText(L["ROSTER_ADDRAID"] or "Add Current Raid", 0.25, 0.75, 0.90, 1, true);
+					GameTooltip:AddLine(L["ROSTER_ADDRAID_TT"] or "Adds every member of your group who is not on this team's roster, as active players.", 1.0, 1.0, 1.0, true);
+				else
+					GameTooltip:SetText(L["ADDRAIDMEMBERS"], 0.25, 0.75, 0.90, 1, true);
+					GameTooltip:AddLine(L["ADDRAIDMEMBERSTTDESC"], 1.0, 1.0, 1.0, true);
+				end
 				GameTooltip:Show();
 			end
 		)
@@ -603,13 +1063,19 @@ function CommDKP:ManageEntries()
 		CommDKP.ConfigTab3.add_raid_to_table:SetScript("OnClick", 
 			function ()
 				local selected = L["ADDRAIDMEMBERSCONFIRM"];
+				local teamId = ActivePRMTeam()          -- the team the popup names
+				if CommDKP.PRM.routing then
+					selected = CommDKP:NameTeamInConfirm(L["ROSTER_ADDRAID_CONFIRM"] or "Add every raid member who is not on the roster?", nil, true)
+				end
 
+				local captured = CommDKP.PRM:GetActiveContext()      -- AD-43 §13.4
 				StaticPopupDialogs["ADD_RAID_ENTRIES"] = {
 				text = selected,
 				button1 = L["YES"],
 				button2 = L["NO"],
 				OnAccept = function()
-					AddRaidToDKPTable()
+					if ContextChanged(captured) then return end
+					if teamId then PRMAddRaid(teamId) else AddRaidToDKPTable() end
 				end,
 				timeout = 0,
 				whileDead = true,
@@ -642,43 +1108,9 @@ function CommDKP:ManageEntries()
 			end
 		)
 		-- confirmation dialog to remove user(s)
-		CommDKP.ConfigTab3.remove_entries:SetScript("OnClick", 
-			function ()	
-				if #core.SelectedData > 0 then
-					local selected = L["CONFIRMREMOVESELECT"]..": \n\n";
-
-					for i=1, #core.SelectedData do
-						local classSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.SelectedData[i].player)
-
-						if classSearch then
-							c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[classSearch[1][1]].class)
-						else
-							c = { hex="ffffffff" }
-						end
-						if i == 1 then
-							selected = selected.."|c"..c.hex..core.SelectedData[i].player.."|r"
-						else
-							selected = selected..", |c"..c.hex..core.SelectedData[i].player.."|r"
-						end
-					end
-					selected = selected.."?"
-
-					StaticPopupDialogs["REMOVE_ENTRIES"] = {
-					text = CommDKP:NameTeamInConfirm(selected, nil, true),   -- AD-42 §7.2: names a Community Team
-					button1 = L["YES"],
-					button2 = L["NO"],
-					OnAccept = function()
-						Remove_Entries()
-					end,
-					timeout = 0,
-					whileDead = true,
-					hideOnEscape = true,
-					preferredIndex = 3,
-					}
-					StaticPopup_Show ("REMOVE_ENTRIES")
-				else
-					CommDKP:Print(L["NOENTRIESSELECTED"])
-				end
+		CommDKP.ConfigTab3.remove_entries:SetScript("OnClick",
+			function ()
+				CommDKP:ConfirmRemoveEntries()
 			end
 		);
 	----------------------------------
@@ -832,7 +1264,11 @@ function CommDKP:ManageEntries()
 			function(self)
 				GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
 				GameTooltip:SetText(L["ADDTARGETTODKPTABLE"], 0.25, 0.75, 0.90, 1, true);
-				GameTooltip:AddLine(L["ADDTARGETTTDESC"], 1.0, 1.0, 1.0, true);
+				if CommDKP.PRM.routing then
+					GameTooltip:AddLine(L["ROSTER_ADDTARGET_TT"] or "Adds your current target. Standby unless Add as active is checked.", 1.0, 1.0, 1.0, true);
+				else
+					GameTooltip:AddLine(L["ADDTARGETTTDESC"], 1.0, 1.0, 1.0, true);
+				end
 				GameTooltip:Show();
 			end
 		)
@@ -843,13 +1279,29 @@ function CommDKP:ManageEntries()
 		)
 		CommDKP.ConfigTab3.AddTargetToDKP:SetScript("OnClick", 
 			function ()	-- confirmation dialog to add user(s)
-				if UnitIsPlayer("target") == true then
+				local teamId = ActivePRMTeam()          -- the team the popup names
+				local name, class
+				if teamId then name, class = CurrentTargetName() end
+				local offer
+				if CommDKP.PRM.routing then offer = name ~= nil else offer = UnitIsPlayer("target") == true end
+				if offer then
+					local text
+					if teamId then
+						local ask = addActive and (L["ROSTER_ADDTARGET_CONFIRM_ACT"] or "Add %s to the roster as an active player?")
+							or (L["ROSTER_ADDTARGET_CONFIRM_SB"] or "Add %s to the roster as Standby?")
+						local shown = W.StripEscapes(name):gsub("%%", "%%%%")          -- popup text is a format string
+						text = CommDKP:NameTeamInConfirm(ask:format(shown), nil, true)
+					else
+						text = L["CONFIRMADDTARGET"].." "..(CommDKP:GetUnitFullName("target") or "").." "..L["TODKPLIST"]
+					end
+					local captured = CommDKP.PRM:GetActiveContext()  -- AD-43 §13.4
 					StaticPopupDialogs["ADD_TARGET_DKP"] = {
-						text = L["CONFIRMADDTARGET"].." "..(CommDKP:GetUnitFullName("target") or "").." "..L["TODKPLIST"],
+						text = text,
 						button1 = L["YES"],
 						button2 = L["NO"],
 						OnAccept = function()
-							AddTargetToDKPTable()
+							if ContextChanged(captured) then return end
+							if teamId then AddOnePlayer(teamId, name, class) else AddTargetToDKPTable() end
 						end,
 						timeout = 0,
 						whileDead = true,
@@ -891,11 +1343,14 @@ function CommDKP:ManageEntries()
 		)
 		CommDKP.ConfigTab3.CleanList:SetScript("OnClick", 
 			function()
+				local captured = CommDKP.PRM:GetActiveContext()      -- AD-43 §13.4
 				StaticPopupDialogs["PURGE_CONFIRM"] = {
 					text = CommDKP:NameTeamInConfirm(L["PURGECONFIRM"], nil, true),   -- AD-42 §7.2: names a Community Team
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
+						if ContextChanged(captured) then return end
+						if CommDKP.PRM.routing then return PRMPurge() end
 						local purgeString, c, name;
 						local count = 0;
 						local i = 1;
@@ -1377,6 +1832,7 @@ function CommDKP:ManageEntries()
 		tab:SetHeight(h)
 	end
 	CommDKP.ConfigTab3.LayoutWhitelistCard = LayoutWhitelistCard
+	CommDKP.ConfigTab3.ApplyRosterTools = ApplyRosterTools        -- AD-43 §4.1
 
 	-- only show whitelist and/or team management if player is a guild master
 	ApplyLeaderVisibility()

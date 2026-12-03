@@ -28,6 +28,9 @@ function CommDKP_RestoreFilterOptions()  		-- restores default filter selections
 	CommDKP.ConfigTab1.checkBtn[11]:SetChecked(false)
 	CommDKP.ConfigTab1.checkBtn[12]:SetChecked(false)
 	CommDKP.ConfigTab1.checkBtn[13]:SetChecked(false)
+	for _, i in ipairs({ 14, 15 }) do                -- AD-43 §5.6: the Community Team roster boxes (no Guild effect)
+		if CommDKP.ConfigTab1.checkBtn[i] then CommDKP.ConfigTab1.checkBtn[i]:SetChecked(true) end
+	end
 	CommDKPFilterChecks(CommDKP.ConfigTab1.checkBtn[1])
 end
 
@@ -165,12 +168,33 @@ end
 ---------------------------------------
 local SortButtons = {}
 
+-- AD-43 §5.6 (CDKP-037): the Community Team roster filter for one pass, or nil (Guild Mode, or nothing filtered out).
+local function RosterRowFilter()
+	local PRM = CommDKP.PRM
+	local cb = CommDKP.ConfigTab1.checkBtn
+	if not (PRM and PRM.routing == true and PRM.Roster and cb[14] and cb[15]) then return nil end
+	local showStandby = cb[14]:GetChecked() and true or false
+	local showBid = cb[15]:GetChecked() and true or false
+	if showStandby and showBid then return nil end
+
+	local standby = {}
+	for _, entry in pairs(CommDKP:GetTable(CommDKP_Standby, true) or {}) do
+		if type(entry) == "table" and entry.player then standby[entry.player] = true end
+	end
+	return function(row)
+		if not showStandby and standby[row.player] then return false end
+		return showBid or PRM.Roster.Flag(row) ~= PRM.Roster.FLAG_BID
+	end
+end
+
 function CommDKP:FilterDKPTable(sort, reset)          -- filters core.WorkingTable based on classes in classFiltered table. core.currentSort should be used in most cases
 	local parentTable;
 
-	if not CommDKP.UIConfig then 
+	if not CommDKP.UIConfig then
 		return
 	end
+
+	if CommDKP.LayoutRosterFilterCard then CommDKP:LayoutRosterFilterCard() end
 
 	if core.CurSubView ~= "all" then
 		if core.CurSubView == "raid" then
@@ -214,6 +238,8 @@ function CommDKP:FilterDKPTable(sort, reset)          -- filters core.WorkingTab
 		end
 	end
 
+	local rosterAllows = CommDKP.PRM and CommDKP.PRM.routing and RosterRowFilter() or nil
+
 	for k,v in ipairs(parentTable) do
 		local searchFilter = true
 
@@ -233,7 +259,7 @@ function CommDKP:FilterDKPTable(sort, reset)          -- filters core.WorkingTab
 				groupOK = (wantGroup and inGroup) or (wantNotGroup and not inGroup)
 			end
 			local onlineOK = (not wantOnline) or onlineSet[n] == true
-			if groupOK and onlineOK then
+			if groupOK and onlineOK and (not rosterAllows or rosterAllows(v)) then
 				tinsert(core.WorkingTable, v)          -- exactly one insert per row (BR-20.4)
 			end
 		end

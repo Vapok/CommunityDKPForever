@@ -1134,12 +1134,14 @@ function CommDKP:ManageEntries()
 		)
 		-- confirmation dialog to remove user(s)
 		CommDKP.ConfigTab3.reset_previous_dkp:SetScript("OnClick",
-			function ()	
+			function ()
+				local captured = CommDKP.PRM:GetActiveContext()      -- AD-43 §13.4
 				StaticPopupDialogs["RESET_PREVIOUS_DKP"] = {
 					text = CommDKP:NameTeamInConfirm(L["RESETPREVCONFIRM"], nil, true),   -- AD-42 §7.2: names a Community Team
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
+						if ContextChanged(captured) then return end
 						CommDKP:reset_prev_dkp()
 					end,
 					timeout = 0,
@@ -1228,11 +1230,13 @@ function CommDKP:ManageEntries()
 		CommDKP.ConfigTab3.AddGuildToDKP:SetScript("OnClick",
 			function ()	
 				if curIndex ~= nil then
+					local captured = CommDKP.PRM:GetActiveContext()  -- AD-43 §13.4
 					StaticPopupDialogs["ADD_GUILD_MEMBERS"] = {
 						text = L["ADDGUILDCONFIRM"].." \""..curRank.."\"?",
 						button1 = L["YES"],
 						button2 = L["NO"],
 						OnAccept = function()
+							if ContextChanged(captured) then return end
 							AddGuildToDKPTable(curIndex)
 						end,
 						timeout = 0,
@@ -1445,13 +1449,15 @@ function CommDKP:ManageEntries()
 		)
 		-- confirmation dialog to add user(s)
 		CommDKP.ConfigTab3.WhitelistContainer.AddWhitelistButton:SetScript("OnClick", 
-			function ()	
+			function ()
+				local captured = CommDKP.PRM:GetActiveContext()      -- AD-43 §13.4
 				if #core.SelectedData > 0 then
 					StaticPopupDialogs["ADD_GUILD_MEMBERS"] = {
 						text = L["CONFIRMWHITELIST"],
 						button1 = L["YES"],
 						button2 = L["NO"],
 						OnAccept = function()
+							if ContextChanged(captured) then return end
 							UpdateWhitelist()
 						end,
 						timeout = 0,
@@ -1466,6 +1472,7 @@ function CommDKP:ManageEntries()
 						button1 = L["YES"],
 						button2 = L["NO"],
 						OnAccept = function()
+							if ContextChanged(captured) then return end
 							UpdateWhitelist()
 						end,
 						timeout = 0,

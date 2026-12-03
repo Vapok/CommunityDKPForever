@@ -43,7 +43,7 @@ Ops.KINDS = {
 	ROSTER_DEL = { class = "state", action = "roster.edit" },
 	STANDBY    = { class = "state", action = "standby.edit" },
 	SETTINGS   = { class = "state", action = "settings.edit",
-		groups = { modes = "settings.edit", minbid = "price.edit", maxbid = "price.edit" } },
+		groups = { modes = "settings.edit", minbid = "price.edit", maxbid = "price.edit", team = "settings.edit" } },
 	PRICE      = { class = "state", action = "price.edit" },
 	CHECKPOINT = { class = "marker", action = "any.officer" },
 }
@@ -267,6 +267,12 @@ local PAYLOAD = {
 	SETTINGS = function(x)
 		if not KINDS.SETTINGS.groups[x.g or ""] then return "group" end
 		if type(x.v) ~= "table" then return "value" end
+		if x.g == "team" then                                 -- AD-41 §2.3 (BR-35.8)
+			if type(x.v.dkpOthers) ~= "boolean" then return "value" end
+			for k in pairs(x.v) do
+				if k ~= "dkpOthers" then return "value" end
+			end
+		end
 		return nil
 	end,
 	PRICE = function(x)
@@ -515,7 +521,65 @@ function Ops:Append(teamId, ok, x)
 	return built[1], nil, built
 end
 
--- "new"|"dup"|"equiv_kept"|"equiv_replaced"|"invalid", why. via = relaying officer, nil when direct from the author.
+------------------------------------------------
+-- AD-41 §2.3: pins. A roles entry (REVOKE, TRANSFER, QACCEPT, QREJECT) names the hash of one slot of an author's
+-- chain; the stored ops that link down from it determine the slots below.
+------------------------------------------------
+local function PinsOf(team, a)
+	local trust = PRM.Trust
+	return trust and trust.PinsOf and trust:PinsOf(team, a) or {}
+end
+
+-- The genuine hash of slot s of author a, if the pins and stored ops determine it, else nil.
+function Ops:Expected(team, a, s)
+	local pin
+	for _, candidate in ipairs(PinsOf(team, a)) do            -- sorted by s: the first at or above s is the nearest
+		if candidate.s >= 1 and candidate.s >= s then
+			pin = candidate
+			break
+		end
+	end
+	if not pin then return nil end
+	local chain = team.log and team.log[a]
+	local k, exp = pin.s, pin.h
+	while k > s do
+		local o = chain and chain[k]
+		if not (o and o.h == exp) then return nil end
+		k, exp = k - 1, o.p
+	end
+	if type(exp) ~= "string" then return nil end
+	return exp
+end
+
+function Ops:PinVerified(team, op)
+	local exp = self:Expected(team, op.a, op.s)
+	return exp ~= nil and exp == op.h
+end
+
+-- { [s] = Expected(team, a, s) } for the slots that have one, in one pass over the stored ops; nil without pins.
+local function ExpectedSlots(team, a, tick)
+	local pins = PinsOf(team, a)
+	if #pins == 0 then return nil end
+	local chain = team.log and team.log[a] or {}
+	local out, covered = {}, 0
+	for _, pin in ipairs(pins) do                             -- each pin determines slots above the one before it
+		if pin.s >= 1 and pin.s > covered then
+			local k, exp = pin.s, pin.h
+			while k > covered and type(exp) == "string" do
+				out[k] = exp
+				local o = chain[k]
+				if not (o and o.h == exp) then break end
+				k, exp = k - 1, o.p
+				if tick then tick() end
+			end
+			covered = pin.s
+		end
+	end
+	return out
+end
+
+-- "new"|"dup"|"equiv_kept"|"equiv_replaced"|"pinned"|"invalid", why. via = relaying officer, nil when direct from the
+-- author.
 function Ops:Ingest(teamId, op, via)
 	local team, whyTeam = WritableTeam(teamId)
 	if not team then return "invalid", whyTeam end
@@ -530,6 +594,14 @@ function Ops:Ingest(teamId, op, via)
 	record._d = via == nil
 	record._via = via
 
+	-- AD-41 §2.3: a slot the pins determine takes that op only, even into an empty slot; it never moves the clock
+	local exp = self:Expected(team, op.a, op.s)
+	if exp ~= nil and op.h ~= exp then
+		team._pinned = (team._pinned or 0) + 1
+		PRM:Trace("ops: %s:%d is not the pinned op, refused", op.a, op.s)
+		return "pinned"
+	end
+
 	local chain = team.log[op.a]
 	if not chain then
 		chain = {}
@@ -543,8 +615,10 @@ function Ops:Ingest(teamId, op, via)
 			return "dup"
 		end
 		team._equiv = (team._equiv or 0) + 1
-		PRM:Trace("ops: two different ops %s:%d, keeping the smaller hash", op.a, op.s)
-		if not (op.h < have.h) then return "equiv_kept" end
+		if exp == nil then                                    -- otherwise this is the pinned op: it replaces
+			PRM:Trace("ops: two different ops %s:%d, keeping the smaller hash", op.a, op.s)
+			if not (op.h < have.h) then return "equiv_kept" end
+		end
 		result = "equiv_replaced"
 	end
 	chain[op.s] = record
@@ -571,6 +645,8 @@ local function Usable(op)
 end
 
 -- Contiguous, correctly linked prefix per author, authors in byte order. visit(op) is called for each.
+-- A prefix ends before a stored op that the pins show to be the wrong one; the second result names those authors
+-- ({ [author] = true }, or nil).
 local function WalkChains(team, visit, tick)
 	local base = type(team.base) == "table" and team.base or nil
 	local baseVV = base and type(base.vv) == "table" and base.vv or {}
@@ -584,7 +660,7 @@ local function WalkChains(team, visit, tick)
 		end
 	end
 	sort(authors)
-	local vv = {}
+	local vv, repair = {}, nil
 	for _, a in ipairs(authors) do
 		local s, h = 0, PRM.Hash.ZERO
 		if baseVV[a] then
@@ -592,8 +668,16 @@ local function WalkChains(team, visit, tick)
 			vv[a] = { s = s, h = h }
 		end
 		local chain = team.log and team.log[a]
+		local expected = ExpectedSlots(team, a, tick)
 		local op = chain and chain[s + 1]
-		while op and Usable(op) and op.a == a and op.s == s + 1 and op.p == h do
+		while op do
+			local exp = expected and expected[s + 1]
+			if exp and op.h ~= exp then
+				repair = repair or {}
+				repair[a] = true
+				break
+			end
+			if not (Usable(op) and op.a == a and op.s == s + 1 and op.p == h) then break end
 			s, h = op.s, op.h
 			vv[a] = { s = s, h = h }
 			if visit then visit(op) end
@@ -601,7 +685,7 @@ local function WalkChains(team, visit, tick)
 			op = chain[s + 1]
 		end
 	end
-	return vv
+	return vv, repair
 end
 
 -- Bottom-up merge sort that can yield between elements (table.sort cannot). less must be a strict total order.
@@ -813,6 +897,10 @@ local FOLD = {
 	end,
 	SETTINGS = function(state, op)
 		local g, v = op.x.g, op.x.v
+		if g == "team" then
+			state.allowDkpOthers = v.dkpOthers
+			return
+		end
 		if g == "modes" then
 			if type(v[1]) == "table" then state.db.modes = Copy(v[1]) end
 			if type(v[2]) == "table" then state.db.DKPBonus = Copy(v[2]) end
@@ -852,7 +940,7 @@ local function RowDefaults()
 end
 
 -- Step 5. Runs without yielding: the tables are never visible half rebuilt.
-local function Commit(team, state, rows, quarantine, vv, waiting)
+local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 	local mat = team.mat
 	for _, name in ipairs(OUTPUT_TABLES) do
 		mat[name] = mat[name] or {}
@@ -903,10 +991,14 @@ local function Commit(team, state, rows, quarantine, vv, waiting)
 		local modes, old = state.db.modes, team.db.modes
 		if modes and modes.ZeroSumBank == nil and type(old) == "table" then modes.ZeroSumBank = old.ZeroSumBank end
 		for key, value in pairs(state.db) do team.db[key] = value end
+		-- always written, so a rejected or withdrawn op falls back to the default (AD-41 §2.3)
+		team.db.prm = team.db.prm or {}
+		team.db.prm.allowDkpOthers = (state.allowDkpOthers ~= false)
 	end
 	team.quarantine = Wipe(team.quarantine or {})
 	for i, q in ipairs(quarantine) do team.quarantine[i] = q end
 	vvCache[team] = vv
+	team._pinRepair = repair
 	rolesWait[team] = waiting or nil
 end
 
@@ -924,7 +1016,7 @@ local function Run(teamId, tick)
 	end
 
 	local apply, quarantine, waiting = {}, {}, false
-	local vv = WalkChains(team, function(op)                                -- 2 and 3
+	local vv, repair = WalkChains(team, function(op)                        -- 2 and 3
 		if op.ok == "ROSTER_ADD" then
 			for _, row in ipairs(op.x.rows) do
 				local fields = state.supplied[row.player] or {}
@@ -999,7 +1091,7 @@ local function Run(teamId, tick)
 	team.lamport = math.max(apply[#apply] and apply[#apply].L or 0,
 		TopL(team, PRM.Store.CanonicalName(CommDKP:GetPlayerName())),
 		base and IsInt(base.L) and base.L or 0)
-	Commit(team, state, rows, quarantine, vv, waiting)                      -- 5
+	Commit(team, state, rows, quarantine, vv, repair, waiting)              -- 5
 	if PRM.RefreshTeamUI then PRM:RefreshTeamUI(team.meta.id) end
 end
 
@@ -1095,13 +1187,34 @@ function Ops:MaterializeNow(teamId)
 	until Step(job)
 end
 
+-- AD-41 §2.3: a copy ordered by (author, seq descending), stable, so a pinned tip is stored before its ancestors and
+-- they resolve in one pass. The elements are still unvalidated.
+local function TipsFirst(ops)
+	local list = {}
+	for i = 1, #ops do
+		local op = ops[i]
+		local a, s = "", 0
+		if not IsSecret(op) and type(op) == "table" then
+			if not IsSecret(op.a) and type(op.a) == "string" then a = op.a end
+			if IsInt(op.s) then s = op.s end
+		end
+		list[i] = { op = op, a = a, s = s, i = i }
+	end
+	sort(list, function(p, q)
+		if p.a ~= q.a then return p.a < q.a end
+		if p.s ~= q.s then return p.s > q.s end
+		return p.i < q.i
+	end)
+	return list
+end
+
 -- Verifies and ingests received ops a slice at a time; done(counts) runs after the last one.
 function Ops:ScheduleIngest(teamId, ops, via, done)
 	if type(ops) ~= "table" then return end
 	Enqueue({ kind = "ingest", teamId = teamId, body = function(tick)
 		local counts = {}
-		for i = 1, #ops do
-			local result = self:Ingest(teamId, ops[i], via)
+		for _, entry in ipairs(TipsFirst(ops)) do
+			local result = self:Ingest(teamId, entry.op, via)
 			counts[result] = (counts[result] or 0) + 1
 			tick()
 		end
@@ -1120,15 +1233,20 @@ end
 -- Version vector and gap queries
 ------------------------------------------------
 -- { [author] = { s, h } }: the contiguous linked prefix as of the last rebuild. A copy.
+-- An author whose chain holds an op the pins refute is reported as holding nothing, so the chain is fetched again.
 function Ops:GetVV(teamId)
 	local team = PRM:ResolveTeam(teamId)
 	if not team then return {} end
 	local vv = vvCache[team]
 	if not vv then
-		vv = WalkChains(team)
+		local repair
+		vv, repair = WalkChains(team)
 		vvCache[team] = vv
+		team._pinRepair = repair
 	end
-	return Copy(vv)
+	local out = Copy(vv)
+	for a in pairs(team._pinRepair or {}) do out[a] = { s = 0, h = PRM.Hash.ZERO } end
+	return out
 end
 
 -- true if the last rebuild held back an op written under a newer roles version than ours.

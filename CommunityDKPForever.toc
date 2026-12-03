@@ -43,6 +43,9 @@ Modules/Bidding.lua
 CommunityDKP.lua
 Modules/PRM/GuildState.lua
 Modules/PRM/ContextBar.lua
+Modules/PRM/Join.lua
+Modules/PRM/TeamDialogs.lua
+Modules/PRM/TeamTab.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua
 init.lua

@@ -553,6 +553,7 @@ local function ApplyLeaderVisibility()
 		end
 	end
 	if tab.LayoutWhitelistCard then tab.LayoutWhitelistCard() end   -- AD-21.3.1
+	if CommDKP.PRM and CommDKP.PRM.TeamTab then CommDKP.PRM.TeamTab:ApplySubNav() end   -- AD-41 §6.1
 end
 
 function CommDKP:ManageEntries()
@@ -1383,4 +1384,5 @@ function CommDKP:ManageEntries()
 		leaderHookInstalled = true
 		CommDKP.ConfigTab3:HookScript("OnShow", ApplyLeaderVisibility)  -- AD-9.5.2: re-check when Tab 3 opens
 	end
+	if CommDKP.PRM and CommDKP.PRM.TeamTab then CommDKP.PRM.TeamTab:Attach(CommDKP.ConfigTab3) end   -- AD-41 §6.1
 end

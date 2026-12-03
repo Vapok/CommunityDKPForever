@@ -427,14 +427,17 @@ function CommDKP:UpdateGuildUIState(force)
 	local confirming = GS ~= nil and not inGuild and GS.last == "guilded" and GS.officerAtEvent == true
 		and CommDKP.PRM.uiMode == "GM"
 	local keep = confirming or (core.GuildLossPending == true and core.GuildLossWasOfficer == true)
+	-- AD-41 §6.5 (CDKP-035): in Community Teams every member of the active team, archived included, has the Manage tab,
+	-- so Manage -> Team stays reachable on an archived team (its ArchiveBanner is laid out by ContextBar.lua)
+	local prmMember = (CommDKP.PRM and CommDKP.PRM.uiMode == "PRM" and not f.cdkpEmpty) and true or false
 	if t2 then t2:SetShown(officer or keep) end
-	if t3 then t3:SetShown(officer or keep) end
+	if t3 then t3:SetShown(officer or keep or prmMember) end
 	if f.cdkpEmpty then                                    -- AD-40 R40-1: Community Teams with no team has no rail
 		for _, tab in ipairs(f.SideTabs) do tab:Hide() end
 	end
 	CommDKP:StackSideTabs(f, f.SideTabs, CommDKP:SideTabTop(f))   -- UX §11.1.4: close/open the gap both ways
 	-- 2) active tab became hidden -> Filters, without changing expanded/collapsed state
-	if not (officer or keep) and (f.activeTab == 2 or f.activeTab == 3) then
+	if not (officer or keep) and (f.activeTab == 2 or (f.activeTab == 3 and not prmMember)) then
 		local wasExpanded = core.ShowState
 		CommDKP:SelectSideTab(1, true)
 		if not wasExpanded then CommDKP:SetWorkspaceShown(false) end

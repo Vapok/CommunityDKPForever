@@ -529,7 +529,7 @@ function CommDKP:CreateMenu()
 	f.cdkpBodyDy = 0
 	f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 200, -120);   -- ALWAYS a TOPLEFT anchor (§11.1.3)
 	f:SetClampedToScreen(true)
-	f:SetClampRectInsets(-13, 42, 32, -8)                     -- medallion + mode-tab overhang (L/T) + side-tab column (R)
+	f:SetClampRectInsets(-13, 42, 38, -8)                     -- medallion + mode-tab overhang (L/T) + side-tab column (R)
 	f:SetMovable(true);
 	f:EnableMouse(true);
 	f:RegisterForDrag("LeftButton");

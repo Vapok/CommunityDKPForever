@@ -949,12 +949,14 @@ function Toasts:Offer(o)
 	return true
 end
 
--- The raid's result changed: switch and picker offers that no longer describe it are dropped.
+-- The raid's result changed: switch, picker and unforced Join offers that no longer describe it are dropped.
+-- A forced Join (chosen in the contested picker) stays.
 function Toasts:Prune(res)
 	local contested = res.state == "contested" and KeyOf({ kind = "contested", targets = res.targets })
 	local function Stale(o)
 		if o.kind == "switch" then return not (res.state == "won" and res.target == o.target) end
 		if o.kind == "contested" then return o.key ~= contested end
+		if o.kind == "join" then return not o.forced and not (res.state == "won" and res.target == o.teamId) end
 		return false
 	end
 	Sweep(self.queue, Stale)

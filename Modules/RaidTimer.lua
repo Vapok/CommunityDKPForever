@@ -20,7 +20,13 @@ local function TimerHook(op, mirrored, el, aw)
 	local Raid = PRM and PRM.Raid
 	if not Raid then return end
 	if remote or mirrored then
-		if op == "stop" then Raid.timerTeam = nil end
+		if op == "stop" then
+			Raid.timerTeam = nil
+			if remote then		-- Community Team only: a mirrored Guild stop leaves the claim alone
+				local ctx = PRM:GetExecContext()
+				if PRM:IsPRMContext(ctx) then Raid:ReleaseIf(ctx.teamId) end
+			end
+		end
 		return
 	end
 	local ctx = PRM:GetExecContext()

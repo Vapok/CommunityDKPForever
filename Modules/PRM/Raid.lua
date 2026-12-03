@@ -423,6 +423,12 @@ function Raid:Release()
 	return ok, why
 end
 
+-- Releases this client's claim only if it is for teamId (another officer stopped that team's timer). ok, reason.
+function Raid:ReleaseIf(teamId)
+	if not (myClaim and myClaim.teamId == teamId) then return false, "no_claim" end
+	return self:Release()
+end
+
 -- A Guild raid timer started or stopped. The caller has already validated sender (CommDKP:ValidateSender).
 function Raid:NoteGMClaim(sender, op)
 	if IsSecret(sender) or IsSecret(op) then return false end

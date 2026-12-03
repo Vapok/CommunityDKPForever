@@ -32,6 +32,9 @@ local CORNER = {
 
 local TAB_GUILD_W, TAB_COMMUNITY_W, TAB_GAP, PAIR_MAX = 124, 176, 4, 446
 local TAB_H_ACTIVE, TAB_H_INACTIVE = 30, 27
+local TAB_BASELINE_Y = 3                       -- D-38.5: tab and trim bottoms, above f TOP (UX "TAB_SIT_Y")
+local TRIM_H = 2
+local TRIM_LEFT_X, TRIM_RIGHT_X = 30, -28      -- from f TOPLEFT (under the medallion) / TOPRIGHT (short of [X])
 local TAB_CHROME = 53                          -- 16 + 14 glyph + 7 gap + 16
 local BAR_H, PICKER_X, PIP_LABEL_MIN_W = 38, 52, 800
 local INTRO_SECONDS = 12
@@ -299,8 +302,9 @@ function CB:PaintTab(tab, state)
 	local b = state == "active" and 2 or 1
 
 	Rect(art.keyline[1], tab, 9, -2, width - 18, 2)
-	Rect(art.keyline[2], tab, -2, 9, 2, h - 9)
-	Rect(art.keyline[3], tab, width, 9, 2, h - 9)
+	local sideH = h - 9 - (active and TRIM_H or 0)   -- active: side keylines stop on the line's top edge
+	Rect(art.keyline[2], tab, -2, 9, 2, sideH)
+	Rect(art.keyline[3], tab, width, 9, 2, sideH)
 	for _, t in ipairs(art.keyline) do t:SetColorTexture(0, 0, 0, 1) end
 	CornerCoords(art.keyCorner, "keyline")
 	for _, t in ipairs(art.keyCorner) do t:SetVertexColor(0, 0, 0, 1) end
@@ -342,20 +346,16 @@ function CB.PaintTabOwner(tab)
 	CB:PaintTab(tab, VisualState(tab))
 end
 
--- 2 px trim on the window's top edge, broken under the active tab
+-- 2 px trim on the tabs' baseline, broken under the active tab
 function CB.PaintTrim(trim)
 	local f, holder = trim.cdkpWindow, trim.cdkpHolder
 	local active = holder.Tabs[PRM.uiMode]
-	local half = holder:GetWidth() / 2
-	local x0, x1
-	if PRM.uiMode == "GM" then x0, x1 = -half, -half + active:GetWidth()
-	else x0, x1 = half - active:GetWidth(), half end
 	trim.Left:ClearAllPoints()
-	trim.Left:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
-	trim.Left:SetPoint("TOPRIGHT", f, "TOP", x0, 0)
+	trim.Left:SetPoint("BOTTOMLEFT", f, "TOPLEFT", TRIM_LEFT_X, TAB_BASELINE_Y)
+	trim.Left:SetPoint("BOTTOMRIGHT", active, "BOTTOMLEFT", 0, 0)
 	trim.Right:ClearAllPoints()
-	trim.Right:SetPoint("TOPLEFT", f, "TOP", x1, 0)
-	trim.Right:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
+	trim.Right:SetPoint("BOTTOMLEFT", active, "BOTTOMRIGHT", 0, 0)
+	trim.Right:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", TRIM_RIGHT_X, TAB_BASELINE_Y)
 	local value = active.cdkpLocked and TRIM_LOCKED or (PRM.uiMode == "GM" and TRIM_GUILD or "prm")
 	trim.Left:SetColorTexture(Colour(value))
 	trim.Right:SetColorTexture(Colour(value))
@@ -376,7 +376,7 @@ local function CreateTab(f, holder, mode, text)
 	tab.mode, tab.cdkpText, tab.cdkpLocked = mode, text, false
 	tab.cdkpLabel = W.CreateText(tab, "heading", text, "LEFT")
 	if tab.cdkpLabel.SetWordWrap then tab.cdkpLabel:SetWordWrap(false) end
-	tab:SetHitRectInsets(0, 0, 0, 3)                             -- never takes title-bar clicks
+	tab:SetHitRectInsets(0, 0, 0, 0)                             -- tabs sit wholly above the title bar
 	tab:RegisterForClicks("LeftButtonUp")
 	tab:RegisterForDrag("LeftButton")
 	tab:SetScript("OnMouseDown", function(self)
@@ -432,7 +432,7 @@ function CB:BuildTabs(f)
 		else gw = max(room - cw, room / 2); cw = room - gw end
 	end
 	holder:SetSize(gw + TAB_GAP + cw, TAB_H_ACTIVE)
-	holder:SetPoint("BOTTOM", f, "TOP", 0, -3)                   -- 3 px overlap covers the rim
+	holder:SetPoint("BOTTOM", f, "TOP", 0, TAB_BASELINE_Y)
 	guild:SetSize(gw, TAB_H_ACTIVE)
 	guild:SetPoint("BOTTOMLEFT", holder, "BOTTOMLEFT", 0, 0)
 	community:SetSize(cw, TAB_H_INACTIVE)
@@ -443,8 +443,8 @@ function CB:BuildTabs(f)
 	trim.cdkpWindow, trim.cdkpHolder = f, holder
 	trim.Left = trim:CreateTexture(nil, "ARTWORK")
 	trim.Right = trim:CreateTexture(nil, "ARTWORK")
-	trim.Left:SetHeight(2)
-	trim.Right:SetHeight(2)
+	trim.Left:SetHeight(TRIM_H)
+	trim.Right:SetHeight(TRIM_H)
 	holder.Trim = trim
 
 	self:LayerTabs()

@@ -382,7 +382,9 @@ function CommDKP:SetWorkspaceShown(shown)
 	local f = CommDKP.UIConfig
 	if not f then return end
 	PinTopLeft(f)                                 -- grow/shrink rightward: medallion and roster never jump
-	core.ShowState = shown and true or false
+	local empty = f.cdkpEmpty == true
+	core.ShowState = (shown and not empty) and true or false      -- R40-8: the empty state is always collapsed
+	if not empty then f.cdkpKeptShown = core.ShowState end        -- BR-38.17: last non-empty choice; session only
 	f:SetWidth(core.ShowState and W_EXPANDED or W_COLLAPSED)
 	if f.TabMenu then f.TabMenu:SetShown(core.ShowState and not f.cdkpEmpty) end   -- AD-40 R40-1: never in the empty state
 	for i, tab in ipairs(f.SideTabs or {}) do tab:cdkpSetSelected(core.ShowState and i == f.activeTab) end
@@ -390,12 +392,13 @@ function CommDKP:SetWorkspaceShown(shown)
 end
 
 -- AD-40 §2.3 (CDKP-034): Guild / Community Teams window chrome. opts = { empty = bool } (PRM with no team, R40-1).
--- Idempotent; non-protected frames only (combat-safe). Width stays owned by SetWorkspaceShown (A-U3).
+-- Idempotent; non-protected frames only (combat-safe). Width stays owned by SetWorkspaceShown (A-U3, R40-8).
 local H_GUILD, H_PRM, BAR_DY = 590, 628, 38
 function CommDKP:SetModeChrome(isPRM, opts)
 	local f = CommDKP.UIConfig; if not f or not f.Body then return end
 	local empty = isPRM and opts and opts.empty == true
 	local dy = isPRM and BAR_DY or 0
+	local wasEmpty = f.cdkpEmpty == true                     -- AD-40 §11.3: read before it is overwritten
 	PinTopLeft(f)                                            -- before any resize
 	f.cdkpIsPRM, f.cdkpEmpty, f.cdkpBodyDy = isPRM and true or false, empty or false, dy
 	f:SetHeight(isPRM and H_PRM or H_GUILD)
@@ -409,6 +412,9 @@ function CommDKP:SetModeChrome(isPRM, opts)
 	if f.RosterCard then f.RosterCard:SetShown(not empty) end
 	if f.TabMenu then f.TabMenu:SetShown(core.ShowState and not empty) end
 	if f.EmptyState then f.EmptyState:SetShown(empty) end    -- built in 34D
+	if empty or wasEmpty then                                -- entering, staying in or leaving the empty state
+		CommDKP:SetWorkspaceShown(not empty and f.cdkpKeptShown ~= false)   -- nil (no non-empty state yet) -> expanded
+	end                                                      -- must precede UpdateGuildUIState (it reads core.ShowState)
 	CommDKP:UpdateGuildUIState()                             -- officer-tab visibility, empty-state hide, restack with dy
 	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Layout() end
 	if CommDKP.Theme then CommDKP.Theme:Refresh() end        -- overlays + tint (§2.4) follow the new mode

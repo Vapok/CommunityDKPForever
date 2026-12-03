@@ -36,21 +36,25 @@ local LibDD = LibStub:GetLibrary("LibUIDropDownMenu-4.0");
 local moveTimerToggle = 0;
 local validating = false
 
+-- Max Bid values apply in these modes only
+local function IsMaxBidMode(modes)
+  return modes.mode == "Minimum Bid Values" or (modes.mode == "Zero Sum" and modes.ZeroSumBidType == "Minimum Bid")
+end
+
 local function DrawPercFrame(box)
-  --Draw % signs if set to percent
+  --% signs for both bid cards; ApplyOptionsContext shows them when costs are percent
   CommDKP.ConfigTab4.DefaultMinBids.SlotBox[box].perc = W.CreateText(CommDKP.ConfigTab4.DefaultMinBids.SlotBox[box], "body", nil, "LEFT", "textMuted")
   CommDKP.ConfigTab4.DefaultMinBids.SlotBox[box].perc:SetPoint("LEFT", CommDKP.ConfigTab4.DefaultMinBids.SlotBox[box], "RIGHT", -15, 0);
   CommDKP.ConfigTab4.DefaultMinBids.SlotBox[box].perc:SetText("%")
   
-  if core.DB.modes.mode == "Minimum Bid Values" or (core.DB.modes.mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
   CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[box].perc = W.CreateText(CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[box], "body", nil, "LEFT", "textMuted")
     CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[box].perc:SetPoint("LEFT", CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[box], "RIGHT", -15, 0);
     CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[box].perc:SetText("%")
-  end
 end
 
 local function SaveSettings()
-  if CommDKP.ConfigTab4.default[1] then
+  -- AD-44 §3.2: the boxes exist for every user, so the write needs the permission, not just the box
+  if CommDKP:CanManage("settings.edit") and CommDKP.ConfigTab4.default[1] then
     core.DB.DKPBonus.OnTimeBonus = CommDKP.ConfigTab4.default[1]:GetNumber();
     core.DB.DKPBonus.BossKillBonus = CommDKP.ConfigTab4.default[2]:GetNumber();
     core.DB.DKPBonus.CompletionBonus = CommDKP.ConfigTab4.default[3]:GetNumber();
@@ -83,7 +87,7 @@ local function SaveSettings()
     core.DB.MinBidBySlot.Range = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[16]:GetNumber()
     core.DB.MinBidBySlot.Other = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17]:GetNumber()
 
-    if core.DB.modes.mode == "Minimum Bid Values" or (core.DB.modes.mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+    if IsMaxBidMode(core.DB.modes) then
       core.DB.MaxBidBySlot.Head = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[1]:GetNumber()
       core.DB.MaxBidBySlot.Neck = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[2]:GetNumber()
       core.DB.MaxBidBySlot.Shoulders = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[3]:GetNumber()
@@ -111,7 +115,75 @@ local function SaveSettings()
   CommDKP:DKPTable_Update()
 end
 
+local function DropFocus(box)
+  if box.HasFocus and box:HasFocus() then box:ClearFocus() end
+end
+
+-- AD-44 §3.2: the two General sliders whose place depends on the bid timer slider being shown
+local function AnchorGeneralSliders(tab4, timer)
+  local tip, history = tab4.TooltipHistorySlider, tab4.historySlider
+  tip:ClearAllPoints()
+  history:ClearAllPoints()
+  if timer then
+    tip:SetPoint("LEFT", tab4.bidTimerSlider, "RIGHT", OPT_SLIDER_GAP, 0)
+    history:SetPoint("TOPLEFT", tab4.bidTimerSlider, "BOTTOMLEFT", 0, -50)
+  else
+    tip:SetPoint("TOPLEFT", tab4.GeneralCard.Body, "TOPLEFT", OPT_SLIDER_X, -28)
+    history:SetPoint("TOPLEFT", tip, "BOTTOMLEFT", 0, -50)
+  end
+end
+
+-- CDKP-038 D-38.7 (AD-44 §3.2): Options() builds every control once; this shows, hides and re-stacks them for the
+-- context being viewed. No-op until the pane is built. Fresh builds and context switches both run this path.
+function CommDKP:ApplyOptionsContext()
+  local tab4 = CommDKP.ConfigTab4
+  if not (tab4 and tab4.cdkpRestack) then return end
+  if core.UISuppressed then                    -- AD-37.7.3: scoped work outside the viewed context only owes a redraw
+    CommDKP.PRM:MarkDirty("RefreshOptionsUI")
+    return
+  end
+  local modes = core.DB and core.DB.modes
+  if not modes then return end
+  local edit = CommDKP:CanManage("settings.edit") and true or false
+  local showMax = edit and IsMaxBidMode(modes) and true or false
+  local percent = modes.costvalue == "Percent"
+  local minBoxes, maxBoxes = tab4.DefaultMinBids.SlotBox, tab4.DefaultMaxBids.SlotBox
+
+  if not edit then
+    for i = 1, 6 do DropFocus(tab4.default[i]) end
+    for i = 1, 17 do DropFocus(minBoxes[i]) end
+    DropFocus(tab4.bidTimer)
+  end
+  if not showMax then
+    for i = 1, 17 do DropFocus(maxBoxes[i]) end
+  end
+
+  for i = 1, 17 do
+    minBoxes[i].perc:SetShown(percent)
+    maxBoxes[i].perc:SetShown(percent and showMax)
+    for _, box in ipairs({ minBoxes[i], maxBoxes[i] }) do
+      if percent then box:SetTextInsets(0, 15, 0, 0) else box:SetTextInsets(5, 5, 0, 0) end   -- 5,5: the kit's own
+    end
+  end
+
+  for _, control in ipairs({ tab4.AwardCard, tab4.DefaultMinBids, tab4.BroadcastMinBids, tab4.bidTimerSlider,
+    tab4.bidTimerHeader, tab4.bidTimer, tab4.ModesButton, tab4.AutoAwardLootCheckbox, tab4.SuppressTells,
+    tab4.DecreaseDisenchantCheckbox }) do
+    control:SetShown(edit)
+  end
+  tab4.DefaultMaxBids:SetShown(showMax)
+  tab4.BroadcastMaxBids:SetShown(showMax)
+  AnchorGeneralSliders(tab4, edit)
+
+  tab4.cdkpRestack()
+  local menu = CommDKP.UIConfig and CommDKP.UIConfig.TabMenu
+  if menu and menu.selectedTab == 4 and menu.ScrollFrame and menu.ScrollFrame.UpdateRail then
+    menu.ScrollFrame:UpdateRail()
+  end
+end
+
 function CommDKP:RefreshOptionsUI()
+  if CommDKP.ApplyOptionsContext then CommDKP:ApplyOptionsContext() end   -- AD-44 §3.2: visibility first, then values
   -- AD-36.1.3 (BR-28.3, C-28.3): the Pricing tab follows received MinBid / MaxBid values even if Tab 4 was never built.
   -- No argument = sort + scroll offset kept (AD-25); the redraw no-ops until Tab 7 exists.
   if CommDKP.RefreshPriceTable then CommDKP:RefreshPriceTable() end
@@ -331,27 +403,27 @@ function CommDKP:Options()
   CommDKP:CheckOfficer()
 
   -- UX §12.3.5: the pane is a stack of 534 px cards (the 14 px lane on the right holds the pane rail). No in-pane
-  -- heading (Q7). Only the groups that exist for this user (officer / mode) get a card, so the stack closes up.
+  -- heading (Q7). AD-44 §3.2: every card is built; Restack skips the hidden ones, so the stack closes up.
   local tab4 = CommDKP.ConfigTab4
   local stackY, scopeH = 0, 0             -- scopeH: room above the stack for the CDKP-036 isolation note
   local stack = {}
-  local function NextCard(title, h)
+  local function NextCard(key, title, h)
     local card = W.CreateCard(tab4, title, OPT_CARD_W, h)
     card:SetPoint("TOPLEFT", tab4, "TOPLEFT", 0, -stackY)
-    stack[#stack + 1] = { card = card, y = stackY }
+    stack[#stack + 1] = { key = key, card = card, h = h, y = stackY }
     stackY = stackY + h + W.GUT
     return card, card.Body
   end
   local awardBody, minBody, maxBody
   local function GenBody()                 -- General card: created by the first control that needs it
-    if not tab4.GeneralCard then tab4.GeneralCard = NextCard(L["CARDGENERAL"], 340) end
+    if not tab4.GeneralCard then tab4.GeneralCard = NextCard("general", L["CARDGENERAL"], 340) end
     return tab4.GeneralCard.Body
   end
 
   -- AD-20.3.1 (CDKP-013b, BR-13.3.1): the Actions card is created first so it sits at the pane top (y = 0).
   -- Its buttons are created further down and re-parented into it by ActionSlot(), so creation order is irrelevant.
   local actBody
-  tab4.ActionsCard, actBody = NextCard(L["CARDACTIONS"], 71)
+  tab4.ActionsCard, actBody = NextCard("actions", L["CARDACTIONS"], 71)
   local function ActionSlot(btn, col, tone)
     btn:SetParent(actBody)
     btn:SetSize(OPT_BTN_W, W.H)
@@ -360,8 +432,7 @@ function CommDKP:Options()
     W.StyleButton(btn, tone)
   end
 
-  if CommDKP:CanManage("settings.edit") then
-    tab4.AwardCard, awardBody = NextCard(L["DEFAULTDKPAWARDVALUES"], 131)
+    tab4.AwardCard, awardBody = NextCard("award", L["DEFAULTDKPAWARDVALUES"], 131)
     CommDKP.ConfigTab4.description = tab4.AwardCard.Header.Title      -- legacy key: the old gold sub-heading is the card title
   
     for i=1, 6 do
@@ -430,15 +501,14 @@ function CommDKP:Options()
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       GameTooltip:SetText(L["DKPMODES"], 0.25, 0.75, 0.90, 1, true)
       GameTooltip:AddLine(L["DKPMODESTTDESC2"], 1.0, 1.0, 1.0, true);
-      GameTooltip:AddLine(L["DKPMODESTTWARN"], 1.0, 0, 0, true);
+      if not (CommDKP.PRM and CommDKP.PRM.routing) then                    -- AD-44 §1.4 #4: Guild Mode only
+        GameTooltip:AddLine(L["DKPMODESTTWARN"], 1.0, 0, 0, true);
+      end
       GameTooltip:Show()
     end)
     CommDKP.ConfigTab4.ModesButton:SetScript("OnLeave", function()
     GameTooltip:Hide()
     end)
-    if not CommDKP:CanManage("settings.edit") then
-      CommDKP.ConfigTab4.ModesButton:Hide()
-    end
     CommDKP.ConfigTab4.default[1]:SetText(core.DB.DKPBonus.OnTimeBonus)
     CommDKP.ConfigTab4.default[1].tooltipText = L["ONTIMEBONUS"]
     CommDKP.ConfigTab4.default[1].tooltipDescription = L["ONTIMEBONUSTTDESC"]
@@ -503,7 +573,7 @@ function CommDKP:Options()
 
     -- Default Minimum Bids Container Frame
     -- DefaultMinBids IS the card (key kept); its mode-dependent description text is the card title.
-    CommDKP.ConfigTab4.DefaultMinBids, minBody = NextCard(L["DEFAULTMINBIDVALUES"], OPT_SLOT_CARD_H)
+    CommDKP.ConfigTab4.DefaultMinBids, minBody = NextCard("min", L["DEFAULTMINBIDVALUES"], OPT_SLOT_CARD_H)
     CommDKP.ConfigTab4.DefaultMinBids.description = CommDKP.ConfigTab4.DefaultMinBids.Header.Title
       -- DEFAULT min bids Create EditBoxes
       local SlotBox = {}
@@ -703,12 +773,6 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17].tooltipText = L["OTHER"]
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17].tooltipDescription = prefix.." "..L["FOROTHERSLOT"]
 
-      if core.DB.modes.costvalue == "Percent" then
-        for i=1, #CommDKP.ConfigTab4.DefaultMinBids.SlotBox do
-          DrawPercFrame(i)
-          CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i]:SetTextInsets(0, 15, 0, 0)
-        end
-      end
       -- Broadcast Minimum Bids Button
       CommDKP.ConfigTab4.BroadcastMinBids = self:CreateButton("TOP", CommDKP.ConfigTab4, "BOTTOM", 30, 30, L["BCASTVALUES"]);
       CommDKP.ConfigTab4.BroadcastMinBids:ClearAllPoints();
@@ -744,8 +808,7 @@ function CommDKP:Options()
         GameTooltip:Hide()
       end)
     -- Default Maximum Bids Container Frame
-    if core.DB.modes.mode == "Minimum Bid Values" or (core.DB.modes.mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-      CommDKP.ConfigTab4.DefaultMaxBids, maxBody = NextCard(L["DEFAULTMAXBIDVALUES"], OPT_SLOT_CARD_H)
+      CommDKP.ConfigTab4.DefaultMaxBids, maxBody = NextCard("max", L["DEFAULTMAXBIDVALUES"], OPT_SLOT_CARD_H)
       CommDKP.ConfigTab4.DefaultMaxBids.description = CommDKP.ConfigTab4.DefaultMaxBids.Header.Title
 
       -- DEFAULT Max bids Create EditBoxes
@@ -925,12 +988,7 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[17].tooltipText = L["OTHER"]
       CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[17].tooltipDescription = prefix.." "..L["FOROTHERSLOT"].." "..L["MAXIMUMBIDTTDESC"]
 
-      if core.DB.modes.costvalue == "Percent" then
-        for i=1, #CommDKP.ConfigTab4.DefaultMaxBids.SlotBox do
-          DrawPercFrame(i)
-          CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i]:SetTextInsets(0, 15, 0, 0)
-        end
-      end
+      for i=1, 17 do DrawPercFrame(i) end
       -- Broadcast Maximum Bids Button
       CommDKP.ConfigTab4.BroadcastMaxBids = self:CreateButton("TOP", CommDKP.ConfigTab4, "BOTTOM", 30, 30, L["BCASTVALUES"]);
       CommDKP.ConfigTab4.BroadcastMaxBids:ClearAllPoints();
@@ -965,7 +1023,6 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.BroadcastMaxBids:SetScript("OnLeave", function()
         GameTooltip:Hide()
       end)
-    end
     -- Bid Timer Slider
     CommDKP.ConfigTab4.bidTimerSlider = CreateFrame("SLIDER", "$parentBidTimerSlider", CommDKP.ConfigTab4, "CommDKPOptionsSliderTemplate");
 
@@ -1008,18 +1065,10 @@ function CommDKP:Options()
     CommDKP.ConfigTab4.bidTimer:SetPoint("TOP", CommDKP.ConfigTab4.bidTimerSlider, "BOTTOM", 0, -3)     
     W.StyleEditBox(CommDKP.ConfigTab4.bidTimer, { numeric = true, align = "CENTER" })
     CommDKP.ConfigTab4.bidTimer:SetText(CommDKP.ConfigTab4.bidTimerSlider:GetValue())
-  end -- the end
 
   -- Tooltip History Slider
 
   CommDKP.ConfigTab4.TooltipHistorySlider = CreateFrame("SLIDER", "$parentTooltipHistorySlider", CommDKP.ConfigTab4, "CommDKPOptionsSliderTemplate");
-  if CommDKP.ConfigTab4.bidTimer then
-    CommDKP.ConfigTab4.TooltipHistorySlider:SetPoint("LEFT", CommDKP.ConfigTab4.bidTimerSlider, "RIGHT", OPT_SLIDER_GAP, 0);
-  else
-    CommDKP.ConfigTab4.TooltipHistorySlider:SetPoint("TOPLEFT", GenBody(), "TOPLEFT", OPT_SLIDER_X, -28);
-  end
-
-  
   PlaceSlider(CommDKP.ConfigTab4.TooltipHistorySlider, GenBody())
   CommDKP.ConfigTab4.TooltipHistorySlider:SetMinMaxValues(5, 35);
   CommDKP.ConfigTab4.TooltipHistorySlider:SetValue(core.DB.defaults.TooltipHistoryCount);
@@ -1062,15 +1111,6 @@ function CommDKP:Options()
   -- Loot History Limit Slider
   CommDKP.ConfigTab4.historySlider = CreateFrame("SLIDER", "$parentHistorySlider", CommDKP.ConfigTab4, "CommDKPOptionsSliderTemplate");
 
-  if CommDKP.ConfigTab4.bidTimer then
-    CommDKP.ConfigTab4.historySlider:SetPoint("TOPLEFT", CommDKP.ConfigTab4.bidTimerSlider, "BOTTOMLEFT", 0, -50);
-  else
-    CommDKP.ConfigTab4.historySlider:SetPoint("TOPLEFT", CommDKP.ConfigTab4.TooltipHistorySlider, "BOTTOMLEFT", 0, -50);
-  end
-
-  
-
-  
   PlaceSlider(CommDKP.ConfigTab4.historySlider, GenBody())
   CommDKP.ConfigTab4.historySlider:SetMinMaxValues(100, 2500);
   CommDKP.ConfigTab4.historySlider:SetValue(core.DB.defaults.HistoryLimit);
@@ -1313,7 +1353,6 @@ function CommDKP:Options()
     GameTooltip:Hide()
   end)
 
-  if CommDKP:CanManage("settings.edit") then
     CommDKP.ConfigTab4.AutoAwardLootCheckbox = W.CreateCheckbox(GenBody(), nil, "");
     CommDKP.ConfigTab4.AutoAwardLootCheckbox:SetChecked(core.DB.defaults.AutoAwardLoot)
     CommDKP.ConfigTab4.AutoAwardLootCheckbox.text:SetText(L["AUTOAWARDLOOT"]);
@@ -1382,11 +1421,9 @@ function CommDKP:Options()
     CommDKP.ConfigTab4.DecreaseDisenchantCheckbox:SetScript("OnLeave", function(self)
       GameTooltip:Hide()
     end)
-  
-  end
 
   -- Save Settings Button (Actions card is created at the top of the pane, AD-20.3.1)
-  if CommDKP.ConfigTab4.ModesButton then ActionSlot(CommDKP.ConfigTab4.ModesButton, 1) end
+  ActionSlot(CommDKP.ConfigTab4.ModesButton, 1)
   CommDKP.ConfigTab4.submitSettings = self:CreateButton("BOTTOMLEFT", CommDKP.ConfigTab4, "BOTTOMLEFT", 30, 30, L["SAVESETTINGS"]);
   CommDKP.ConfigTab4.submitSettings:ClearAllPoints();
   ActionSlot(CommDKP.ConfigTab4.submitSettings, 4, "primary")
@@ -1558,13 +1595,23 @@ function CommDKP:Options()
     end
     PlaceFooter()
   end
+  -- AD-44 §3.2: shown cards stack in creation order; a hidden card takes no room
+  local function Restack()
+    local acc = 0
+    for _, slot in ipairs(stack) do
+      slot.y = acc
+      if slot.card:IsShown() then acc = acc + slot.h + W.GUT end
+    end
+    stackY = acc
+    ShiftStack(scopeH)
+  end
 
   -- CDKP-033 (AD-39 §2): Community Teams accent card. Built last, shown to every user in both modes (a taste setting).
   local Theme = CommDKP.Theme
   local accentCard, PaintAccentRow
   if Theme and not tab4.CommunityTeamsCard then
-    local card, body = NextCard(L["PRMCARD_TITLE"] or "Community Teams", ACCENT_CARD_H + RAID_SECTION_H)
-    local cardTopY = stackY - ACCENT_CARD_H - RAID_SECTION_H - W.GUT
+    local card, body = NextCard("community", L["PRMCARD_TITLE"] or "Community Teams", ACCENT_CARD_H + RAID_SECTION_H)
+    local accentSlot = stack[#stack]
     tab4.CommunityTeamsCard, accentCard = card, card
     BuildRaidPrefs(card, body)
 
@@ -1663,8 +1710,8 @@ function CommDKP:Options()
       owner.FootNote:ClearAllPoints()
       owner.FootNote:SetPoint("TOPLEFT", owner.Body.AccentTop, "TOPLEFT", 9, on and -142 or -104)
       owner:SetHeight(h)
-      stackY = cardTopY + h + W.GUT
-      PlaceFooter()
+      accentSlot.h = h
+      Restack()
     end
 
     -- The card's one live painter (AC-33.2 / AC-33.9). Kit tokens and preset hexes only; the card is never tinted.
@@ -1702,5 +1749,7 @@ function CommDKP:Options()
   PlaceFooter()
   if accentCard then Theme:Register(accentCard, PaintAccentRow) end   -- paints now; relayout needs the footer
   BindTabContext(tab4, ShiftStack)
+  tab4.cdkpRestack = Restack
+  CommDKP:ApplyOptionsContext()
 
 end

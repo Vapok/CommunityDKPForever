@@ -499,9 +499,13 @@ function CommDKP:UpdateGuildUIState(force)
 		local col = pal.warning or pal.textMuted
 		if note and col then note:SetTextColor(unpack(col)) end
 	end
-	-- 4) PM-13.3: an open DKP Modes window (officer writes/broadcasts) closes on demotion / leaving the guild
-	if not officer and core.ModesWindow and core.ModesWindow:IsShown() then core.ModesWindow:Hide() end
+	-- 4) PM-13.3 / AD-44 §3.4: an open DKP Modes window (writes/broadcasts) closes without settings.edit
+	-- (Guild Mode: on demotion / leaving the guild)
+	if core.ModesWindow and core.ModesWindow:IsShown() and not CommDKP:CanManage("settings.edit") then
+		core.ModesWindow:Hide()
+	end
 	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Refresh() end   -- AD-40 §3.7 step 5
+	if CommDKP.ApplyOptionsContext then CommDKP:ApplyOptionsContext() end   -- AD-44 §3.4: Options follows permissions
 end
 
 -- AD-20.2.4: trailing ~1 s debounce for guild events (same pattern as QueueTalentRefresh).

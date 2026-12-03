@@ -13,6 +13,7 @@ local OPT_BTN_W = math.floor((OPT_CARD_W - 6 - 2 * 12 - 3 * 8) / 4)   -- 4 equal
 local OPT_SLIDER_W, OPT_SLIDER_X, OPT_SLIDER_GAP = 200, 34, 60
 local ACCENT_CARD_H, ACCENT_CARD_WARN_H, ACCENT_NOTE_W = 156, 194, 510   -- CDKP-033 Community Teams card (AD-39 §2)
 local RAID_SECTION_H, BLOCK_LIST_W, BLOCK_LIST_H, BLOCK_ROW_H = 200, 496, 110, 22   -- CDKP-036 raid rows (AD-42 §3.9)
+local SCOPE_NOTE_H = 18                   -- CDKP-036 isolation note above the first card (AD-42 §6.5)
 local SWATCH_EDGE = { 0, 0, 0, 1 }
 local function SetSwatchFill(tex, hex)
   tex:SetColorTexture(tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, 1)
@@ -272,6 +273,58 @@ local function BuildRaidPrefs(card, body)
   Refresh()
 end
 
+-- CDKP-036 (AD-42 §6.5, BR-36.7): the clickable context pill in the TabMenu page header, left of the Collapse pill,
+-- while this tab is shown. The proxy lets the pill measure the header as a title bar.
+local function CreateTabPill(tab4)
+  local menu = CommDKP.UIConfig and CommDKP.UIConfig.TabMenu
+  local header = menu and menu.Header
+  if not header then return nil end
+  local pill = W.CreateContextPill(header, { clickable = true })
+  local collapse = menu.CollapseBtn
+  if collapse then pill:SetPoint("RIGHT", collapse, "LEFT", -6, 0)
+  else pill:SetPoint("RIGHT", header, "RIGHT", -34, 0) end
+  pill.cdkpWin = {
+    TitleLabel = header.Title, CloseButton = collapse,
+    GetWidth = function() local w = header:GetWidth(); return (w and w > 0) and w or menu:GetWidth() end,   -- not laid out yet
+    GetRight = function() local r = header:GetRight(); return r and (r - 26) end,
+    GetFrameLevel = function() return header:GetFrameLevel() end,
+  }
+  tab4.ContextPill = pill
+  return pill
+end
+
+-- Pill and isolation note follow the active team. The main window already carries the tint, so the pane adds none.
+-- relayout(offset) moves the card stack; a Guild-only character never triggers it (AC-36.11).
+local function BindTabContext(tab4, relayout)
+  local PRM = CommDKP.PRM
+  if not (PRM and W.CreateContextPill and CommDKP.Theme) then return end
+  local note = W.CreateText(tab4, "caption", nil, "LEFT", "textMuted")
+  note:SetPoint("TOPLEFT", tab4, "TOPLEFT", 6, -2)
+  note:SetWidth(OPT_CARD_W - 12)
+  if note.SetWordWrap then note:SetWordWrap(false) end
+  note:Hide()
+  tab4.ScopeNote = note
+  local pill = CreateTabPill(tab4)
+  local noted = false
+  local function Paint()
+    local ctx = PRM:GetActiveContext()
+    local prm = PRM:IsPRMContext(ctx) and true or false
+    if prm then note:SetText(W.SafeText(CommDKP:SettingsScopeNote(ctx))) end
+    note:SetShown(prm)
+    if noted ~= prm then
+      noted = prm
+      relayout(prm and SCOPE_NOTE_H or 0)
+    end
+    if pill then
+      if tab4:IsShown() and (prm or W.HasCommunityTeams()) then pill:SetTeam(ctx)      -- RC-2
+      else pill:SetTeam(nil) end
+    end
+  end
+  tab4:HookScript("OnShow", Paint)
+  tab4:HookScript("OnHide", function() if pill then pill:SetTeam(nil) end end)
+  CommDKP.Theme:Register(note, Paint)
+end
+
 function CommDKP:Options()
   local default = {}
   CommDKP.ConfigTab4.default = default;
@@ -280,10 +333,12 @@ function CommDKP:Options()
   -- UX §12.3.5: the pane is a stack of 534 px cards (the 14 px lane on the right holds the pane rail). No in-pane
   -- heading (Q7). Only the groups that exist for this user (officer / mode) get a card, so the stack closes up.
   local tab4 = CommDKP.ConfigTab4
-  local stackY = 0
+  local stackY, scopeH = 0, 0             -- scopeH: room above the stack for the CDKP-036 isolation note
+  local stack = {}
   local function NextCard(title, h)
     local card = W.CreateCard(tab4, title, OPT_CARD_W, h)
     card:SetPoint("TOPLEFT", tab4, "TOPLEFT", 0, -stackY)
+    stack[#stack + 1] = { card = card, y = stackY }
     stackY = stackY + h + W.GUT
     return card, card.Body
   end
@@ -1493,8 +1548,15 @@ function CommDKP:Options()
     local footer = tab4.OptionsFooterFrame
     if not footer then return end
     footer:ClearAllPoints()
-    footer:SetPoint("TOPLEFT", tab4, "TOPLEFT", 0, -stackY)
-    tab4:SetHeight(math.max(482, stackY))      -- §12.3.5: ~1031 px of cards in a 482 px viewport
+    footer:SetPoint("TOPLEFT", tab4, "TOPLEFT", 0, -(stackY + scopeH))
+    tab4:SetHeight(math.max(482, stackY + scopeH))      -- §12.3.5: ~1031 px of cards in a 482 px viewport
+  end
+  local function ShiftStack(offset)
+    scopeH = offset
+    for _, slot in ipairs(stack) do
+      slot.card:SetPoint("TOPLEFT", tab4, "TOPLEFT", 0, -(slot.y + scopeH))
+    end
+    PlaceFooter()
   end
 
   -- CDKP-033 (AD-39 §2): Community Teams accent card. Built last, shown to every user in both modes (a taste setting).
@@ -1639,5 +1701,6 @@ function CommDKP:Options()
   CommDKP.ConfigTab4.OptionsFooterFrame:SetSize(OPT_CARD_W, 1);
   PlaceFooter()
   if accentCard then Theme:Register(accentCard, PaintAccentRow) end   -- paints now; relayout needs the footer
+  BindTabContext(tab4, ShiftStack)
 
 end

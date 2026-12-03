@@ -945,6 +945,8 @@ local function RowDefaults()
 		version = "Unknown" }
 end
 
+local SettingsToKeep                                   -- defined with the settings comparison below (AD-44 §6.2)
+
 -- Step 5. Runs without yielding: the tables are never visible half rebuilt.
 local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 	local mat = team.mat
@@ -996,7 +998,11 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 		-- the zero-sum bank is live state, not part of a modes op (§6.8): a rebuild must not drop or rewind it
 		local modes, old = state.db.modes, team.db.modes
 		if modes and modes.ZeroSumBank == nil and type(old) == "table" then modes.ZeroSumBank = old.ZeroSumBank end
-		for key, value in pairs(state.db) do team.db[key] = value end
+		local keep, base = SettingsToKeep(team, state.db)
+		for key, value in pairs(state.db) do
+			if not keep[key] then team.db[key] = value end
+		end
+		team._settingsBase = base                            -- local only: what the log last produced
 		-- always written, so a rejected or withdrawn op falls back to the default (AD-41 §2.3)
 		team.db.prm = team.db.prm or {}
 		team.db.prm.allowDkpOthers = (state.allowDkpOthers ~= false)
@@ -1504,11 +1510,50 @@ local function Recordable(t, isModes)
 	return out
 end
 
+-- What DKP Modes fills in for a key a new team does not have (AD-44 §6.2): only comparisons see these.
+local MODE_DEFAULTS = { CostSelection = "Second Bidder", Inflation = 0, OnlineOnly = false, RollMode = "Default",
+	SameZoneOnly = false }
+
+local function Comparable(t, isModes)
+	local out = Recordable(t, isModes)
+	if isModes and type(out) == "table" then
+		for k, v in pairs(MODE_DEFAULTS) do
+			if out[k] == nil then out[k] = v end
+		end
+	end
+	return out
+end
+
+local function SameSetting(name, a, b)
+	local isModes = name == "modes"
+	return SameValue(Comparable(a, isModes), Comparable(b, isModes))
+end
+
+local SETTINGS_TABLES = { "modes", "DKPBonus", "MinBidBySlot", "MaxBidBySlot" }
+
+-- Three-way comparison for a rebuild: an unrecorded edit by a settings.edit holder survives unless the log changed that
+-- table too. Returns the names to leave alone and the new base (a copy: widgets mutate the tables team.db refers to).
+function SettingsToKeep(team, rebuilt)
+	local keep, base = {}, {}
+	local old = type(team._settingsBase) == "table" and team._settingsBase or {}
+	local ctx = team.meta and PRM:TeamContext(team.meta.id)
+	local holder = ctx and CommDKP:CanManage("settings.edit", nil, ctx) and true or false
+	for _, name in ipairs(SETTINGS_TABLES) do
+		local was, mine = old[name], team.db[name]
+		if holder and type(was) == "table" and type(mine) == "table"
+			and SameSetting(name, rebuilt[name], was) and not SameSetting(name, mine, was) then
+			keep[name] = true
+		end
+		base[name] = Copy(rebuilt[name])
+	end
+	return keep, base
+end
+
 local function SettingsChanges(db, base)
 	local modes, bonus = Recordable(db.modes, true), Recordable(db.DKPBonus)
 	local changes = {}
 	if type(modes) == "table"
-		and not (SameValue(modes, Recordable(base.modes, true)) and SameValue(bonus, base.DKPBonus)) then
+		and not (SameSetting("modes", modes, base.modes) and SameSetting("DKPBonus", bonus, base.DKPBonus)) then
 		changes[#changes + 1] = { g = "modes", v = { modes, bonus } }
 	end
 	for _, group in ipairs({ { "minbid", "MinBidBySlot" }, { "maxbid", "MaxBidBySlot" } }) do

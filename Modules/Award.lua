@@ -51,6 +51,17 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 
 	CommDKP:StatusVerify_Update()
 	if CommDKP:CanManage("loot.award") then
+		if reassign then      -- AD-42 §7.4 (F-4): a sync may have changed the entry under the open window; write and send nothing
+			local loots = CommDKP:GetTable(CommDKP_Loot, true)
+			local found = CommDKP:Table_Search(loots, reassign, "index")
+			local entry = found and loots[found[1][1]]
+			if not entry or entry.deletedby then
+				CommDKP:Print((L["AWARDREASSIGNGONE"] or "This loot entry changed while the award window was open. Nothing was changed: %s.")
+					:format(("award %s to %s"):format(tostring(loot), tostring(winner))))
+				return
+			end
+		end
+
 		if core.DB.modes.costvalue == "Percent" then
 			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), winner);
 
@@ -311,6 +322,56 @@ function CommDKP:PopulateBossDropdown(dd, level, menuList, curBoss, curZone)
 	end
 end
 
+-- AD-42 §7.3 (BR-36.10): in a Community Team the window states what is being awarded and in which team.
+local function PaintConfirmLine(f, ctx)
+	local PRM, award = CommDKP.PRM, f.cdkpAward
+	if not (award and PRM:IsPRMContext(ctx)) then
+		f.ConfirmLine:Hide()
+		W.GrowWindow(f, "confirm", 0, 0)
+		return
+	end
+	local team = PRM:ResolveTeam(ctx.teamId)
+	local name = team and team.meta and team.meta.name
+	name = name and W.StripEscapes(name) or L["PRMTEAMFALLBACK"] or "Community Team"
+	f.ConfirmLine:SetText((L["AWARD_CONFIRMLINE"] or "Award %s to %s for %s DKP in %s (Community Team)?")
+		:format(tostring(award.loot), tostring(award.player or "…"), tostring(award.cost), name))
+	f.ConfirmLine:Show()
+	W.GrowWindow(f, "confirm", 36, 0)
+end
+
+local function PaintAwardStrips(f, ctx)
+	f.MismatchBand:Update(ctx)
+	PaintConfirmLine(f, ctx)
+end
+
+-- AD-42 §6.5: pill and tint follow the context captured when the window was filled; the band and the confirmation
+-- line sit above the content and grow the window only while shown.
+local function BindAwardContext(f, content)
+	f.MismatchBand = W.CreateMismatchBand(f)
+	f.MismatchBand:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -26)
+	f.MismatchBand:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -26)
+	f.MismatchBand.onToggle = function(shown) W.GrowWindow(f, "band", shown and 26 or 0, 0) end
+	f.ConfirmLine = W.CreateText(content, "body", nil, "LEFT")
+	f.ConfirmLine:SetPoint("BOTTOMLEFT", content, "TOPLEFT", 0, 4)
+	f.ConfirmLine:SetSize(384, 32)
+	if f.ConfirmLine.SetWordWrap then f.ConfirmLine:SetWordWrap(true) end
+	if f.ConfirmLine.SetMaxLines then f.ConfirmLine:SetMaxLines(2) end
+	f.ConfirmLine:Hide()
+	W.BindWindowTeam(f, function(self) return self.cdkpCtx end, { onPaint = PaintAwardStrips })
+
+	-- a fill captures the team it acts on; the repaint covers a re-fill of an open window, which fires no OnShow
+	function f:FillTeam(loot, player, cost)
+		self.cdkpCtx = CommDKP.PRM:GetActiveContext()
+		self.cdkpAward = { loot = loot, player = player, cost = cost }
+		W.RepaintWindowTeam(self)
+	end
+	function f:ReviseAward(key, value)
+		if not self.cdkpAward then return end
+		self.cdkpAward[key] = value
+		PaintConfirmLine(self, self.cdkpTeamCtx)
+	end
+end
+
 local function AwardConfirm_Create()
 
 	local f;
@@ -429,6 +490,8 @@ local function AwardConfirm_Create()
 		f.noButton = CommDKP:CreateButton("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0, L["CANCEL"]);
 		f.noButton:SetSize(110, W.H)
 
+	BindAwardContext(f, content)
+
 	return f;
 end
 
@@ -473,7 +536,9 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	core.AwardConfirm.cost:SetNumber(cost)
 	core.AwardConfirm.cost:SetScript("OnKeyUp", function(self)
 		cost = self:GetNumber();
+		if core.AwardConfirm.ReviseAward then core.AwardConfirm:ReviseAward("cost", cost) end
 	end)
+	if core.AwardConfirm.FillTeam then core.AwardConfirm:FillTeam(loot, player, cost) end   -- AD-42 §6.5
 	core.AwardConfirm.costFooter:SetText("DKP")
 	--core.AwardConfirm.boss:SetText(boss.." in "..zone)
 
@@ -602,6 +667,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	function core.AwardConfirm.player:SetValue(newValue, arg2) 	---- PLAYER dropdown function
 		if player ~= newValue then player = newValue end
 		DD:UIDropDownMenu_SetText(core.AwardConfirm.player, arg2)
+		if core.AwardConfirm.ReviseAward then core.AwardConfirm:ReviseAward("player", player) end
 		DD:CloseDropDownMenus()
 	end
 

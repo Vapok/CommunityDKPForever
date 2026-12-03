@@ -1,6 +1,7 @@
 --[[
-	CDKP-034 (AD-40 §3): the Community Teams shell. Option 1 top-mounted folder tabs (UX §15.0), the 38 px Context Bar,
-	CommDKP:SetUIMode and the one-time intro tooltip. Insecure frames only (combat-safe).
+	CDKP-034 (AD-40 §3, §5): the Community Teams shell. Option 1 top-mounted folder tabs (UX §15.0), the 38 px Context
+	Bar, the team picker wiring, the two-card empty state, CommDKP:SetUIMode and the one-time intro tooltip. Insecure
+	frames only (combat-safe).
 	Theme painters read their `owner` argument only (weak-key rule, Theme.lua).
 --]]
 
@@ -18,10 +19,8 @@ PRM.uiMode = "GM"        -- AD-40 R40-1: the UI mode, kept apart from the active
 local max, min, floor, ceil = math.max, math.min, math.floor, math.ceil
 
 local MEDIA = "Interface\\AddOns\\CommunityDKPForever\\Media\\Textures\\"
-local TEX_GLYPHS, TEX_CORNER, TEX_PIPS = MEDIA .. "cdkp-prm-glyphs", MEDIA .. "cdkp-tab-corner", MEDIA .. "cdkp-pip-states"
-
--- cdkp-prm-glyphs.tga: 8x8 grid of 16x16 cells (UX §15.4); cell index
-local GLYPH = { banner = 0, crest = 1, crown = 2, star = 3, gavel = 4, shield = 5, lock = 9, traydot = 15 }
+local TEX_CORNER, TEX_PIPS = MEDIA .. "cdkp-tab-corner", MEDIA .. "cdkp-pip-states"
+local SetGlyph = W.SetGlyph
 
 -- cdkp-tab-corner.tga (UX §15.0): top-left cells; the top-right piece mirrors with left > right
 local CORNER = {
@@ -52,6 +51,10 @@ local INACTIVE = {
 local LOCKED_ACTIVE   = { "3A342D", "9A8B74", "D2C4A8" }
 local LOCKED_INACTIVE = { "1D1915", "6E6254", "9A8F7F" }
 local TRIM_GUILD, TRIM_LOCKED = "C9A24A", "9A8B74"
+local ARCHIVED_HEX = "7E6F59"                  -- UX §15.2 "locked"
+local CARD_W, CARD_H, CARD_GAP, LED_CAP = 168, 128, 12, 5
+-- picker state dot per Trust:State (UX §15.2 positive / syncing / danger / locked)
+local STATE_DOT = { CONFIRMED = "6CCB5F", SYNCING = "D9AD33", BEHIND = "E8574A", OFFLINE = ARCHIVED_HEX }
 
 local ROLE_BADGE = {
 	CREATOR       = { glyph = "crown",  hex = "FFD100", key = "ROLELEADER",   text = "Leader" },
@@ -63,13 +66,6 @@ local ROLE_BADGE = {
 local function Colour(value)
 	if value:sub(1, 3) == "prm" or value == "line" then return CommDKP.Theme:Color(value) end
 	return tonumber(value:sub(1, 2), 16) / 255, tonumber(value:sub(3, 4), 16) / 255, tonumber(value:sub(5, 6), 16) / 255, 1
-end
-
-local function SetGlyph(tex, name)
-	local i = GLYPH[name]
-	local x, y = (i % 8) / 8, floor(i / 8) / 8
-	tex:SetTexture(TEX_GLYPHS)
-	tex:SetTexCoord(x, x + 0.125, y, y + 0.125)
 end
 
 local function Rect(tex, host, x, y, w, h)       -- x, y from the host's top-left, y down
@@ -101,24 +97,98 @@ function CB:Entry()
 	return key and S:GetCharEntry(key) or nil
 end
 
+-- Active = membership and team both active; every other known team in the character entry is listed as archived.
+local function IsArchived(team, member)
+	return not (type(member) == "table" and member.state == "active" and team.meta.state == "active")
+end
+
+local function RoleBadge(team)
+	return ROLE_BADGE[PRM.Roles.RoleOf(team, CommDKP:GetPlayerName())] or ROLE_BADGE.RAIDER
+end
+
+-- This character's teams that have a record: { id, team, name (escape-free), archived }, active first, then by name.
+local function ListTeams()
+	local entry = CB:Entry()
+	local list = {}
+	if not entry or type(entry.member) ~= "table" then return list end
+	for id, member in pairs(entry.member) do
+		local team = PRM:ResolveTeam(id)
+		if team and type(team.meta) == "table" then
+			list[#list + 1] = { id = id, team = team, name = W.StripEscapes(team.meta.name), archived = IsArchived(team, member) }
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.archived ~= b.archived then return b.archived end
+		local x, y = a.name:lower(), b.name:lower()
+		if x ~= y then return x < y end
+		return a.id < b.id
+	end)
+	return list
+end
+
+-- AD-40 §5.1: picker rows. Teams sharing a name (case-insensitive) each carry the founder's short name (AC-34.3).
+function CB.Rows()
+	local list, count, rows = ListTeams(), {}, {}
+	for _, t in ipairs(list) do
+		local key = t.name:lower()
+		count[key] = (count[key] or 0) + 1
+	end
+	local ctx = PRM:GetActiveContext()
+	local activeId = PRM:IsPRMContext(ctx) and ctx.teamId or nil
+	for i, t in ipairs(list) do
+		local role = RoleBadge(t.team)
+		local row = { id = t.id, name = t.name, archived = t.archived, selected = t.id == activeId,
+			glyph = role.glyph, glyphHex = role.hex }
+		local founder = t.team.meta.founder
+		if count[t.name:lower()] > 1 and founder ~= nil then
+			founder = W.SafeText(founder)
+			if Ambiguate then founder = Ambiguate(founder, "short") end
+			row.suffix = "(" .. W.StripEscapes(founder) .. ")"
+		end
+		if not t.archived and PRM.Trust then row.dotHex = STATE_DOT[(PRM.Trust:State(t.id))] end
+		rows[i] = row
+	end
+	return rows
+end
+
+-- Q-11 soft cap: a character leads at most LED_CAP active teams. Returns nil, or the refusal text and the row suffix.
+function CB.CreateBlocked()
+	local led = 0
+	for _, t in ipairs(ListTeams()) do
+		if not t.archived and PRM.Roles.RoleOf(t.team, CommDKP:GetPlayerName()) == "CREATOR" then led = led + 1 end
+	end
+	if led < LED_CAP then return nil end
+	return L["PICKERCREATECAP"] or "You already lead 5 teams (5/5). Dissolve or transfer one to create another.",
+		string.format("(%d/%d)", LED_CAP, LED_CAP)
+end
+
+-- AD-40 §5.1 footer / §5.2 cards: kind = "create" | "join". CDKP-035 defines PRM.Dialogs.
+function CB:OpenDialog(kind)
+	if kind == "create" then
+		local why = CB.CreateBlocked()
+		if why then
+			CommDKP:Print(why)
+			return
+		end
+	end
+	local dialogs = PRM.Dialogs
+	local open = dialogs and dialogs[kind == "create" and "OpenCreate" or "OpenJoin"]
+	if open then open(dialogs)
+	else CommDKP:Print(L["PRMDIALOGSOON"] or "Creating and joining teams arrives in the next update.") end
+end
+
+function CB:ClosePicker()
+	local bar = self.f and self.f.ContextBar
+	if bar and bar.Picker then bar.Picker:Close() end
+end
+
 -- AD-40 §3.5: the saved team if it is still known, else the first active team in picker order, else nil.
 function CB:DefaultTeam()
 	local entry = self:Entry()
 	if not entry or type(entry.member) ~= "table" then return nil end
 	if entry.active and PRM:ResolveTeam(entry.active) and entry.member[entry.active] then return entry.active end
-	local list = {}
-	for id, member in pairs(entry.member) do
-		local team = PRM:ResolveTeam(id)
-		if team and type(team.meta) == "table" and team.meta.state == "active"
-			and type(member) == "table" and member.state == "active" then
-			list[#list + 1] = { id = id, name = tostring(team.meta.name or ""):lower() }
-		end
-	end
-	table.sort(list, function(a, b)
-		if a.name ~= b.name then return a.name < b.name end
-		return a.id < b.id
-	end)
-	return list[1] and list[1].id or nil
+	local first = ListTeams()[1]
+	return first and not first.archived and first.id or nil
 end
 
 local function GuildUnavailable()
@@ -370,7 +440,7 @@ function CB.PaintBar(bar)
 	if bar.cdkpWindow.cdkpIsPRM ~= true then return end
 	local archived = bar.cdkpArchived
 	bar.Fill:SetColorTexture(Colour(archived and "1C1916" or "prmBgContextBar"))
-	if archived then bar.Rail:SetColorTexture(CommDKP.Theme:Color("locked"))
+	if archived then bar.Rail:SetColorTexture(Colour(ARCHIVED_HEX))
 	else bar.Rail:SetColorTexture(Colour("prm")) end
 	bar.Hairline:SetColorTexture(Colour("line"))
 end
@@ -394,22 +464,15 @@ function CB:BuildBar(f)
 	bar.Hairline:SetPoint("BOTTOMRIGHT", 0, 0)
 	bar.Hairline:SetHeight(1)
 
-	-- Picker placeholder (34D replaces it): flat, solid 1 px border. Team names are not shown before 34D (AD-40 §1).
-	local picker = CreateFrame("Frame", nil, bar)
+	local picker = W.CreateTeamPicker(bar, {
+		getRows = CB.Rows,
+		onSelect = function(id) CommDKP:SetUIMode("PRM", { teamId = id, persist = true }) end,
+		onCreate = function() CB:OpenDialog("create") end,
+		onJoin = function() CB:OpenDialog("join") end,
+		createBlocked = CB.CreateBlocked,
+	})
 	bar.Picker = picker
-	picker:SetSize(200, 22)
-	picker:SetPoint("TOPLEFT", bar, "TOPLEFT", PICKER_X, -9)     -- 2 rail + 7; 6 + 1 hairline below
-	picker.Border = picker:CreateTexture(nil, "BACKGROUND", nil, 0)
-	picker.Border:SetAllPoints()
-	picker.Border:SetColorTexture(Colour("5A5046"))
-	picker.Fill = picker:CreateTexture(nil, "BACKGROUND", nil, 1)
-	picker.Fill:SetPoint("TOPLEFT", 1, -1)
-	picker.Fill:SetPoint("BOTTOMRIGHT", -1, 1)
-	picker.Fill:SetColorTexture(Colour("1B1714"))
-	picker.Label = W.CreateText(picker, "caption", nil, "LEFT")
-	picker.Label:SetPoint("LEFT", picker, "LEFT", 8, 0)
-	picker.Label:SetPoint("RIGHT", picker, "RIGHT", -8, 0)
-	picker.Label:SetTextColor(Colour("9A8F7F"))
+	picker:SetPoint("LEFT", bar, "TOPLEFT", PICKER_X, -20)       -- controls y 9..31 (2 rail + 7; 6 + 1 hairline below)
 
 	local badge = CreateFrame("Frame", nil, bar)
 	bar.Badge = badge
@@ -444,11 +507,65 @@ function CB:BuildBar(f)
 	CommDKP.Theme:Register(bar, CB.PaintBar)
 end
 
+------------------------------------------------
+-- AD-40 §5.2: two-card empty state (Community Teams with no team)
+------------------------------------------------
+function CB.PaintCard(card)
+	if card.cdkpWindow.cdkpIsPRM ~= true then return end
+	local Theme, over = CommDKP.Theme, card.cdkpOver == true
+	card:SetBackdropColor(unpack(Theme:Kit(over and "prmBgHover" or "bg1", true)))
+	card:SetBackdropBorderColor(Theme:Color(over and "trim" or "trimQuiet"))
+	card.Glyph:SetVertexColor(Theme:Color("gold"))
+end
+
+local function CreateEmptyCard(f, holder, kind, glyph, title, caption)
+	local card = CreateFrame("Button", nil, holder, "BackdropTemplate")
+	card.cdkpWindow = f
+	card:SetSize(CARD_W, CARD_H)
+	CommDKP:ApplyBackdrop(card, "Card")
+	card.Glyph = card:CreateTexture(nil, "ARTWORK")
+	card.Glyph:SetSize(20, 20)
+	card.Glyph:SetPoint("TOP", card, "TOP", 0, -18)
+	SetGlyph(card.Glyph, glyph)
+	card.Title = W.CreateText(card, "heading", title, "CENTER", "gold")
+	card.Title:SetPoint("TOP", card.Glyph, "BOTTOM", 0, -10)
+	card.Title:SetWidth(CARD_W - 16)
+	card.Caption = W.CreateText(card, "caption", caption, "CENTER", "textMuted")
+	card.Caption:SetPoint("TOP", card.Title, "BOTTOM", 0, -8)
+	card.Caption:SetWidth(CARD_W - 24)
+	card:SetScript("OnClick", function() CB:OpenDialog(kind) end)
+	card:SetScript("OnEnter", function(self) self.cdkpOver = true; CB.PaintCard(self) end)
+	card:SetScript("OnLeave", function(self) self.cdkpOver = nil; CB.PaintCard(self) end)
+	CommDKP.Theme:Register(card, CB.PaintCard)
+	return card
+end
+
+function CB:BuildEmpty(f)
+	local holder = CreateFrame("Frame", nil, f)
+	f.EmptyState = holder
+	holder.cdkpNoTint = true                                     -- the cards paint themselves
+	holder:SetPoint("TOPLEFT", f.Body, "TOPLEFT", 14, -52)
+	holder:SetPoint("BOTTOMRIGHT", f.Body, "BOTTOMRIGHT", -14, 14)
+	holder.Title = W.CreateText(holder, "title", L["EMPTYTITLE"] or "You're not on a Community Team yet", "CENTER", "gold")
+	holder.Title:SetPoint("TOP", holder, "TOP", 0, -110)
+	holder.Caption = W.CreateText(holder, "caption",
+		L["EMPTYCAPTION"] or "Create a team for your raid, or join one with a Team Code from its leader.", "CENTER", "textMuted")
+	holder.Caption:SetPoint("TOP", holder.Title, "BOTTOM", 0, -10)
+	holder.Caption:SetWidth(440)
+	local create = CreateEmptyCard(f, holder, "create", "plus", L["EMPTYCREATE"] or "Create a Raid Team",
+		L["EMPTYCREATEDESC"] or "Start your own team and invite your raiders.")
+	local join = CreateEmptyCard(f, holder, "join", "key", L["EMPTYJOIN"] or "Join via Team Code",
+		L["EMPTYJOINDESC"] or "Enter the code a raid leader shared with you.")
+	create:SetPoint("TOPRIGHT", holder, "TOP", -CARD_GAP / 2, -180)   -- the pair stays centred at 1106 and 550
+	join:SetPoint("TOPLEFT", holder, "TOP", CARD_GAP / 2, -180)
+	holder:SetShown(f.cdkpEmpty == true)
+end
+
 -- The team the bar describes: only while the active data context is a team.
 local function ActiveTeam()
 	local ctx = PRM:GetActiveContext()
 	if not PRM:IsPRMContext(ctx) then return nil end
-	return PRM:ResolveTeam(ctx.teamId)
+	return PRM:ResolveTeam(ctx.teamId), ctx.teamId
 end
 
 -- Shows or hides the bar for the window mode, fills it and applies the pip label width rule (R40-4).
@@ -457,20 +574,26 @@ function CB:Layout()
 	local bar = f and f.ContextBar
 	if not bar then return end
 	local empty = f.cdkpEmpty == true
-	local team = not empty and ActiveTeam() or nil
+	local team, teamId
+	if not empty then team, teamId = ActiveTeam() end
 	bar:SetShown(f.cdkpIsPRM == true)
 
-	local archived = team ~= nil and team.meta ~= nil and team.meta.state ~= "active"
+	local entry = self:Entry()
+	local member = teamId and entry and type(entry.member) == "table" and entry.member[teamId]
+	local archived = team ~= nil and team.meta ~= nil and IsArchived(team, member)
 	bar.cdkpArchived = archived
 	CB.PaintBar(bar)
 
-	bar.Picker.Label:SetText(empty and (L["PICKERNOTEAM"] or "No team selected") or "")
+	local named = team ~= nil and team.meta ~= nil
+	bar.Picker:SetTeamState({ name = named and team.meta.name or nil, archived = archived, empty = not named,
+		hasRows = #ListTeams() > 0 })
 	bar.Caption:SetShown(empty)
+	if f.EmptyState then f.EmptyState:SetShown(empty) end
 
 	local badge = bar.Badge
 	badge:SetShown(team ~= nil)
 	if team then
-		local role = ROLE_BADGE[PRM.Roles.RoleOf(team, CommDKP:GetPlayerName())] or ROLE_BADGE.RAIDER
+		local role = RoleBadge(team)
 		SetGlyph(badge.Glyph, role.glyph)
 		badge.Glyph:SetVertexColor(Colour(role.hex))
 		badge.Text:SetText(L[role.key] or role.text)
@@ -552,6 +675,7 @@ local function OnWindowHide()
 		CB.ticker:Cancel()
 		CB.ticker = nil
 	end
+	CB:ClosePicker()
 	CB:HideIntro()
 end
 
@@ -560,6 +684,7 @@ function CB:Build(f)
 	self.f = f
 	self:BuildTabs(f)
 	self:BuildBar(f)
+	self:BuildEmpty(f)
 	f:HookScript("OnShow", OnWindowShow)
 	f:HookScript("OnHide", OnWindowHide)
 	self:Refresh()
@@ -579,7 +704,7 @@ function CommDKP:SetUIMode(mode, opts)
 		local id = opts.teamId or CB:DefaultTeam()               -- entry.active if the team record exists, else nil
 		ctx = id and PRM:TeamContext(id) or nil
 	end
-	W.CloseLists(1); if CB.ClosePicker then CB:ClosePicker() end -- A-U4: mode switch closes the picker
+	W.CloseLists(1); CB:ClosePicker()                            -- A-U4: mode switch closes the picker
 	if ctx then
 		local ok, why = PRM:SwitchContext(ctx, { persist = opts.persist ~= false })
 		if not ok and why ~= "same" then return false, why end

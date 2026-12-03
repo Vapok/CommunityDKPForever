@@ -41,6 +41,24 @@ local function IsMaxBidMode(modes)
   return modes.mode == "Minimum Bid Values" or (modes.mode == "Zero Sum" and modes.ZeroSumBidType == "Minimum Bid")
 end
 
+-- FOR<key>SLOT locale suffixes, in SlotBox order
+local MIN_BID_SLOT_KEYS = { "HEAD", "NECK", "SHOULDER", "BACK", "CHEST", "WRIST", "HAND", "WAIST", "LEG",
+  "FEET", "FINGER", "TRINKET", "ONEHAND", "TWOHAND", "OFFHAND", "RANGE", "OTHER" }
+
+-- AD-44 §6.1 R-44A.2: the Min Bid card title and slot tooltips follow the mode and cost type of the viewed context
+local function PaintMinBidLabels(card, modes)
+  local title, prefix = L["DEFAULTITEMCOSTS"], L["DKPPRICE"]
+  if modes.mode == "Minimum Bid Values" then
+    title, prefix = L["DEFAULTMINBIDVALUES"], L["MINIMUMBID"]
+  elseif modes.costvalue == "Percent" then
+    prefix = L["PERCENTCOST"]
+  end
+  card.description:SetText("|CFFcca600"..title.."|r")
+  for i, key in ipairs(MIN_BID_SLOT_KEYS) do
+    card.SlotBox[i].tooltipDescription = prefix.." "..L["FOR"..key.."SLOT"]
+  end
+end
+
 local function DrawPercFrame(box)
   --% signs for both bid cards; ApplyOptionsContext shows them when costs are percent
   CommDKP.ConfigTab4.DefaultMinBids.SlotBox[box].perc = W.CreateText(CommDKP.ConfigTab4.DefaultMinBids.SlotBox[box], "body", nil, "LEFT", "textMuted")
@@ -157,6 +175,8 @@ function CommDKP:ApplyOptionsContext()
   if not showMax then
     for i = 1, 17 do DropFocus(maxBoxes[i]) end
   end
+
+  PaintMinBidLabels(tab4.DefaultMinBids, modes)
 
   for i = 1, 17 do
     minBoxes[i].perc:SetShown(percent)
@@ -662,116 +682,73 @@ function CommDKP:Options()
         SlotGridPoint(CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i], minBody, i)   -- §12.3.5: 3 columns x 6 rows
       end
 
-      local prefix;
-      if core.DB.modes.mode == "Minimum Bid Values" then
-        prefix = L["MINIMUMBID"];
-        CommDKP.ConfigTab4.DefaultMinBids.description:SetText("|CFFcca600"..L["DEFAULTMINBIDVALUES"].."|r");
-      elseif core.DB.modes.mode == "Static Item Values" then
-        CommDKP.ConfigTab4.DefaultMinBids.description:SetText("|CFFcca600"..L["DEFAULTITEMCOSTS"].."|r");
-        if core.DB.modes.costvalue == "Integer" then
-          prefix = L["DKPPRICE"]
-        elseif core.DB.modes.costvalue == "Percent" then
-          prefix = L["PERCENTCOST"]
-        end
-      elseif core.DB.modes.mode == "Roll Based Bidding" then
-        CommDKP.ConfigTab4.DefaultMinBids.description:SetText("|CFFcca600"..L["DEFAULTITEMCOSTS"].."|r");
-        if core.DB.modes.costvalue == "Integer" then
-          prefix = L["DKPPRICE"]
-        elseif core.DB.modes.costvalue == "Percent" then
-          prefix = L["PERCENTCOST"]
-        end
-      elseif core.DB.modes.mode == "Zero Sum" then
-        CommDKP.ConfigTab4.DefaultMinBids.description:SetText("|CFFcca600"..L["DEFAULTITEMCOSTS"].."|r");
-        if core.DB.modes.costvalue == "Integer" then
-          prefix = L["DKPPRICE"]
-        elseif core.DB.modes.costvalue == "Percent" then
-          prefix = L["PERCENTCOST"]
-        end
-      end
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[1].Header:SetText(L["HEAD"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[1]:SetText(core.DB.MinBidBySlot.Head)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[1].tooltipText = L["HEAD"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[1].tooltipDescription = prefix.." "..L["FORHEADSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[2].Header:SetText(L["NECK"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[2]:SetText(core.DB.MinBidBySlot.Neck)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[2].tooltipText = L["NECK"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[2].tooltipDescription = prefix.." "..L["FORNECKSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[3].Header:SetText(L["SHOULDERS"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[3]:SetText(core.DB.MinBidBySlot.Shoulders)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[3].tooltipText = L["SHOULDERS"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[3].tooltipDescription = prefix.." "..L["FORSHOULDERSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[4].Header:SetText(L["CLOAK"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[4]:SetText(core.DB.MinBidBySlot.Cloak)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[4].tooltipText = L["CLOAK"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[4].tooltipDescription = prefix.." "..L["FORBACKSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[5].Header:SetText(L["CHEST"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[5]:SetText(core.DB.MinBidBySlot.Chest)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[5].tooltipText = L["CHEST"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[5].tooltipDescription = prefix.." "..L["FORCHESTSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[6].Header:SetText(L["BRACERS"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[6]:SetText(core.DB.MinBidBySlot.Bracers)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[6].tooltipText = L["BRACERS"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[6].tooltipDescription = prefix.." "..L["FORWRISTSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[7].Header:SetText(L["HANDS"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[7]:SetText(core.DB.MinBidBySlot.Hands)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[7].tooltipText = L["HANDS"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[7].tooltipDescription = prefix.." "..L["FORHANDSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[8].Header:SetText(L["BELT"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[8]:SetText(core.DB.MinBidBySlot.Belt)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[8].tooltipText = L["BELT"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[8].tooltipDescription = prefix.." "..L["FORWAISTSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[9].Header:SetText(L["LEGS"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[9]:SetText(core.DB.MinBidBySlot.Legs)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[9].tooltipText = L["LEGS"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[9].tooltipDescription = prefix.." "..L["FORLEGSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[10].Header:SetText(L["BOOTS"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[10]:SetText(core.DB.MinBidBySlot.Boots)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[10].tooltipText = L["BOOTS"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[10].tooltipDescription = prefix.." "..L["FORFEETSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[11].Header:SetText(L["RINGS"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[11]:SetText(core.DB.MinBidBySlot.Ring)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[11].tooltipText = L["RINGS"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[11].tooltipDescription = prefix.." "..L["FORFINGERSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[12].Header:SetText(L["TRINKET"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[12]:SetText(core.DB.MinBidBySlot.Trinket)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[12].tooltipText = L["TRINKET"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[12].tooltipDescription = prefix.." "..L["FORTRINKETSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[13].Header:SetText(L["ONEHANDED"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[13]:SetText(core.DB.MinBidBySlot.OneHanded)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[13].tooltipText = L["ONEHANDEDWEAPONS"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[13].tooltipDescription = prefix.." "..L["FORONEHANDSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[14].Header:SetText(L["TWOHANDED"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[14]:SetText(core.DB.MinBidBySlot.TwoHanded)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[14].tooltipText = L["TWOHANDEDWEAPONS"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[14].tooltipDescription = prefix.." "..L["FORTWOHANDSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[15].Header:SetText(L["OFFHAND"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[15]:SetText(core.DB.MinBidBySlot.OffHand)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[15].tooltipText = L["OFFHANDITEMS"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[15].tooltipDescription = prefix.." "..L["FOROFFHANDSLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[16].Header:SetText(L["RANGE"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[16]:SetText(core.DB.MinBidBySlot.Range)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[16].tooltipText = L["RANGE"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[16].tooltipDescription = prefix.." "..L["FORRANGESLOT"]
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17].Header:SetText(L["OTHER"]..": ")
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17]:SetText(core.DB.MinBidBySlot.Other)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17].tooltipText = L["OTHER"]
-      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17].tooltipDescription = prefix.." "..L["FOROTHERSLOT"]
 
       -- Broadcast Minimum Bids Button
       CommDKP.ConfigTab4.BroadcastMinBids = self:CreateButton("TOP", CommDKP.ConfigTab4, "BOTTOM", 30, 30, L["BCASTVALUES"]);
@@ -1463,10 +1440,17 @@ function CommDKP:Options()
     end
     
     SaveSettings()
-    if CommDKP:CanManage("settings.edit") and (CommDKP.PRM.routing or IsInGuild()) then
-      CommDKP.Sync:SendData("CommDKPDKPModes", { core.DB.modes, core.DB.DKPBonus, core.DB.raiders })
+    if CommDKP.PRM.routing then
+      -- AD-44 §5.4: a Community Team records what changed; a failed record reports itself instead of "saved"
+      if CommDKP.PRM.Ops:RecordSettingsDiff(CommDKP.PRM:GetExecContext().teamId) then
+        CommDKP:Print(L["DEFAULTSETSAVED"])
+      end
+    else
+      if CommDKP:CanManage("settings.edit") and IsInGuild() then
+        CommDKP.Sync:SendData("CommDKPDKPModes", { core.DB.modes, core.DB.DKPBonus, core.DB.raiders })
+      end
+      CommDKP:Print(L["DEFAULTSETSAVED"])
     end
-    CommDKP:Print(L["DEFAULTSETSAVED"])
   end)
 
   -- Chatframe Selection 
@@ -1752,4 +1736,11 @@ function CommDKP:Options()
   tab4.cdkpRestack = Restack
   CommDKP:ApplyOptionsContext()
 
+  -- Q-44.1 (AD-44 §5.4): closing the main window records Community Team edits committed here but never saved
+  if CommDKP.UIConfig then
+    CommDKP.UIConfig:HookScript("OnHide", function()
+      local PRM = CommDKP.PRM
+      if PRM and PRM.Ops then PRM.Ops:RecordPendingSettings() end
+    end)
+  end
 end

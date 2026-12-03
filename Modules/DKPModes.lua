@@ -4,6 +4,44 @@ local CommDKP = core.CommDKP;
 local L = core.L;
 local W = CommDKP.Widgets
 
+-- The teamId of a Community Team context, else nil.
+local function EditTeam(ctx)
+	if CommDKP.PRM:IsPRMContext(ctx) then return ctx.teamId end
+	return nil
+end
+
+local function ReadRollBoxes(f, rolls)
+	rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
+	rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()
+	rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
+end
+
+local function RollsInvalid(rolls)
+	return (rolls.min > rolls.max and rolls.max ~= 0 and rolls.UserPerc == false)
+		or (rolls.UsePerc and (rolls.min < 0 or rolls.max > 100 or rolls.min > rolls.max))
+end
+
+-- AD-44 §5.4: the window is moving off teamId while open. Its roll boxes still show that team, so they are written
+-- back there before the record. A switch cannot be refused here, so invalid roll bounds give way to the recorded ones.
+local function RecordLeftTeam(f, teamId)
+	local PRM = CommDKP.PRM
+	local ctx = PRM:TeamContext(teamId)
+	if not (ctx and CommDKP:CanManage("settings.edit", nil, ctx)) then return end
+	PRM:WithContext(ctx, function()
+		local rolls = core.DB.modes.rolls
+		local typed = { UsePerc = rolls.UsePerc, UserPerc = rolls.UserPerc }
+		ReadRollBoxes(f, typed)
+		if not RollsInvalid(typed) then
+			ReadRollBoxes(f, rolls)
+			return
+		end
+		local base = PRM.Ops:RecordedSettings(teamId)
+		local good = base and base.modes and base.modes.rolls
+		if good then rolls.min, rolls.max, rolls.AddToMax = good.min, good.max, good.AddToMax end
+	end)
+	PRM.Ops:RecordSettingsDiff(teamId)
+end
+
 function CommDKP:ToggleDKPModesWindow()
 	if CommDKP:CanManage("settings.edit") then
 		if not core.ModesWindow then
@@ -14,6 +52,7 @@ function CommDKP:ToggleDKPModesWindow()
 			CommDKP:DKPModes_Misc()
 		end
 	 	core.ModesWindow:SetShown(not core.ModesWindow:IsShown())
+		if core.ModesWindow:IsShown() then core.ModesWindow.cdkpEditTeam = EditTeam(CommDKP.PRM:GetActiveContext()) end   -- AD-44 §5.4
 		if core.ModesWindow:IsShown() then CommDKP:FocusWindow(core.ModesWindow) end   -- UX §9.1.4: floater strata
 		if core.BiddingWindow then core.BiddingWindow:SetFrameLevel(6) end
 		if CommDKP.UIConfig then CommDKP.UIConfig:SetFrameLevel(2) end
@@ -130,11 +169,9 @@ function CommDKP:DKPModesFrame_Create()
 	f:Hide()
 
 	f:SetScript("OnHide", function()
-		core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-		core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()
-		core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
+		ReadRollBoxes(f, core.DB.modes.rolls)
 
-		if (core.DB.modes.rolls.min > core.DB.modes.rolls.max and core.DB.modes.rolls.max ~= 0 and core.DB.modes.rolls.UserPerc == false) or (core.DB.modes.rolls.UsePerc and (core.DB.modes.rolls.min < 0 or core.DB.modes.rolls.max > 100 or core.DB.modes.rolls.min > core.DB.modes.rolls.max)) then
+		if RollsInvalid(core.DB.modes.rolls) then
 			StaticPopupDialogs["NOTIFY_ROLLS"] = {
 				text = "|CFFFF0000"..L["WARNING"].."|r: "..L["INVALIDROLLPARAM"],
 				button1 = L["OK"],
@@ -149,6 +186,11 @@ function CommDKP:DKPModesFrame_Create()
 			f:Show()
 			return;
 		end
+
+		-- AD-44 §5.4: record this team's edits. Still "shown" means only a parent was hidden: the edit goes on.
+		local team = f.cdkpEditTeam
+		if not f:IsShown() then f.cdkpEditTeam = nil end
+		if team then CommDKP.PRM.Ops:RecordSettingsDiff(team) end
 	end)
 	CommDKP:RegisterFloater(f)   -- UX §10.1.3: after SetScript("OnHide"/"OnMouseDown") so the registry hooks survive
 
@@ -161,7 +203,11 @@ function CommDKP:DKPModesFrame_Create()
 	W.BindWindowTeam(f, function() return CommDKP.PRM:GetActiveContext() end, {
 		clickable = true,
 		onPaint = PaintScopeNote,
-		onCtxChange = function() CommDKP:RefreshModesWindow() end,
+		onCtxChange = function(_, _, new)
+			if f.cdkpEditTeam then RecordLeftTeam(f, f.cdkpEditTeam) end    -- before the boxes are refilled
+			CommDKP:RefreshModesWindow()
+			f.cdkpEditTeam = f:IsShown() and EditTeam(new) or nil
+		end,
 	})
 	return f;
 end

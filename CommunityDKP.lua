@@ -344,6 +344,7 @@ function CommDKP:SetWorkspaceShown(shown)
 	f:SetWidth(core.ShowState and W_EXPANDED or W_COLLAPSED)
 	if f.TabMenu then f.TabMenu:SetShown(core.ShowState and not f.cdkpEmpty) end   -- AD-40 R40-1: never in the empty state
 	for i, tab in ipairs(f.SideTabs or {}) do tab:cdkpSetSelected(core.ShowState and i == f.activeTab) end
+	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Layout() end   -- AD-40 R40-4: width rule
 end
 
 -- AD-40 §2.3 (CDKP-034): Guild / Community Teams window chrome. opts = { empty = bool } (PRM with no team, R40-1).
@@ -421,21 +422,22 @@ function CommDKP:UpdateGuildUIState(force)
 	for _, i in ipairs({ 1, 4, 5, 6, 7 }) do               -- AD-40 §2.3: always visible; re-shown after the empty state
 		if f.SideTabs[i] then f.SideTabs[i]:SetShown(true) end
 	end
-	if t2 then t2:SetShown(officer) end
-	if t3 then t3:SetShown(officer) end
+	local keep = core.GuildLossPending == true and core.GuildLossWasOfficer == true   -- AD-40 §3.7: end/cancel reachable
+	if t2 then t2:SetShown(officer or keep) end
+	if t3 then t3:SetShown(officer or keep) end
 	if f.cdkpEmpty then                                    -- AD-40 R40-1: Community Teams with no team has no rail
 		for _, tab in ipairs(f.SideTabs) do tab:Hide() end
 	end
 	CommDKP:StackSideTabs(f, f.SideTabs, CommDKP:SideTabTop(f))   -- UX §11.1.4: close/open the gap both ways
 	-- 2) active tab became hidden -> Filters, without changing expanded/collapsed state
-	if not officer and (f.activeTab == 2 or f.activeTab == 3) then
+	if not (officer or keep) and (f.activeTab == 2 or f.activeTab == 3) then
 		local wasExpanded = core.ShowState
 		CommDKP:SelectSideTab(1, true)
 		if not wasExpanded then CommDKP:SetWorkspaceShown(false) end
 	end
 	-- 3) Roster header notice (BR-13.2.1-13.2.3); NOTINGUILDNOTICE, never NOTINGUILD (bucket sentinel, AD-20.1.3 #5)
 	if f.RosterCard then
-		local show = core.GuildStateReady and not inGuild
+		local show = core.GuildLossPending == true           -- AD-40 §3.7: only during the /gquit wait (BR-34.12)
 		f.RosterCard:SetNote(show and (L["NOTINGUILDNOTICE"] or NOTINGUILD_TEXT) or "")
 		local note = f.RosterCard.Header and f.RosterCard.Header.Note
 		local pal = core.Palette or (core.Palettes and core.Palettes.Forever) or {}
@@ -444,6 +446,7 @@ function CommDKP:UpdateGuildUIState(force)
 	end
 	-- 4) PM-13.3: an open DKP Modes window (officer writes/broadcasts) closes on demotion / leaving the guild
 	if not officer and core.ModesWindow and core.ModesWindow:IsShown() then core.ModesWindow:Hide() end
+	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Refresh() end   -- AD-40 §3.7 step 5
 end
 
 -- AD-20.2.4: trailing ~1 s debounce for guild events (same pattern as QueueTalentRefresh).
@@ -500,6 +503,7 @@ function CommDKP:CreateMenu()
 	f.PRMTitle:SetPoint("TOPLEFT", f, "TOPLEFT", 4, -1); f.PRMTitle:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -1); f.PRMTitle:SetHeight(22)
 	f.PRMBg:Hide(); f.PRMTitle:Hide()
 	if CommDKP.Theme then CommDKP.Theme:Register(f, CommDKP.PaintMainWindow) end
+	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Build(f) end   -- AD-40 §3: mode tabs, Context Bar
 
 	-- AD-19.2 (012d) (f) / UX §13.4.4 / BR-12.7: borderless 16x16 Change Log glyph just left of [X].
 	-- Toggles the on-demand Change Log; never writes HideChangeLogs.

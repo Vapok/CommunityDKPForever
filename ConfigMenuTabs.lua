@@ -54,7 +54,7 @@ end
 ---------------------------------------
 -- UX §11.1.4 / §11.3.3: right-edge icon side-tabs (supersede the §9 bottom tabs and the legacy XML tab
 -- template). CommDKP:SetTabs keeps its signature and return values, so both callers
--- (ConfigMenuTabs: 7 panes, DKPModesFrame_Create: 2 panes) and every _G[frameName.."Tab"..i] lookup still work.
+-- (ConfigMenuTabs: 8 panes, DKPModesFrame_Create: 2 panes) and every _G[frameName.."Tab"..i] lookup still work.
 -- Optional fields on `frame` (set by the caller before SetTabs):
 --   frame.sideTabHost   frame whose right edge carries the tabs (default: frame itself)
 --   frame.sideTabIcons  { [i] = { iconPath, fallbackPath, ... } }
@@ -64,7 +64,7 @@ end
 ---------------------------------------
 local SIDE_TAB_TOP = -42                 -- first tab 18 px below the 24 px title bar (resolved by CommDKP:SideTabTop, AD-40)
 
--- §11.1.4 icon table for the main window (index = ConfigTab1..7, NOT rail position; rail order: MAIN_SIDE_TAB_ORDER).
+-- §11.1.4 icon table for the main window (index = ConfigTab1..8, NOT rail position; rail order: MAIN_SIDE_TAB_ORDER).
 -- Titles come from the SetTabs varargs.
 local SIDE_TAB_ICONS = {
 	{ "Interface\\Icons\\INV_Misc_Spyglass_03", "Interface\\Icons\\Ability_Spy" },                -- 1 Filters
@@ -74,12 +74,13 @@ local SIDE_TAB_ICONS = {
 	{ "Interface\\Icons\\INV_Misc_Bag_10", "Interface\\Icons\\INV_Box_02" },                       -- 5 Loot History
 	{ "Interface\\Icons\\INV_Misc_Book_09", "Interface\\Icons\\INV_Scroll_03" },                   -- 6 DKP History
 	{ "Interface\\Icons\\INV_Misc_Coin_01", "Interface\\Icons\\INV_Misc_Coin_03" },                -- 7 Pricing (CDKP-023: + fallback)
+	{ "Interface\\AddOns\\CommunityDKPForever\\Media\\Textures\\cdkp-tab-manage-team", "Interface\\Icons\\INV_BannerPVP_02", "Interface\\Icons\\INV_Shirt_GuildTabard_01" },   -- 8 Manage Team (AD-44 §2.1, UX §16.3)
 }
 CommDKP.SideTabIcons = SIDE_TAB_ICONS
 
 -- AD-31 (CDKP-023): main-window rail order, top to bottom, as ConfigTab indexes:
--- Filters, Manage DKP Roster (3), Adjust DKP (2), Options, Loot History, DKP History, Pricing.
-local MAIN_SIDE_TAB_ORDER = { 1, 3, 2, 4, 5, 6, 7 }
+-- Filters, Manage Team (8, AD-44 §2.1), Manage DKP Roster (3), Adjust DKP (2), Options, Loot History, DKP History, Pricing.
+local MAIN_SIDE_TAB_ORDER = { 1, 8, 3, 2, 4, 5, 6, 7 }
 CommDKP.MainSideTabOrder = MAIN_SIDE_TAB_ORDER   -- read-only; exported for H133
 
 -- Pane switch shared by both tab hosts: shows pane `id` in frame.ScrollFrame, hides the previous one,
@@ -94,7 +95,7 @@ function CommDKP:ShowTabPane(frame, id)
 	if sf.UpdateRail then
 		-- §12.2.8: the kit rail shows itself only while the pane overflows (refreshed after the child swap below).
 	elseif sf.ScrollBar then
-		if id > 4 and id ~= 7 then
+		if (id == 5 or id == 6) then
 			sf.ScrollBar:Show()
 		elseif id == 4 and core.IsOfficer == true then
 			sf.ScrollBar:Show()
@@ -103,13 +104,15 @@ function CommDKP:ShowTabPane(frame, id)
 		end
 	end
 
-	if frame.numTabs == 7 then                             -- history panes only exist in the main window
+	if frame.cdkpIsMain == true then                       -- history panes only exist in the main window
 		if id == 5 then
 			CommDKP:LootHistory_Update(L["NOFILTER"]);
 		elseif id == 6 then
 			CommDKP:DKPHistory_Update(true)
 		elseif id == 7 then
 			CommDKP:RefreshPriceTable() -- AD-25.2.8: Pricing always reflects MinBids on show (keeps offset)
+		elseif id == 8 then
+			if CommDKP.PRM and CommDKP.PRM.TeamTab then CommDKP.PRM.TeamTab:Refresh() end   -- AD-44 §2.1
 		end
 	end
 
@@ -299,14 +302,18 @@ function CommDKP:ConfigMenuTabs()
 	menu.ScrollBar:SetPoint("BOTTOMRIGHT", menu.ScrollFrame, "BOTTOMRIGHT", -4, 0)
 	menu.ScrollBar:SetFrameLevel(menu.ScrollFrame:GetFrameLevel() + 20)   -- above the cards in the pane
 
-	-- UX §11.1.4: the 7 side-tabs hang off UIConfig's right edge (always visible, also when collapsed).
+	-- UX §11.1.4: the 8 side-tabs hang off UIConfig's right edge (always visible, also when collapsed).
 	menu.sideTabHost = CommDKP.UIConfig
 	menu.sideTabIcons = SIDE_TAB_ICONS
 	CommDKP.UIConfig.sideTabOrder = MAIN_SIDE_TAB_ORDER                      -- AD-31: rail order (host-level; UpdateGuildUIState re-uses it)
 	menu.onSideTabClick = function(i) return CommDKP:SelectSideTab(i) end   -- false = active-tab no-op (BR-12.4)
 
+	menu.cdkpIsMain = true                                                   -- AD-44 §2.1: marks the main-window tab host
+
 	-- §12.3: every pane is 548 x 482 of scroll-region content (cards are pane-relative; Options grows its own height).
-	CommDKP.ConfigTab1, CommDKP.ConfigTab2, CommDKP.ConfigTab3, CommDKP.ConfigTab4, CommDKP.ConfigTab5, CommDKP.ConfigTab6, CommDKP.ConfigTab7 = CommDKP:SetTabs(menu, 7, 548, 482, L["FILTERS"], L["ADJUSTDKP"], L["MANAGEDKPROSTER"], L["OPTIONS"], L["LOOTHISTORY"], L["DKPHISTORY"], L["PRICETAB"]);
+	CommDKP.ConfigTab1, CommDKP.ConfigTab2, CommDKP.ConfigTab3, CommDKP.ConfigTab4, CommDKP.ConfigTab5, CommDKP.ConfigTab6, CommDKP.ConfigTab7, CommDKP.ConfigTab8 = CommDKP:SetTabs(menu, 8, 548, 482, L["FILTERS"], L["ADJUSTDKP"], L["MANAGEDKPROSTER"], L["OPTIONS"], L["LOOTHISTORY"], L["DKPHISTORY"], L["PRICETAB"], L["MANAGETEAM"]);
+	local TeamTab = CommDKP.PRM and CommDKP.PRM.TeamTab
+	if TeamTab and TeamTab.AttachTeam then TeamTab:AttachTeam(CommDKP.ConfigTab8) end   -- AD-44 §2.4
 	CommDKP.UIConfig.activeTab = 1
 	menu.HeaderText:SetText(L["FILTERS"])
 

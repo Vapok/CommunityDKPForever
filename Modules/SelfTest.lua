@@ -180,7 +180,8 @@ local spec = {
   { "Main UI constructed", function()
       if not CommDKP.UIConfig then return false, "missing CommDKP.UIConfig" end
       if not CommDKP.UIConfig.TabMenu then return false, "missing CommDKP.UIConfig.TabMenu" end
-      for i = 1, 7 do
+      local tabs = CommDKP.UIConfig.SideTabs
+      for i = 1, tabs and #tabs or 7 do                    -- AD-44 §2.5: one pane per side tab (at least the 7 base panes)
         if not CommDKP["ConfigTab" .. i] then return false, "missing CommDKP.ConfigTab" .. i end
       end
       return true, ""

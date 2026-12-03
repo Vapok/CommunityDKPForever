@@ -330,6 +330,7 @@ core.L = {
   MAINGUISIZE = "Main GUI Size",
   MANAGE = "Manage",
   MANAGEDKPROSTER = "Manage DKP Roster",
+  MANAGETEAM = "Manage Team",
   MANAGECORELIST = "Manage Core Raider List",
   MANAGEDKP = "Manage DKP Listings",
   MANAGELISTS = "Manage Lists",

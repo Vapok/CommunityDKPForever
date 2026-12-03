@@ -593,7 +593,9 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		if core.IsOfficer then
 
 			arg1 = strlower(arg1)
-			if (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "！dkp") == 1) then
+			if core.StandbyActive and string.find(arg1, "!standby") == 1 and CommDKP.PRM and CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetExecContext()) then
+				CommDKP_Standby_Handler(arg1, ...)		-- AD-43 §7A.1 K-1: a team opt-in is heard during an auction
+			elseif (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "！dkp") == 1) then
 				CommDKP_CHAT_MSG_WHISPER(arg1, ...)
 			elseif string.find(arg1, "!standby") == 1 and core.StandbyActive then
 				CommDKP_Standby_Handler(arg1, ...)

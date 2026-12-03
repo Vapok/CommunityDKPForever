@@ -271,6 +271,10 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
       end
       dkp = tonumber(CommDKP:GetPlayerDKP(name))
       if not dkp then    -- exits function if player is not on the DKP list
+        -- AD-43 §6.1 (BR-37.3): officers are asked about an unlisted group member; may send NOROSTER, never an op
+        if inTeam and cmd ~= "cancel" and PRM.Raid and core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx) then
+          PRM.Raid:NoteNotOnRoster(core.AuctionCtx.teamId, name)
+        end
         CommDKP:SendChat(L["INVALIDPLAYER"], "WHISPER", nil, name)
         return
       end
@@ -1504,6 +1508,112 @@ end
 local function PaintRaidStrips(f, ctx)
   f.MismatchBand:Update(ctx)
   f.FooterOffer:Update()
+  f.NotOnRoster:Update()                       -- after the footer: it sits on top of it
+end
+
+-- AD-43 §6.2: group members who sent !bid and are not on the auction team's roster. Shown only in a Community Team
+-- auction, to a viewer who may edit that roster; it sits at the bottom of the window, above the held switch offer.
+local NOR_H, NOR_GROW = 24, 28
+
+local function NotOnRosterPending()
+  local PRM, ctx = CommDKP.PRM, core.AuctionCtx
+  if not (PRM and PRM.Raid and ctx and PRM:IsPRMContext(ctx)) then return nil end
+  if not CommDKP:CanManage("roster.edit", nil, ctx) then return nil end
+  local list = PRM.Raid:NotOnRoster(ctx.teamId)
+  if #list == 0 then return nil end
+  return list, ctx.teamId
+end
+
+local function PaintNotOnRoster(strip)
+  local Theme = CommDKP.Theme
+  strip.Fill:SetColorTexture(unpack(Theme:Kit("bg2", W.InPRMWindow(strip))))
+  strip.Rail:SetColorTexture(Theme:Color("warning"))
+  strip.Glyph:SetVertexColor(Theme:Color("warning"))
+end
+
+local function CreateNotOnRosterStrip(f)
+  local strip = CreateFrame("Frame", nil, f)
+  strip:SetHeight(NOR_H)
+  local base = f.Content or f
+  if strip.SetFrameLevel and base.GetFrameLevel then strip:SetFrameLevel((base:GetFrameLevel() or 0) + 8) end
+  strip.cdkpNoTint = true
+  strip.Fill = strip:CreateTexture(nil, "BACKGROUND")
+  strip.Fill:SetAllPoints()
+  strip.Rail = strip:CreateTexture(nil, "BORDER")
+  strip.Rail:SetPoint("TOPLEFT")
+  strip.Rail:SetPoint("BOTTOMLEFT")
+  strip.Rail:SetWidth(3)
+  strip.Glyph = strip:CreateTexture(nil, "ARTWORK")
+  strip.Glyph:SetSize(12, 12)
+  strip.Glyph:SetPoint("LEFT", strip, "LEFT", 8, 0)
+
+  local function Single()                      -- the one pending entry the two buttons speak for
+    local list, teamId = NotOnRosterPending()
+    if list and #list == 1 then return list[1], teamId end
+  end
+  strip.Add = W.CreateButton(strip, L["NOROSTER_ADD"] or "Add to Roster", function()
+    local entry, teamId = Single()
+    if entry then CommDKP.PRM.Toasts:AddNotOnRoster(teamId, entry.name, entry.cl) end
+    strip:Update()
+  end, { tone = "primary", width = 96 })
+  strip.Ignore = W.CreateButton(strip, L["NOROSTER_IGNORE"] or "Ignore", function()
+    local entry, teamId = Single()
+    if entry then CommDKP.PRM.Raid:IgnoreNotOnRoster(teamId, entry.name) end
+    strip:Update()
+  end, { width = 60 })
+  strip.Review = W.CreateButton(strip, L["NOROSTER_REVIEW"] or "Review", function()
+    local _, teamId = NotOnRosterPending()
+    if teamId then CommDKP.PRM.Toasts:OpenNotOnRosterReview(strip, teamId) end
+  end, { width = 70 })
+  strip.Add:SetHeight(18)
+  strip.Ignore:SetHeight(18)
+  strip.Review:SetHeight(18)
+  strip.Ignore:SetPoint("RIGHT", strip, "RIGHT", -6, 0)
+  strip.Add:SetPoint("RIGHT", strip.Ignore, "LEFT", -4, 0)
+  strip.Review:SetPoint("RIGHT", strip, "RIGHT", -6, 0)
+
+  strip.Text = W.CreateText(strip, "caption", nil, "LEFT", "text")
+  if strip.Text.SetWordWrap then strip.Text:SetWordWrap(false) end
+
+  function strip:Update()
+    local list = NotOnRosterPending()
+    if not list then
+      self:Hide()
+      return W.GrowWindow(f, "notroster", 0, 0)
+    end
+    local footer = f.FooterOffer
+    self:ClearAllPoints()
+    if footer.cdkpShown then
+      self:SetPoint("BOTTOMLEFT", footer, "TOPLEFT", 0, 4)
+      self:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", 0, 4)
+    else
+      self:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 12)
+      self:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 12)
+    end
+    local one = #list == 1
+    self.Add:SetShown(one)
+    self.Ignore:SetShown(one)
+    self.Review:SetShown(not one)
+    self.Text:ClearAllPoints()
+    self.Text:SetPoint("LEFT", self.Glyph, "RIGHT", 5, 0)
+    self.Text:SetPoint("RIGHT", one and self.Add or self.Review, "LEFT", -6, 0)
+    local text
+    if one then
+      text = (L["NOROSTER_ONE"] or "%s bid via !bid (not on roster)"):format(W.StripEscapes(list[1].name))
+    else
+      text = (L["NOROSTER_MANY"] or "%d bidders not on roster"):format(#list)
+    end
+    self.Text:SetText(W.SafeText(text))
+    W.SetGlyph(self.Glyph, "bidwave")
+    PaintNotOnRoster(self)
+    self:Show()
+    W.GrowWindow(f, "notroster", 0, NOR_GROW)
+  end
+  strip:Hide()
+  if CommDKP.Theme then
+    CommDKP.Theme:Register(strip, function(self) if self:IsShown() then PaintNotOnRoster(self) end end)
+  end
+  return strip
 end
 
 local function BindRaidContext(f)
@@ -1512,6 +1622,7 @@ local function BindRaidContext(f)
   f.MismatchBand:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -30)
   f.MismatchBand.onToggle = function(shown) W.GrowWindow(f, "band", shown and 26 or 0, 0) end
   f.FooterOffer = W.CreateFooterOffer(f)
+  f.NotOnRoster = CreateNotOnRosterStrip(f)  -- AD-43 §6.2; the window's own Raid listener repaints it (onPaint)
   W.BindWindowTeam(f, function() return core.AuctionCtx end, { onPaint = PaintRaidStrips })
 end
 

@@ -266,13 +266,27 @@ function Trust:Snapshot(team, rv)
 	return entry.snaps[rv]
 end
 
--- My officer flag follows the new roles when the team whose roles changed is the one being worked in.
-local function RefreshMyRole(teamId)
+-- The context of teamId if it is the team being worked in, else nil.
+local function WorkingContext(teamId)
 	local ctx = PRM:TeamContext(teamId)
-	if not (ctx and PRM.routing and PRM:SameContext(ctx, PRM:GetExecContext())) then return end
-	local was = core.IsOfficer
+	if not (ctx and PRM.routing and PRM:SameContext(ctx, PRM:GetExecContext())) then return nil end
+	return ctx
+end
+
+-- AD-44 §3.4: the rights the main window and Options are drawn from. nil unless teamId is being worked in.
+local function RoleSignature(teamId)
+	if not WorkingContext(teamId) then return nil end
+	local function May(action) return CommDKP.CanManage ~= nil and CommDKP:CanManage(action) == true end
+	return (May("settings.edit") and "S" or "") .. (May("roster.edit") and "R" or "") .. (core.IsOfficer and "O" or "")
+end
+
+-- My officer flag follows the new roles when the team whose roles changed is the one being worked in. before is the
+-- signature taken ahead of the change: a transfer, or Co-Leader to Master Looter, keeps IsOfficer but moves rights.
+local function RefreshMyRole(teamId, before)
+	local ctx = WorkingContext(teamId)
+	if not ctx then return end
 	core.IsOfficer = PRM:DeriveIsOfficer(ctx)
-	if was ~= core.IsOfficer and #PRM._stack == 0 and CommDKP.RefreshRoleGatedUI then
+	if before ~= RoleSignature(teamId) and #PRM._stack == 0 and CommDKP.RefreshRoleGatedUI then
 		xpcall(function() CommDKP:RefreshRoleGatedUI() end, geterrorhandler())
 	end
 end
@@ -304,6 +318,7 @@ function Trust:RebuildRoles(team)
 	if PRM.Store.readOnly then return false, "readonly" end
 	if type(team) ~= "table" or type(team.meta) ~= "table" or type(team.roles) ~= "table" then return false, "no_team" end
 	local state, snaps = Replay(team)
+	local before = RoleSignature(team.meta.id)                 -- ahead of the writes below
 	local roles = team.roles
 	roles.chain = roles.chain or {}
 	roles.rv, roles.creator, roles.officers = state.rv, state.creator, state.officers
@@ -319,7 +334,7 @@ function Trust:RebuildRoles(team)
 		team.meta.state, team.meta.dissolvedRv = "active", nil
 	end
 	Remember(team, snaps)
-	RefreshMyRole(team.meta.id)
+	RefreshMyRole(team.meta.id, before)
 	PRM.Ops:ScheduleMaterialize(team.meta.id)
 	ScheduleSeal(team, state)
 	return true

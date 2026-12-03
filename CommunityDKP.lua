@@ -466,7 +466,7 @@ function CommDKP:UpdateGuildUIState(force)
 	local f = CommDKP.UIConfig
 	if not f or not f.SideTabs then return end             -- UI not built yet; CreateMenu calls us at the end
 	-- 1) officer tabs: shown ONLY when resolved true (nil -> hidden; fixes the tri-state leak)
-	local t2, t3 = _G["CommDKPCommDKP.ConfigTabMenuTab2"], _G["CommDKPCommDKP.ConfigTabMenuTab3"]
+	local t2, t3, t8 = f.SideTabs[2], f.SideTabs[3], f.SideTabs[8]
 	for _, i in ipairs({ 1, 4, 5, 6, 7 }) do               -- AD-40 §2.3: always visible; re-shown after the empty state
 		if f.SideTabs[i] then f.SideTabs[i]:SetShown(true) end
 	end
@@ -475,19 +475,25 @@ function CommDKP:UpdateGuildUIState(force)
 	local confirming = GS ~= nil and not inGuild and GS.last == "guilded" and GS.officerAtEvent == true
 		and CommDKP.PRM.uiMode == "GM"
 	local keep = confirming or (core.GuildLossPending == true and core.GuildLossWasOfficer == true)
-	-- AD-41 §6.5 (CDKP-035): in Community Teams every member of the active team, archived included, has the Manage tab,
-	-- so Manage -> Team stays reachable on an archived team (its ArchiveBanner is laid out by ContextBar.lua)
+	-- AD-44 §2.2: in Community Teams every member of the active team, archived included, has the Manage Team tab (8),
+	-- so the team page stays reachable on an archived team (its ArchiveBanner is laid out by ContextBar.lua). The
+	-- Roster tab (3) there needs roster.edit.
 	local prmMember = (CommDKP.PRM and CommDKP.PRM.uiMode == "PRM" and not f.cdkpEmpty) and true or false
-	if t2 then t2:SetShown(officer or keep) end
-	if t3 then t3:SetShown(officer or keep or prmMember) end
+	local mayRoster = prmMember and CommDKP:CanManage("roster.edit") == true   -- false when archived (Roles.lua)
+	if t2 then t2:SetShown(officer or keep) end                                -- ML yes, Raider / archive no
+	if t3 then t3:SetShown(prmMember and mayRoster or (not prmMember and (officer or keep))) end
+	if t8 then t8:SetShown(prmMember) end                                      -- BR-38.32: never in Guild Mode
 	if f.cdkpEmpty then                                    -- AD-40 R40-1: Community Teams with no team has no rail
 		for _, tab in ipairs(f.SideTabs) do tab:Hide() end
 	end
 	CommDKP:StackSideTabs(f, f.SideTabs, CommDKP:SideTabTop(f))   -- UX §11.1.4: close/open the gap both ways
-	-- 2) active tab became hidden -> Filters, without changing expanded/collapsed state
-	if not (officer or keep) and (f.activeTab == 2 or (f.activeTab == 3 and not prmMember)) then
+	-- 2) AD-44 §2.3: active tab became hidden -> Manage Team (from the Roster tab, in a team) or Filters,
+	-- without changing expanded/collapsed state
+	local a = f.activeTab
+	local hidden = a and f.SideTabs[a] and not f.SideTabs[a]:IsShown() and not f.cdkpEmpty
+	if hidden then
 		local wasExpanded = core.ShowState
-		CommDKP:SelectSideTab(1, true)
+		CommDKP:SelectSideTab((a == 3 and prmMember) and 8 or 1, true)
 		if not wasExpanded then CommDKP:SetWorkspaceShown(false) end
 	end
 	-- 3) Roster header notice (BR-13.2.1-13.2.3); NOTINGUILDNOTICE, never NOTINGUILD (bucket sentinel, AD-20.1.3 #5)
@@ -499,9 +505,13 @@ function CommDKP:UpdateGuildUIState(force)
 		local col = pal.warning or pal.textMuted
 		if note and col then note:SetTextColor(unpack(col)) end
 	end
-	-- 4) PM-13.3: an open DKP Modes window (officer writes/broadcasts) closes on demotion / leaving the guild
-	if not officer and core.ModesWindow and core.ModesWindow:IsShown() then core.ModesWindow:Hide() end
+	-- 4) PM-13.3 / AD-44 §3.4: an open DKP Modes window (writes/broadcasts) closes without settings.edit
+	-- (Guild Mode: on demotion / leaving the guild)
+	if core.ModesWindow and core.ModesWindow:IsShown() and not CommDKP:CanManage("settings.edit") then
+		core.ModesWindow:Hide()
+	end
 	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Refresh() end   -- AD-40 §3.7 step 5
+	if CommDKP.ApplyOptionsContext then CommDKP:ApplyOptionsContext() end   -- AD-44 §3.4: Options follows permissions
 end
 
 -- AD-20.2.4: trailing ~1 s debounce for guild events (same pattern as QueueTalentRefresh).

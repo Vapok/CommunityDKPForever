@@ -507,7 +507,7 @@ local function BuildDone(f)
 	Text(done, -104, "caption", "textMuted",
 		L["CTEAM_CODE_RAID"] or "Raiders running the addon are also asked to join when they enter your raid.", 2)
 	Text(done, -134, "caption", "textMuted", L["CTEAM_CODE_CONTACT"] or "The name after @ is the officer who copied the code.", 2)
-	Text(done, -164, "caption", "textMuted", L["CTEAM_CODE_FIND"] or "Always find it again in Manage → Team.")
+	Text(done, -164, "caption", "textMuted", L["CTEAM_CODE_FIND"] or "Always find it again on the Manage Team tab.")
 
 	done.Close = W.CreateButton(done, L["CTEAM_DONE"] or "Done", function() f:Hide() end, { width = 90 })
 	done.Close:SetPoint("BOTTOMRIGHT", done, "BOTTOMRIGHT", 0, 0)

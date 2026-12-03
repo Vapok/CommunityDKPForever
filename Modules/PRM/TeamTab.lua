@@ -1,10 +1,10 @@
 --[[
-	CDKP-035 (AD-41 §6): the Community Teams side of the Manage tab. The Roster | Team sub-nav, the Team pane and its
+	CDKP-035 (AD-41 §6), CDKP-038 (AD-44 §2.4): the Community Teams Manage Team side tab. The Team pane and its
 	card stack: the quarantine band (Creator and Co-Leader; §8.6), the Join requests strip (Creator and Co-Leader), the
 	Team Code card (Creator and Co-Leader, active team; O-30.4), the officers card (full controls for the Creator, a
 	read-only authority list for everyone else; AD-41 §7), the Team Settings card (Creator) and the Lifecycle card
 	(Rename, Transfer, Dissolve for the Creator; Leave for members; Delete Local Archive on an archive; §8). In Guild Mode
-	the pills and the pane are hidden and the roster card sits at its original anchor. Insecure frames only (combat-safe).
+	the pane is hidden. The Manage DKP Roster tab holds the roster cards only. Insecure frames only (combat-safe).
 	Theme painters read their `owner` argument only (weak-key rule, Theme.lua).
 --]]
 
@@ -17,14 +17,13 @@ local W = CommDKP.Widgets
 local TeamTab = {}
 PRM.TeamTab = TeamTab
 
-TeamTab.selected = nil                                         -- "roster" | "team"; session only (nil: by role)
 TeamTab._resolved = {}                                         -- [teamId] = { [name] = { cl } }: "added" rows on show
 TeamTab._listed = {}                                           -- [teamId] = { [name] = cl or false }: rows last drawn
 TeamTab._armed = nil                                           -- { teamId, name, button }: the Revoke awaiting its 2nd click
 
-local PANE_W, PANE_MIN_H, NAV_H = 548, 482, 30
-local PILL_W, PILL_GAP = 90, 4
+local PANE_W, PANE_MIN_H = 548, 482
 local CODE_CARD_H = 112
+local RULES_BTN_W, CHECK_LABEL_W = 130, 360
 local STRIP_ROW_H, STRIP_CHROME_H = 26, W.CARD_HDR + 14
 local BTN_W = 78
 local RESOLVED_SECONDS = 2
@@ -67,21 +66,6 @@ end
 
 local function OnRoster(team, name)
 	return RosterRow(team, name) ~= nil
-end
-
-------------------------------------------------
--- Sub-nav pills
-------------------------------------------------
--- The selected pill stays in the kit's pressed paint (bg4 + trim).
-local function SetPressed(b, pressed)
-	if b.SetButtonState then b:SetButtonState(pressed and "PUSHED" or "NORMAL", pressed) end
-	W.PaintButton(b)
-end
-
-local function Pill(nav, x, text, which)
-	local b = W.CreateButton(nav, text, function() TeamTab:Select(which) end, { width = PILL_W })
-	b:SetPoint("TOPLEFT", nav, "TOPLEFT", x, 0)
-	return b
 end
 
 ------------------------------------------------
@@ -649,6 +633,25 @@ local function BuildSettingsCard(pane)
 		if card.teamId then SetDkpOthers(card.teamId, self:GetChecked() and true or false) end
 	end)
 	card.AllowDkp:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -8)
+	local label = card.AllowDkp.Text
+	label:SetWidth(CHECK_LABEL_W)                                 -- long locales must not reach the button
+	label:SetJustifyH("LEFT")
+	if label.SetWordWrap then label:SetWordWrap(false) end
+	card.DkpRules = W.CreateButton(card.Body, L["CTEAM_DKPRULES"] or "DKP Rules", function()
+		if CommDKP:CanManage("settings.edit") then CommDKP:ToggleDKPModesWindow() end
+	end, { width = RULES_BTN_W })
+	card.DkpRules:SetHeight(W.H)
+	card.DkpRules:SetPoint("TOPRIGHT", card.Body, "TOPRIGHT", -W.PAD, -8)
+	card.DkpRules:HookScript("OnEnter", function(self)
+		if not GameTooltip then return end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(L["CTEAM_DKPRULES"] or "DKP Rules", 1, 0.82, 0, 1, true)
+		GameTooltip:AddLine(L["CTEAM_DKPRULES_TT"]
+			or "Open DKP Modes for this team: DKP mode and rules. Award values and bid defaults are on the Options tab.",
+			1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	card.DkpRules:HookScript("OnLeave", HideTip)
 	return card
 end
 
@@ -827,7 +830,7 @@ end
 
 local function BuildPane(tab)
 	local pane = CreateFrame("Frame", nil, tab)
-	pane:SetPoint("TOPLEFT", tab, "TOPLEFT", 0, -NAV_H)
+	pane:SetPoint("TOPLEFT", tab, "TOPLEFT", 0, 0)
 	pane:SetSize(PANE_W, 1)
 	pane:Hide()
 	pane.QuarantineBand = BuildBand(pane)
@@ -851,26 +854,22 @@ local function BuildPane(tab)
 end
 
 ------------------------------------------------
--- AD-41 §6.2
+-- AD-41 §6.2, AD-44 §2.4
 ------------------------------------------------
+-- The Manage DKP Roster tab (built by ManageEntries).
 function TeamTab:Attach(tab)
 	if not tab then return end
-	if not tab.TeamPane then
-		local nav = CreateFrame("Frame", nil, tab)
-		nav:SetPoint("TOPLEFT", tab, "TOPLEFT", 0, 0)
-		nav:SetSize(2 * PILL_W + PILL_GAP, W.H)
-		nav.Roster = Pill(nav, 0, L["CTEAM_SUB_ROSTER"] or "Roster", "roster")
-		nav.Team = Pill(nav, PILL_W + PILL_GAP, L["CTEAM_SUB_TEAM"] or "Team", "team")
-		nav:Hide()
-		tab.SubNav = nav
-		tab.TeamPane = BuildPane(tab)
-		self.SubNav, self.TeamPane = nav, tab.TeamPane
-	end
-	self.tab = tab
-	self:ApplySubNav()
+	self.rosterTab = tab
 end
 
--- Every roster card built on this tab moves with the sub-nav, so a rebuilt tab leaves no card behind.
+-- The Manage Team tab: the pane is built once.
+function TeamTab:AttachTeam(tab)
+	if not tab then return end
+	tab.TeamPane = tab.TeamPane or BuildPane(tab)
+	self.teamTab, self.TeamPane = tab, tab.TeamPane
+end
+
+-- Every roster card ever built on this tab is re-anchored, so a rebuilt tab leaves no card behind.
 local function PlaceRoster(tab, y, shown)
 	tab.cdkpRosterCards = tab.cdkpRosterCards or {}
 	if tab.AddEntriesCard then tab.cdkpRosterCards[tab.AddEntriesCard] = true end
@@ -881,55 +880,35 @@ local function PlaceRoster(tab, y, shown)
 	end
 end
 
-function TeamTab:ApplySubNav()
-	local tab = self.tab
-	if not (tab and tab.TeamPane) then return end
-	local nav, pane = tab.SubNav, tab.TeamPane
-	local teamId, team, ctx = ActiveTeam()
-	if not teamId then
-		-- Guild Mode (or no team): as without the sub-nav. A tab that never showed it is not touched.
-		nav:Hide()
-		pane:Hide()
-		if tab.cdkpSubNav then
-			PlaceRoster(tab, 0, true)
-			if tab.LayoutWhitelistCard then tab.LayoutWhitelistCard() end     -- gives the tab its own height back
-		elseif tab.AddEntriesCard then
-			tab.cdkpRosterCards = tab.cdkpRosterCards or {}
-			tab.cdkpRosterCards[tab.AddEntriesCard] = true
-		end
-		tab.cdkpSubNav = nil
-		if tab.ApplyRosterTools then tab.ApplyRosterTools() end                    -- AD-43 §4.1
-		return
-	end
-
-	tab.cdkpSubNav = true
-	local mayRoster = CommDKP:CanManage("roster.edit", nil, ctx) and true or false     -- Leader / Co-Leader; false if archived
-	local which = mayRoster and (self.selected or "roster") or "team"
-	nav:Show()
-	nav.Roster:SetShown(mayRoster)
-	SetPressed(nav.Roster, which == "roster")
-	SetPressed(nav.Team, which == "team")
-	PlaceRoster(tab, -NAV_H, which == "roster")
-
-	if which == "team" then
-		pane:Show()
-		local height = FillPane(pane, teamId, team, ctx)
-		tab:SetHeight(max(PANE_MIN_H, NAV_H + height))
-	else
-		pane:Hide()
+local function ApplyRoster(tab, inTeam)
+	PlaceRoster(tab, 0, true)
+	if inTeam then
 		tab:SetHeight(PANE_MIN_H)
+	elseif tab.LayoutWhitelistCard then
+		tab.LayoutWhitelistCard()                                  -- the Guild pane has its own height
 	end
-	if tab.ApplyRosterTools then tab.ApplyRosterTools() end                        -- AD-43 §4.1
+	if tab.ApplyRosterTools then tab.ApplyRosterTools() end        -- AD-43 §4.1
 end
 
-function TeamTab:Select(which)
-	if which ~= "roster" and which ~= "team" then return end
-	self.selected = which
-	self:ApplySubNav()
+local function ApplyTeam(tab, teamId, team, ctx)
+	local pane = tab.TeamPane
+	if not teamId then
+		pane:Hide()
+		return
+	end
+	pane:Show()
+	local height = FillPane(pane, teamId, team, ctx)
+	tab:SetHeight(max(PANE_MIN_H, height))
+end
+
+function TeamTab:Apply()
+	local teamId, team, ctx = ActiveTeam()
+	if self.rosterTab then ApplyRoster(self.rosterTab, teamId ~= nil) end
+	if self.teamTab then ApplyTeam(self.teamTab, teamId, team, ctx) end
 end
 
 function TeamTab:Refresh()
-	self:ApplySubNav()
+	self:Apply()
 end
 
 ------------------------------------------------
@@ -942,10 +921,10 @@ end
 local setMode = CommDKP.SetUIMode
 function CommDKP:SetUIMode(mode, opts)
 	local ok, why = setMode(self, mode, opts)
-	local tab = TeamTab.tab
-	if ok and tab then
-		-- On an open Manage tab the Guild Leader controls must follow the mode too: their OnShow check runs again.
-		local onShow = tab:IsVisible() and tab:GetScript("OnShow")
+	if ok then
+		-- On an open roster tab the Guild Leader controls must follow the mode too: their OnShow check runs again.
+		local tab = TeamTab.rosterTab
+		local onShow = tab and tab:IsVisible() and tab:GetScript("OnShow")
 		if onShow then xpcall(function() onShow(tab) end, geterrorhandler()) end
 		Redraw()
 	end

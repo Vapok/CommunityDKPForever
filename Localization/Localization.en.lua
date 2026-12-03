@@ -330,6 +330,7 @@ core.L = {
   MAINGUISIZE = "Main GUI Size",
   MANAGE = "Manage",
   MANAGEDKPROSTER = "Manage DKP Roster",
+  MANAGETEAM = "Manage Team",
   MANAGECORELIST = "Manage Core Raider List",
   MANAGEDKP = "Manage DKP Listings",
   MANAGELISTS = "Manage Lists",
@@ -948,7 +949,7 @@ core.L = {
   CTEAM_CODE_COPIED = "Press Ctrl+C — copied",
   CTEAM_CODE_RAID = "Raiders running the addon are also asked to join when they enter your raid.",
   CTEAM_CODE_CONTACT = "The name after @ is the officer who copied the code.",
-  CTEAM_CODE_FIND = "Always find it again in Manage → Team.",
+  CTEAM_CODE_FIND = "Always find it again on the Manage Team tab.",
   CTEAM_OPEN_SETTINGS = "Open Team Settings",
   CTEAM_DONE = "Done",
 
@@ -985,9 +986,9 @@ core.L = {
   CTEAM_DECLINE = "Decline",
   CTEAM_REQ_ADDED = "%s added to %s.",
 
-  -- Manage tab: sub-nav and Team Code card
-  CTEAM_SUB_ROSTER = "Roster",
-  CTEAM_SUB_TEAM = "Team",
+  -- Manage Team tab and Team Code card
+  CTEAM_DKPRULES = "DKP Rules",
+  CTEAM_DKPRULES_TT = "Open DKP Modes for this team: DKP mode and rules. Award values and bid defaults are on the Options tab.",
   CTEAM_CODE_NOTE = "always available here",
   CTEAM_CODE_CTRLC = "(Ctrl+C)",
   CTEAM_CODE_SHARE = "Share it in chat. Raiders in your raid are also asked to join.",

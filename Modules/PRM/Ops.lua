@@ -945,6 +945,8 @@ local function RowDefaults()
 		version = "Unknown" }
 end
 
+local SettingsToKeep                                   -- defined with the settings comparison below (AD-44 §6.2)
+
 -- Step 5. Runs without yielding: the tables are never visible half rebuilt.
 local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 	local mat = team.mat
@@ -996,7 +998,11 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 		-- the zero-sum bank is live state, not part of a modes op (§6.8): a rebuild must not drop or rewind it
 		local modes, old = state.db.modes, team.db.modes
 		if modes and modes.ZeroSumBank == nil and type(old) == "table" then modes.ZeroSumBank = old.ZeroSumBank end
-		for key, value in pairs(state.db) do team.db[key] = value end
+		local keep, base = SettingsToKeep(team, state.db)
+		for key, value in pairs(state.db) do
+			if not keep[key] then team.db[key] = value end
+		end
+		team._settingsBase = base                            -- local only: what the log last produced
 		-- always written, so a rejected or withdrawn op falls back to the default (AD-41 §2.3)
 		team.db.prm = team.db.prm or {}
 		team.db.prm.allowDkpOthers = (state.allowDkpOthers ~= false)
@@ -1428,6 +1434,12 @@ local PAYLOAD_FROM = {
 	end,
 }
 
+-- The local change the caller already made is undone by the next rebuild: say so.
+local function ReportNotRecorded(op, why)
+	PRM:Trace("ops: %s not recorded (%s)", op, tostring(why))
+	CommDKP:Print("Player-Ran: this change could not be shared and was not recorded (" .. op .. ": " .. tostring(why) .. ").")
+end
+
 local function Record(teamId, m, data)
 	local team = PRM:ResolveTeam(teamId)
 	local x, why, ops
@@ -1447,10 +1459,153 @@ local function Record(teamId, m, data)
 		-- no channel (solo) is fine: the op is logged and goes out with a later sync
 		for _, op in ipairs(ops) do PRM.Wire:Send(teamId, "OP", op) end
 	elseif why and why ~= "op_too_large" then                 -- Append has already reported "op_too_large"
-		-- the local change the caller already made is undone by the next rebuild: say so
-		PRM:Trace("ops: %s not recorded (%s)", m.op, tostring(why))
-		CommDKP:Print("Player-Ran: this change could not be shared and was not recorded (" .. m.op .. ": " .. tostring(why) .. ").")
+		ReportNotRecorded(m.op, why)
 	end
+end
+
+------------------------------------------------
+-- CDKP-038 D-38.7 (AD-44 §5): team rule edits made in place (DKP Modes, Options) are recorded as SETTINGS ops.
+------------------------------------------------
+-- { modes, DKPBonus, MinBidBySlot, MaxBidBySlot } as a rebuild would produce them from the log (a table no op ever
+-- set is nil). nil for an unknown team. Derived, so it needs no session state.
+function Ops:RecordedSettings(teamId)
+	local team = PRM:ResolveTeam(teamId)
+	if not (team and type(team.log) == "table" and type(team.roles) == "table") then return nil end
+	local apply = {}
+	WalkChains(team, function(op)
+		if op.ok == "SETTINGS" and op.x.g ~= "team" and Ops:Classify(team, op) == "apply" then apply[#apply + 1] = op end
+	end)
+	sort(apply, FoldOrder)
+	local state = { db = {} }
+	for _, op in ipairs(apply) do
+		local x = op.x
+		if x.g ~= "modes" then x = { g = x.g, v = { x.v[1] } } end    -- slot defaults only: item prices are not compared
+		FOLD.SETTINGS(state, { x = x })
+	end
+	return state.db
+end
+
+-- Deep equality; a number and its string form are the same value.
+local function SameValue(a, b)
+	if a == b then return true end
+	if type(a) == "table" or type(b) == "table" then
+		if type(a) ~= "table" or type(b) ~= "table" then return false end
+		for k, v in pairs(a) do
+			if not SameValue(v, b[k]) then return false end
+		end
+		for k in pairs(b) do
+			if a[k] == nil then return false end
+		end
+		return true
+	end
+	local n = tonumber(a)
+	return n ~= nil and n == tonumber(b)
+end
+
+-- A settings table as an op would carry it. ZeroSumBank is live state, never part of a modes op (§6.8).
+local function Recordable(t, isModes)
+	if type(t) ~= "table" then return t end
+	local out = PRM.Wire.StripLocal(t)
+	if isModes then out.ZeroSumBank = nil end
+	return out
+end
+
+-- What DKP Modes fills in for a key a new team does not have (AD-44 §6.2): only comparisons see these.
+local MODE_DEFAULTS = { CostSelection = "Second Bidder", Inflation = 0, OnlineOnly = false, RollMode = "Default",
+	SameZoneOnly = false }
+
+local function Comparable(t, isModes)
+	local out = Recordable(t, isModes)
+	if isModes and type(out) == "table" then
+		for k, v in pairs(MODE_DEFAULTS) do
+			if out[k] == nil then out[k] = v end
+		end
+	end
+	return out
+end
+
+local function SameSetting(name, a, b)
+	local isModes = name == "modes"
+	return SameValue(Comparable(a, isModes), Comparable(b, isModes))
+end
+
+local SETTINGS_TABLES = { "modes", "DKPBonus", "MinBidBySlot", "MaxBidBySlot" }
+
+-- Three-way comparison for a rebuild: an unrecorded edit by a settings.edit holder survives unless the log changed that
+-- table too. Returns the names to leave alone and the new base (a copy: widgets mutate the tables team.db refers to).
+function SettingsToKeep(team, rebuilt)
+	local keep, base = {}, {}
+	local old = type(team._settingsBase) == "table" and team._settingsBase or {}
+	local ctx = team.meta and PRM:TeamContext(team.meta.id)
+	local holder = ctx and CommDKP:CanManage("settings.edit", nil, ctx) and true or false
+	for _, name in ipairs(SETTINGS_TABLES) do
+		local was, mine = old[name], team.db[name]
+		if holder and type(was) == "table" and type(mine) == "table"
+			and SameSetting(name, rebuilt[name], was) and not SameSetting(name, mine, was) then
+			keep[name] = true
+		end
+		base[name] = Copy(rebuilt[name])
+	end
+	return keep, base
+end
+
+local function SettingsChanges(db, base)
+	local modes, bonus = Recordable(db.modes, true), Recordable(db.DKPBonus)
+	local changes = {}
+	if type(modes) == "table"
+		and not (SameSetting("modes", modes, base.modes) and SameSetting("DKPBonus", bonus, base.DKPBonus)) then
+		changes[#changes + 1] = { g = "modes", v = { modes, bonus } }
+	end
+	for _, group in ipairs({ { "minbid", "MinBidBySlot" }, { "maxbid", "MaxBidBySlot" } }) do
+		local cur = Recordable(db[group[2]])
+		if type(cur) == "table" and not SameValue(cur, base[group[2]]) then
+			changes[#changes + 1] = { g = group[1], v = { cur, {} } }     -- {}: no item price is re-sent
+		end
+	end
+	return changes
+end
+
+-- Records whatever differs between the team's settings and its log. Returns ok, number of changes recorded, why.
+-- Nothing to do (not a team, no right to edit its settings, no change) is ok.
+function Ops:RecordSettingsDiff(teamId)
+	local ctx = teamId and PRM:TeamContext(teamId)
+	local team = ctx and PRM:ResolveTeam(teamId)
+	if not (team and type(team.db) == "table" and PRM:IsPRMContext(ctx)
+		and CommDKP:CanManage("settings.edit", nil, ctx)) then
+		return true, 0
+	end
+	local base = self:RecordedSettings(teamId)
+	if not base then return true, 0 end
+	local changes = SettingsChanges(team.db, base)
+	if #changes == 0 then return true, 0 end
+
+	local n, failed = 0, nil
+	PRM:WithContext(ctx, function()
+		for _, x in ipairs(changes) do
+			local _, why, ops = self:Append(teamId, "SETTINGS", x)
+			if ops then
+				n = n + 1
+				for _, op in ipairs(ops) do PRM.Wire:Send(teamId, "OP", op) end   -- solo: goes out with a later sync
+			elseif not failed or failed == "op_too_large" then
+				failed = why or "unknown"
+			end
+		end
+	end)
+	if failed then
+		if failed ~= "op_too_large" then ReportNotRecorded("SETTINGS", failed) end   -- Append reports that one
+		return false, n, failed
+	end
+	return true, n
+end
+
+-- Q-44.1: edits committed on Options but never saved, recorded when the main window closes or the team is left.
+-- An open DKP Modes window on this team records for itself, after its roll boxes are written back.
+function Ops:RecordPendingSettings()
+	local ctx = PRM:GetActiveContext()
+	if not PRM:IsPRMContext(ctx) then return true, 0 end
+	local win = core.ModesWindow
+	if win and win:IsShown() and win.cdkpEditTeam == ctx.teamId then return true, 0 end
+	return self:RecordSettingsDiff(ctx.teamId)
 end
 
 -- Runs inside the Player-Ran exec context, from the PRM branch of SendData. Never emits Guild Mode traffic.

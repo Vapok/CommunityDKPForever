@@ -46,7 +46,7 @@ local expirySerial = 0
 local polling = false
 local hooked = setmetatable({}, { __mode = "k" })
 
-local Pump, Arm, Show, Render, CheckHeld, TrayRefresh, ToggleTray, CloseReview
+local Pump, Arm, Show, Render, CheckHeld, TrayRefresh, ToggleTray, CloseReview, OnNotOnRoster
 
 ------------------------------------------------
 -- State of the client
@@ -97,6 +97,28 @@ end
 local function MayEditRoster(teamId)
 	local ctx = PRM:TeamContext(teamId)
 	return ctx ~= nil and CommDKP:CanManage("roster.edit", nil, ctx) == true
+end
+
+-- AD-43 §13.6: true only while the Bidding window's not-on-roster strip would show this team.
+local function StripShows(teamId)
+	local ctx = core.AuctionCtx
+	return Visible(core.BiddingWindow) and ctx ~= nil and PRM:IsPRMContext(ctx) and ctx.teamId == teamId
+		and MayEditRoster(teamId)
+end
+
+local stripHooked = setmetatable({}, { __mode = "k" })
+
+-- A toast is held for the strip: once the window closes, every pending team is asked about again.
+local function WatchStrip()
+	local frame = core.BiddingWindow
+	if not (frame and frame.HookScript) or stripHooked[frame] then return end
+	stripHooked[frame] = true
+	frame:HookScript("OnHide", function()
+		local teams = {}
+		for teamId in pairs(Raid.nor) do teams[#teams + 1] = teamId end
+		for _, teamId in ipairs(teams) do OnNotOnRoster(teamId) end
+		Pump()
+	end)
 end
 
 -- The offer has nothing left to ask.
@@ -980,7 +1002,8 @@ Pump = function()
 			ToTray(o)
 		elseif o.kind == "join" and (IsHeld() or (Cooling() and not (o.shown or o.forced))) then
 			i = i + 1
-		elseif o.kind == "notroster" and not o.forced and Visible(core.BiddingWindow) then
+		elseif o.kind == "notroster" and not o.forced and StripShows(o.teamId) then
+			WatchStrip()
 			i = i + 1                                                -- the window's strip is the surface
 		else
 			table.remove(Toasts.queue, i)
@@ -1425,7 +1448,7 @@ end
 ------------------------------------------------
 -- AD-43 §6.3: a team's pending list changed
 ------------------------------------------------
-local function OnNotOnRoster(teamId)
+OnNotOnRoster = function(teamId)
 	local offer = { kind = "notroster", teamId = teamId }
 	local key = KeyOf(offer)
 	local showing = Toasts.current ~= nil and Toasts.current.key == key
@@ -1437,7 +1460,9 @@ local function OnNotOnRoster(teamId)
 		for _, entry in ipairs(Raid:NotOnRoster(teamId)) do
 			if not Raid:WasToasted(teamId, entry.name) then fresh = true break end
 		end
-		if fresh and not Visible(core.BiddingWindow) then
+		local held = fresh and StripShows(teamId)
+		if held then WatchStrip() end
+		if fresh and not held then
 			Toasts:Offer(offer)
 		else
 			if showing then Render(Toasts.current) end

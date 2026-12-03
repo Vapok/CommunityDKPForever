@@ -217,6 +217,16 @@ function CommDKP:LayoutRosterFilterCard()
 	end
 end
 
+-- AD-43 §13.5: SetCurrentTeam runs on every mode and team switch and resets core.WorkingTable to the unfiltered table.
+local rosterSwitchHooked = false
+local function FollowTeamSwitch()
+	CommDKP:LayoutRosterFilterCard()
+	local PRM, tab = CommDKP.PRM, CommDKP.ConfigTab1
+	if PRM and PRM.routing == true and PRM:IsUIActiveContext() and not core.UISuppressed and tab and tab.RosterFilterCard then
+		CommDKP:FilterDKPTable(core.currentSort, "reset")
+	end
+end
+
 local function BuildRosterFilterCard(tab)
 	local card = W.CreateCard(tab, L["ROSTER_FILTER_CARD"] or "Community Team roster", 548, 56)
 	card:SetPoint("TOPLEFT", tab, "TOPLEFT", 0, ROSTER_Y)
@@ -234,6 +244,10 @@ local function BuildRosterFilterCard(tab)
 	card:Hide()
 	tab.RosterFilterCard = card
 	tab:HookScript("OnShow", function() CommDKP:LayoutRosterFilterCard() end)
+	if not rosterSwitchHooked then
+		rosterSwitchHooked = true
+		hooksecurefunc(CommDKP, "SetCurrentTeam", FollowTeamSwitch)
+	end
 end
 
 ---------------------------------------

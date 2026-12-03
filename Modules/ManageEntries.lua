@@ -568,6 +568,14 @@ local function PrintAlready(teamId, name)
 	CommDKP:Print((L["ROSTER_ALREADY"] or "%s is already on %s."):format(W.StripEscapes(name), RosterTeamName(teamId)))
 end
 
+-- AD-43 §13.4: a confirmation only acts in the mode and team it was opened in. true = refused (and said so).
+local function ContextChanged(captured)
+	local PRM = CommDKP.PRM
+	if PRM:SameContext(captured, PRM:GetActiveContext()) then return false end
+	CommDKP:Print(L["PRMCONTEXTCHANGED"] or "Mode or team changed; nothing was changed.")
+	return true
+end
+
 local function CurrentTargetName()
 	local ok, name, class = pcall(function()
 		if UnitIsPlayer("target") ~= true then return nil end
@@ -690,6 +698,7 @@ end
 
 local function SubmitPopup()
 	local popup = Part(CommDKP.ConfigTab3, "AddPlayerPopup")
+	if popup and ContextChanged(popup.ctx) then return end
 	local teamId = popup and popup.teamId
 	if not teamId then return end
 	local Store, Roster = CommDKP.PRM.Store, CommDKP.PRM.Roster
@@ -756,6 +765,7 @@ local function BuildPopup(tab)
 	popup.Active = W.CreateCheckbox(popup, nil, L["ROSTER_ADDACTIVE"] or "Add as active", function(self)
 		addActive = self:GetChecked() and true or false
 		PaintSubmit(popup)
+		popup.Box:SetFocus()                                -- Esc in the name box still closes the popup
 	end)
 	popup.Active:SetPoint("TOPLEFT", popup, "TOPLEFT", 12, -102)
 
@@ -776,7 +786,7 @@ local function TogglePopup()
 	if not (teamId and CommDKP:CanManage("roster.edit", nil, ctx)) then return end
 	popup = popup or BuildPopup(tab)
 	tab.AddPlayerPopup = popup
-	popup.teamId = teamId
+	popup.teamId, popup.ctx = teamId, ctx
 	popup.Title:SetText((L["ROSTER_ADDPLAYER_TITLE"] or "Add Player to %s"):format(RosterTeamName(teamId)))
 	popup.Box:SetText("")
 	PaintSubmit(popup)
@@ -934,11 +944,13 @@ function CommDKP:ConfirmRemoveEntries()
 			text = text.."\n"..(L["ROSTER_REMOVE_ARCHIVE"] or "The entry and balance are archived; adding again restores them.")
 		end
 
+		local captured = CommDKP.PRM:GetActiveContext()      -- AD-43 §13.4
 		StaticPopupDialogs["REMOVE_ENTRIES"] = {
 			text = text,
 			button1 = L["YES"],
 			button2 = L["NO"],
 			OnAccept = function()
+				if ContextChanged(captured) then return end
 				Remove_Entries()
 			end,
 			timeout = 0,
@@ -1056,11 +1068,13 @@ function CommDKP:ManageEntries()
 					selected = CommDKP:NameTeamInConfirm(L["ROSTER_ADDRAID_CONFIRM"] or "Add every raid member who is not on the roster?", nil, true)
 				end
 
+				local captured = CommDKP.PRM:GetActiveContext()      -- AD-43 §13.4
 				StaticPopupDialogs["ADD_RAID_ENTRIES"] = {
 				text = selected,
 				button1 = L["YES"],
 				button2 = L["NO"],
 				OnAccept = function()
+					if ContextChanged(captured) then return end
 					if teamId then PRMAddRaid(teamId) else AddRaidToDKPTable() end
 				end,
 				timeout = 0,
@@ -1280,11 +1294,13 @@ function CommDKP:ManageEntries()
 					else
 						text = L["CONFIRMADDTARGET"].." "..(CommDKP:GetUnitFullName("target") or "").." "..L["TODKPLIST"]
 					end
+					local captured = CommDKP.PRM:GetActiveContext()  -- AD-43 §13.4
 					StaticPopupDialogs["ADD_TARGET_DKP"] = {
 						text = text,
 						button1 = L["YES"],
 						button2 = L["NO"],
 						OnAccept = function()
+							if ContextChanged(captured) then return end
 							if teamId then AddOnePlayer(teamId, name, class) else AddTargetToDKPTable() end
 						end,
 						timeout = 0,
@@ -1327,13 +1343,13 @@ function CommDKP:ManageEntries()
 		)
 		CommDKP.ConfigTab3.CleanList:SetScript("OnClick", 
 			function()
-				local teamId = ActivePRMTeam()          -- the team the popup names
+				local captured = CommDKP.PRM:GetActiveContext()      -- AD-43 §13.4
 				StaticPopupDialogs["PURGE_CONFIRM"] = {
 					text = CommDKP:NameTeamInConfirm(L["PURGECONFIRM"], nil, true),   -- AD-42 §7.2: names a Community Team
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
-						if ActivePRMTeam() ~= teamId then return end   -- the view changed under the popup
+						if ContextChanged(captured) then return end
 						if CommDKP.PRM.routing then return PRMPurge() end
 						local purgeString, c, name;
 						local count = 0;

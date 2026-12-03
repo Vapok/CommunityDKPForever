@@ -41,16 +41,33 @@ local HANDLERS = Shell.HANDLERS
 ------------------------------------------------
 -- AD-38 §9.3: officer-direct acceptance
 ------------------------------------------------
--- AD-38 §15 MF-3: the cutoff pins only a sequence number, so a revoked author could still sign a different op at or
--- below it. true if op is such an op from an author who is not a current officer.
-local function RewritesRevoked(team, author, s)
+-- AD-38 §15 MF-3 / MF-3b: a cutoff and a QACCEPT name only a sequence number, so a revoked author could still sign a
+-- different op for a settled slot. true if op, sent by its own author, is such an op and the author is not a current
+-- officer: at or below any cutoff or approved upTo, or for a slot already holding another op. A first op for an empty,
+-- undecided slot passes, because quarantine needs it.
+local function RewritesRevoked(team, author, op)
 	if PRM.Trust:IsOfficerNow(team, author) then return false end
 	local c = team.roles.cutoffs and team.roles.cutoffs[author]
-	return c ~= nil and not IsSecret(s) and type(s) == "number" and s <= c.s
+	local s = op.s
+	if c == nil or IsSecret(s) or type(s) ~= "number" then return false end
+
+	local settled = c.s
+	for _, window in ipairs(c.prior or {}) do
+		settled = math.max(settled, window.s)
+	end
+	for _, d in ipairs(team.roles.decisions and team.roles.decisions[author] or {}) do
+		if d.accept then settled = math.max(settled, d.upTo) end
+	end
+	if s <= settled then return true end
+
+	local have = team.log and team.log[author] and team.log[author][s]
+	if not have then return false end
+	local h = op.h
+	return IsSecret(h) or have.h ~= h
 end
 
 -- An author delivers their own op; anyone else's only counts when a current officer relays it. A revoked author's
--- ops up to the cutoff are taken from a relay only. Whether the author was allowed to write it is Trust:Classify's
+-- ops for settled slots are taken from a relay only. Whether the author was allowed to write it is Trust:Classify's
 -- question.
 HANDLERS.OP = function(team, env, from)
 	local op = env.d
@@ -63,8 +80,8 @@ HANDLERS.OP = function(team, env, from)
 			return false
 		end
 		via = from
-	elseif RewritesRevoked(team, author, op.s) then
-		PRM:Trace("shell: op at or below the cutoff sent by its revoked author dropped")
+	elseif RewritesRevoked(team, author, op) then
+		PRM:Trace("shell: op for a settled slot sent by its revoked author dropped")
 		return false
 	end
 	local result, why = PRM.Ops:Ingest(env.t, op, via)

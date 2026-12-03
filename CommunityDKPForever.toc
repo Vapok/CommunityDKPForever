@@ -30,6 +30,7 @@ Modules/PRM/Wire.lua
 Modules/PRM/Ops.lua
 Modules/PRM/Trust.lua
 Modules/PRM/Shell.lua
+Modules/PRM/Sync.lua
 Modules/UI/Widgets.lua
 Modules/UI/MinimapButton.lua
 Modules/Sync.lua

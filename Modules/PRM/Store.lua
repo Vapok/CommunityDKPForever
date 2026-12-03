@@ -103,15 +103,24 @@ end
 
 local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
--- Non-negative integer to lowercase base-36.
+local MAX_EXACT = 9007199254740992   -- 2^53: every integer up to here is exact in a double
+-- A non-negative integer that id arithmetic can use exactly. Rejects NaN, +-inf, fractions, negatives, secrets, non-numbers.
+local function IsIdNumber(n)
+	if type(n) ~= "number" or (issecretvalue and issecretvalue(n)) then return false end
+	return n >= 0 and n <= MAX_EXACT and n % 1 == 0
+end
+
+-- Non-negative integer (<= 2^53) to lowercase base-36, or nil for anything else. At most 12 digits (36^12 > 2^53).
 function Store.B36(n)
+	if not IsIdNumber(n) then return nil end
 	local out = ""
-	repeat
+	for _ = 1, 12 do
 		local d = n % 36
 		out = DIGITS:sub(d + 1, d + 1) .. out
 		n = (n - d) / 36
-	until n == 0
-	return out
+		if n == 0 then return out end
+	end
+	return nil                                                    -- unreachable for valid input
 end
 
 function Store.IsValidTeamId(id)
@@ -122,8 +131,8 @@ local function DefaultNow()
 	return GetServerTime()
 end
 
-local function DefaultRand()
-	return math.random(0, 2147483647)
+local function DefaultRand()                                   -- AD-38 §17: never a span >= 2^31 (C int overflow)
+	return math.random(0, 32767) * 65536 + math.random(0, 65535)
 end
 
 -- The __prm container, or nil before MigratePRM has run.
@@ -142,7 +151,8 @@ local function Chars()
 	return p and type(p.chars) == "table" and p.chars or nil
 end
 
--- id, or nil + "not_ready" (founder is not yet a full name) | "collision". deps = { now, rand } (tests inject them).
+-- id, or nil + "not_ready" (founder is not yet a full name) | "id_source" (unusable clock/rand) | "collision".
+-- deps = { now, rand } (tests inject them).
 function Store:GenerateTeamId(founder, deps)
 	local c = self.CanonicalName(founder)
 	if not self.IsFullName(c) then return nil, "not_ready" end
@@ -151,7 +161,10 @@ function Store:GenerateTeamId(founder, deps)
 	local teams = Teams()
 	local owner = self.B36(self.H32(c))
 	for _ = 1, ID_MAX_TRIES do
-		local id = self.B36(now()) .. "." .. self.B36(rand()) .. "." .. owner
+		local t, r = self.B36(now()), self.B36(rand())
+		if not (t and r) then return nil, "id_source" end
+		local id = t .. "." .. r .. "." .. owner
+		if not self.IsValidTeamId(id) then return nil, "id_source" end
 		if not (teams and teams[id]) then return id end
 	end
 	return nil, "collision"
@@ -255,7 +268,7 @@ local function TeamName(name)
 	return n
 end
 
--- A new team record, NOT inserted. nil + "invalid_name" | "not_ready" | "collision".
+-- A new team record, NOT inserted. nil + "invalid_name" | "not_ready" | "id_source" | "collision".
 function Store:CreateTeamRecord(name, founder, deps)
 	local teamName = TeamName(name)
 	if not teamName then return nil, "invalid_name" end
@@ -263,8 +276,10 @@ function Store:CreateTeamRecord(name, founder, deps)
 	local id, why = self:GenerateTeamId(owner, deps)
 	if not id then return nil, why end
 	local now = deps and deps.now or DefaultNow
+	local createdAt = now()
+	if not IsIdNumber(createdAt) then return nil, "id_source" end
 	local rec = {
-		meta = { id = id, name = teamName, note = "", founder = owner, createdAt = now(), state = "active" },
+		meta = { id = id, name = teamName, note = "", founder = owner, createdAt = createdAt, state = "active" },
 		roles = { rv = 1, creator = owner, officers = {}, cutoffs = {}, chain = {} },
 		log = {},
 		attest = {},

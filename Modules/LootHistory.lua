@@ -247,7 +247,7 @@ local function CommDKPDeleteMenu(index)
 	local describe = ("delete the loot history entry %s won by %s"):format(tostring(entry.loot), tostring(entry.player))
 
 	StaticPopupDialogs["DELETE_LOOT_ENTRY"] = {
-	  text = deleteString,
+	  text = CommDKP:NameTeamInConfirm(deleteString, nil, true),   -- AD-42 §7.2: names a Community Team
 	  button1 = L["YES"],
 	  button2 = L["NO"],
 	  OnAccept = function()

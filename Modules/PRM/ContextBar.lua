@@ -53,8 +53,20 @@ local LOCKED_INACTIVE = { "1D1915", "6E6254", "9A8F7F" }
 local TRIM_GUILD, TRIM_LOCKED = "C9A24A", "9A8B74"
 local ARCHIVED_HEX = "7E6F59"                  -- UX §15.2 "locked"
 local CARD_W, CARD_H, CARD_GAP, LED_CAP = 168, 128, 12, 5
--- picker state dot per Trust:State (UX §15.2 positive / syncing / danger / locked)
-local STATE_DOT = { CONFIRMED = "6CCB5F", SYNCING = "D9AD33", BEHIND = "E8574A", OFFLINE = ARCHIVED_HEX }
+-- AD-40 §6.2: one entry per Trust:State. l, r = cdkp-pip-states.tga cell; hex (UX §15.2 positive / danger / syncing /
+-- locked) tints the pip and the picker state dot. These never follow the accent.
+local PIP = {
+	CONFIRMED = { l = 0.000, r = 0.125, hex = "6CCB5F", key = "PIPCONFIRMED", text = "Confirmed",
+		tip = "Officer-Confirmed: you have everything an officer has." },
+	BEHIND = { l = 0.375, r = 0.500, hex = "E8574A", key = "PIPBEHIND", text = "Behind",
+		tip = "Missing %d updates. Balances may be wrong." },
+	SYNCING = { l = 0.500, r = 0.625, hex = "D9AD33", key = "PIPSYNCING", text = "Syncing",
+		tip = "Still receiving updates." },
+	OFFLINE = { l = 0.750, r = 0.875, hex = ARCHIVED_HEX, key = "PIPOFFLINE", text = "Offline",
+		tip = "No teammates heard. Showing your saved data." },
+}
+local FULL_TURN = 2 * math.pi
+local MINIMAP_GLYPH = "|T" .. MEDIA .. "cdkp-prm-glyphs:14:14:0:0:128:128:0:16:0:16|t "
 
 local ROLE_BADGE = {
 	CREATOR       = { glyph = "crown",  hex = "FFD100", key = "ROLELEADER",   text = "Leader" },
@@ -145,7 +157,10 @@ function CB.Rows()
 			if Ambiguate then founder = Ambiguate(founder, "short") end
 			row.suffix = "(" .. W.StripEscapes(founder) .. ")"
 		end
-		if not t.archived and PRM.Trust then row.dotHex = STATE_DOT[(PRM.Trust:State(t.id))] end
+		if not t.archived and PRM.Trust then
+			local pip = PIP[(PRM.Trust:State(t.id))]
+			row.dotHex = pip and pip.hex
+		end
 		rows[i] = row
 	end
 	return rows
@@ -485,7 +500,7 @@ function CB:BuildBar(f)
 	badge.Text = W.CreateText(badge, "label", nil, "LEFT")
 	badge.Text:SetPoint("LEFT", badge.Glyph, "RIGHT", 7, 0)
 
-	-- Trust pip and label shell (painted by 34E)
+	-- Trust pip and label (painted by CB:PaintPips); PipSpin drives the SYNCING rotation
 	bar.Pip = bar:CreateTexture(nil, "ARTWORK")
 	bar.Pip:SetSize(16, 16)
 	bar.Pip:SetPoint("LEFT", badge, "RIGHT", 14, 0)
@@ -493,6 +508,7 @@ function CB:BuildBar(f)
 	bar.Pip:Hide()
 	bar.PipLabel = W.CreateText(bar, "caption", nil, "LEFT")
 	bar.PipLabel:SetPoint("LEFT", bar.Pip, "RIGHT", 6, 0)
+	bar.PipSpin = CreateFrame("Frame", nil, bar)
 
 	bar.Caption = W.CreateText(bar, "caption", L["CONTEXTBARHINT"] or "Create or join a team below.", "LEFT", "textMuted")
 	bar.Caption:SetPoint("LEFT", picker, "RIGHT", 14, 0)
@@ -569,6 +585,147 @@ local function ActiveTeam()
 	return PRM:ResolveTeam(ctx.teamId), ctx.teamId
 end
 
+local function IsTeamArchived(team, teamId)
+	if not (team and team.meta) then return false end
+	local entry = CB:Entry()
+	return IsArchived(team, entry and type(entry.member) == "table" and entry.member[teamId])
+end
+
+------------------------------------------------
+-- AD-40 §6.2: four-state trust pip (Context Bar and roster footer)
+------------------------------------------------
+-- The team the pips describe: nil without a team, in the empty state or for an archived team.
+local function PipTeam(f)
+	if not f or f.cdkpEmpty then return nil end
+	local team, teamId = ActiveTeam()
+	if not (team and team.meta) or IsTeamArchived(team, teamId) then return nil end
+	return teamId
+end
+
+-- state, PIP entry, tooltip text. Falls back to OFFLINE.
+local function PipState(teamId)
+	local state, info
+	if teamId and PRM.Trust then state, info = PRM.Trust:State(teamId) end
+	if not PIP[state] then state = "OFFLINE" end
+	local pip = PIP[state]
+	local tip = L[pip.key .. "TT"] or pip.tip
+	if state == "BEHIND" then tip = tip:format(info and info.missing or 0) end
+	return state, pip, tip
+end
+
+local function SpinPip(host, elapsed)                           -- one clockwise turn per second
+	host.cdkpAngle = ((host.cdkpAngle or 0) - elapsed * FULL_TURN) % FULL_TURN
+	host.cdkpTex:SetRotation(host.cdkpAngle)
+end
+
+-- host: the frame whose OnUpdate rotates tex; the script exists only while a SYNCING pip is wanted.
+local function SetSpinning(host, tex, on)
+	if on then
+		if host.cdkpTex then return end
+		host.cdkpTex = tex
+		host:SetScript("OnUpdate", SpinPip)
+		return
+	end
+	if host.cdkpTex then host:SetScript("OnUpdate", nil) end
+	host.cdkpTex, host.cdkpAngle = nil, nil
+	tex:SetRotation(0)
+end
+
+local function DrawPip(host, tex, state, pip)
+	tex:SetTexCoord(pip.l, pip.r, 0, 1)
+	tex:SetVertexColor(Colour(pip.hex))
+	SetSpinning(host, tex, state == "SYNCING")
+	if state == "SYNCING" then tex:SetRotation(host.cdkpAngle or 0) end
+end
+
+local function ShowPipTooltip(owner)
+	if not GameTooltip then return end
+	local _, pip, tip = PipState(PipTeam(CB.f))
+	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT", 0, 0)
+	GameTooltip:SetText(L[pip.key] or pip.text, Colour(pip.hex))
+	GameTooltip:AddLine(tip, 1, 1, 1, true)
+	GameTooltip:Show()
+end
+
+local function IgnoreClick() end                                -- the Broadcast button does nothing in Community Teams
+
+local function SetGuildPipShown(seed, shown)
+	local icon, art = CommDKP.DKPTable.SeedVerifyIcon, seed.cdkpPip
+	if icon then icon:SetShown(shown) end
+	if art then
+		art.ring:SetShown(shown)
+		art.highlight:SetShown(shown)
+	end
+end
+
+-- Swaps the footer between the Guild pip (its art and scripts are only set aside) and the Community Teams pip.
+local function PaintFooterPip(isPRM, teamId)
+	local tbl = CommDKP.DKPTable
+	local seed, tex = tbl and tbl.SeedVerify, tbl and tbl.SeedVerifyPRM
+	if not (seed and tex) then return end
+	if not isPRM then
+		local saved = seed.cdkpGuildScripts
+		if not saved then return end                             -- not swapped: nothing to restore
+		seed.cdkpGuildScripts = nil
+		SetSpinning(seed, tex, false)
+		tex:Hide()
+		SetGuildPipShown(seed, true)
+		seed:SetScript("OnEnter", saved.enter)
+		seed:SetScript("OnMouseDown", saved.down)
+		return
+	end
+	if not seed.cdkpGuildScripts then
+		seed.cdkpGuildScripts = { enter = seed:GetScript("OnEnter"), down = seed:GetScript("OnMouseDown") }
+		seed:SetScript("OnMouseDown", IgnoreClick)
+	end
+	seed:SetScript("OnEnter", ShowPipTooltip)
+	SetGuildPipShown(seed, false)
+	local state, pip = PipState(teamId)
+	tex:Show()
+	DrawPip(seed, tex, state, pip)
+end
+
+-- Called by StatusVerify_Update (Community Teams) and by Layout, which SetUIMode and the 1 s ticker reach.
+function CB:PaintPips()
+	local f = self.f
+	local isPRM = PRM.uiMode == "PRM"
+	local teamId = isPRM and PipTeam(f) or nil
+	local bar = f and f.ContextBar
+	if bar and bar.Pip then
+		local shown = teamId ~= nil
+		bar.Pip:SetShown(shown)
+		bar.PipSpin:SetShown(shown)
+		bar.PipLabel:SetShown(shown and f:GetWidth() >= PIP_LABEL_MIN_W)
+		if shown then
+			local state, pip = PipState(teamId)
+			DrawPip(bar.PipSpin, bar.Pip, state, pip)
+			bar.PipLabel:SetText(L[pip.key] or pip.text)
+		else
+			SetSpinning(bar.PipSpin, bar.Pip, false)
+		end
+	end
+	PaintFooterPip(isPRM, teamId)
+end
+
+------------------------------------------------
+-- AD-40 §6.4: minimap tooltip line (hooked once; MinimapButton.lua is not edited)
+------------------------------------------------
+local function AddMinimapLine(button)
+	if button.isDragging or PRM.uiMode ~= "PRM" or not GameTooltip then return end
+	local team = ActiveTeam()
+	if not (team and team.meta) then return end
+	local r, g, b = CommDKP.Theme:Color("prmHi")
+	GameTooltip:AddLine(MINIMAP_GLYPH .. (L["MINIMAPPRM"] or "Community Team: %s"):format(W.StripEscapes(team.meta.name)), r, g, b)
+	GameTooltip:Show()
+end
+
+function CB:HookMinimap()
+	local button = CommDKP.MinimapButton
+	if self.minimapHooked or not button then return end
+	self.minimapHooked = true
+	button:HookScript("OnEnter", AddMinimapLine)
+end
+
 -- Shows or hides the bar for the window mode, fills it and applies the pip label width rule (R40-4).
 function CB:Layout()
 	local f = self.f
@@ -579,9 +736,7 @@ function CB:Layout()
 	if not empty then team, teamId = ActiveTeam() end
 	bar:SetShown(f.cdkpIsPRM == true)
 
-	local entry = self:Entry()
-	local member = teamId and entry and type(entry.member) == "table" and entry.member[teamId]
-	local archived = team ~= nil and team.meta ~= nil and IsArchived(team, member)
+	local archived = IsTeamArchived(team, teamId)
 	bar.cdkpArchived = archived
 	CB.PaintBar(bar)
 
@@ -602,8 +757,7 @@ function CB:Layout()
 		badge:SetWidth(21 + TextWidth(badge.Text))
 	end
 
-	bar.Pip:SetShown(team ~= nil and bar.cdkpPipPainted == true)   -- 34E sets cdkpPipPainted
-	bar.PipLabel:SetShown(team ~= nil and f:GetWidth() >= PIP_LABEL_MIN_W)
+	self:PaintPips()
 end
 
 -- Re-evaluates the tab locks and repaints the header. Safe before Build and from the 1 s ticker.
@@ -611,6 +765,7 @@ function CB:Refresh()
 	local f = self.f
 	local holder = f and f.ModeTabs
 	if not holder then return end
+	self:HookMinimap()
 	local guildTip, communityTip = self:LockState()
 	local tips = { GM = guildTip, PRM = communityTip }
 	for mode, tab in pairs(holder.Tabs) do

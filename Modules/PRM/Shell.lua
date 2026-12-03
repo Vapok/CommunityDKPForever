@@ -38,25 +38,26 @@ end
 Shell.HANDLERS = Shell.HANDLERS or {}
 local HANDLERS = Shell.HANDLERS
 
+-- AD-41 §2.2: kinds that may arrive for a team I am not an active member of, [kind] = function(env, from, dist).
+-- They run without a team or a context, so each one validates everything itself.
+Shell.PREMEMBER = Shell.PREMEMBER or {}
+
 ------------------------------------------------
 -- AD-38 §9.3: officer-direct acceptance
 ------------------------------------------------
--- AD-38 §15 MF-3 / MF-3b: a cutoff and a QACCEPT name only a sequence number, so a revoked author could still sign a
--- different op for a settled slot. true if op, sent by its own author, is such an op and the author is not a current
--- officer: at or below any cutoff or approved upTo, or for a slot already holding another op. A first op for an empty,
--- undecided slot passes, because quarantine needs it.
+-- AD-38 §15 MF-3 / MF-3b, AD-41 §2.2: a pin (cutoff, transfer or decision) names a sequence number, so its author
+-- could still sign a different op for a settled slot. true if op, sent by its own author, is such an op and the author
+-- is not a current officer: at or below the highest pin, or for a slot already holding another op. A first op for an
+-- empty, unpinned slot passes, because quarantine needs it.
 local function RewritesRevoked(team, author, op)
 	if PRM.Trust:IsOfficerNow(team, author) then return false end
-	local c = team.roles.cutoffs and team.roles.cutoffs[author]
+	local pins = PRM.Trust:PinsOf(team, author)
 	local s = op.s
-	if c == nil or IsSecret(s) or type(s) ~= "number" then return false end
+	if #pins == 0 or IsSecret(s) or type(s) ~= "number" then return false end
 
-	local settled = c.s
-	for _, window in ipairs(c.prior or {}) do
-		settled = math.max(settled, window.s)
-	end
-	for _, d in ipairs(team.roles.decisions and team.roles.decisions[author] or {}) do
-		if d.accept then settled = math.max(settled, d.upTo) end
+	local settled = 0
+	for _, pin in ipairs(pins) do
+		settled = math.max(settled, pin.s)
 	end
 	if s <= settled then return true end
 
@@ -102,17 +103,18 @@ HANDLERS.BATCH = function(team, env, from)
 	return true
 end
 
--- Who may deliver an entry is decided against the roles held before any of this message is applied.
+-- Who may deliver an entry is decided against the roles held before any of this message is applied. A former Creator
+-- delivers only their own entries (AD-41 §1.5).
 HANDLERS.ROLES = function(team, env, from)
 	local chain = env.d.chain
 	if not IsTable(chain) then return false end
-	local officer = PRM.Trust:IsOfficerNow(team, from)
+	local officer = PRM.Trust:MayRelayRoles(team, from)
 	local accepted = {}
 	for _, rop in pairs(chain) do
 		if IsTable(rop) and (officer or (IsText(rop.a) and rop.a == from)) then accepted[#accepted + 1] = rop end
 	end
 	if #accepted == 0 then return false end
-	return PRM.Trust:IngestRolesChain(team, accepted) > 0
+	return PRM.Trust:IngestRolesChain(team, accepted, from) > 0
 end
 
 ------------------------------------------------
@@ -196,7 +198,11 @@ function Shell:OnMessage(prefix, env, sender, dist)
 		return false
 	end
 	local team = MyTeam(env.t)
-	if not team then return false end
+	if not team then
+		local pre = rawget(self.PREMEMBER, env.k)
+		if pre then xpcall(function() pre(env, from, dist) end, geterrorhandler()) end
+		return false
+	end
 
 	PRM.Trust:NoteHeard(env.t, from)
 	if env.rv > team.roles.rv then PRM.Trust:NoteRolesBehind(env.t, env.rv) end

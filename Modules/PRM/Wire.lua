@@ -30,7 +30,9 @@ Wire.KINDS = {                                              -- k -> prefix it ma
 	OP = P.OP,
 	BATCH = P.SYNC, ROLES = P.SYNC, CP = P.SYNC,
 	LIVE = P.RAID,
+	JOINREQ = P.CTL, JOINOK = P.CTL,                        -- AD-41 §5.1: join by code
 }
+Wire.TEAMLESS = { JOINREQ = true }                          -- may be built without a local team record
 Wire.DROP_IN_LOCKDOWN = { PRES = true, HEAD = true, NEED = true, BATCH = true }   -- AC-32.6
 Wire.MAX_PAGE = 2400          -- BR-32.12: one encoded BATCH/ROLES page
 Wire.MAX_OP = 2000            -- one op, encoded standalone
@@ -121,8 +123,15 @@ end
 -- nil for an unknown team. `sig` is reserved and never set in v1.1.
 function Wire:BuildEnvelope(teamId, k, d)
 	local team = PRM:ResolveTeam(teamId)
-	if not (team and type(team.roles) == "table") then return nil end
-	return { v = ENVELOPE_VERSION, t = teamId, k = k, rv = team.roles.rv, d = Wire.StripLocal(d) }
+	local rv
+	if team and type(team.roles) == "table" then
+		rv = team.roles.rv
+	elseif not team and Wire.TEAMLESS[k] then
+		rv = 1                                              -- the joiner holds no record yet
+	else
+		return nil
+	end
+	return { v = ENVELOPE_VERSION, t = teamId, k = k, rv = rv, d = Wire.StripLocal(d) }
 end
 
 ------------------------------------------------

@@ -1,8 +1,8 @@
 --[[
-	PRM trust (AD-38 §8): the roles chain, op authorization with revocation cutoffs, the Creator's quarantine
-	decisions, the officer-direct trust states and the award gate.
-	team.roles.chain is the source of truth for roles: rv, creator, officers, cutoffs and decisions are replayed from
-	it. Ops are classified on every rebuild, so the outcome does not depend on the order ops and roles arrive in.
+	PRM trust (AD-38 §8, AD-41 §1): the roles chain, op authorization with revocation cutoffs, the Creator's
+	quarantine decisions, the officer-direct trust states and the award gate.
+	team.roles.chain is the source of truth for roles: rv, creator, officers, cutoffs, decisions, pins, formers and the
+	team name are replayed from it. Ops are classified on every rebuild, so the outcome does not depend on the order ops and roles arrive in.
 	Loads before comm.lua: CommDKP.Sync is never referenced at load time.
 --]]
 
@@ -20,19 +20,28 @@ local MAX_INT = 4503599627370496                          -- 2^52
 local HEARD_SECONDS = 600                                 -- §8.5: an officer HEAD, or any member message, stays fresh
 local SYNC_SECONDS = 15                                   -- §8.5: a NEED or a "more" page means a transfer is running
 
+local MAX_PER_RV = 8                                      -- AD-41 §1.5: candidate entries considered per version
+local MAX_WAIT_AHEAD = 64                                 -- AD-41 §12A: how far past the tip an entry may wait
+local MIN_NAME_CHARS, MAX_NAME_CHARS = 3, 24              -- team name, UTF-8 characters
+local MAX_NAME_BYTES = MAX_NAME_CHARS * 4
+
 local OFFICER_ROLES = { CO_LEADER = true, MASTER_LOOTER = true }
+local RANK = { MASTER_LOOTER = 1, CO_LEADER = 2 }
 
 -- The fields of each rop kind beyond the common ones. CLAIM is v1.2 and therefore unknown here.
 local ROP_FIELDS = {
 	GRANT = { "who", "role" },
-	REVOKE = { "who", "cutoff" },
-	TRANSFER = { "to", "oldCreatorBecomes" },
+	REVOKE = { "who", "cutoff", "th" },
+	TRANSFER = { "to", "oldCreatorBecomes", "cutoff", "th" },
 	DISSOLVE = {},
-	QACCEPT = { "who", "upTo" },
-	QREJECT = { "who", "upTo" },
+	QACCEPT = { "who", "upTo", "th" },
+	QREJECT = { "who", "upTo", "th" },
+	SEAL = {},
+	RENAME = { "name" },
 }
 local COMMON_FIELDS = { "rv", "a", "p", "ts", "op", "h" }
-local AUTHORABLE = { GRANT = "roles.edit", REVOKE = "roles.edit", TRANSFER = "team.transfer", DISSOLVE = "team.dissolve" }
+local AUTHORABLE = { GRANT = "roles.edit", REVOKE = "roles.edit", TRANSFER = "team.transfer", DISSOLVE = "team.dissolve",
+	RENAME = "team.rename", SEAL = "team.transfer" }
 
 ------------------------------------------------
 -- Small helpers
@@ -49,6 +58,17 @@ local function IsHash(v)
 	return not IsSecret(v) and type(v) == "string" and #v == 16 and v:match("^%x+$") ~= nil
 end
 
+local function Trim(v)
+	return (v:match("^%s*(.-)%s*$"))
+end
+
+local function IsTeamName(v)
+	if IsSecret(v) or type(v) ~= "string" or #v > MAX_NAME_BYTES then return false end
+	if v:find("|", 1, true) or v:find("[%z\1-\31]") or Trim(v) ~= v then return false end
+	local chars = select(2, v:gsub("[^\128-\191]", ""))
+	return chars >= MIN_NAME_CHARS and chars <= MAX_NAME_CHARS
+end
+
 local function IsPlayer(v)
 	return not IsSecret(v) and type(v) == "string" and #v <= MAX_NAME and PRM.Store.CanonicalName(v) == v
 		and PRM.Store.IsFullName(v)
@@ -61,6 +81,8 @@ local FIELD_OK = {
 	oldCreatorBecomes = function(v) return OFFICER_ROLES[v] == true or v == "RAIDER" end,
 	cutoff = function(v) return IsInt(v, 0) end,
 	upTo = function(v) return IsInt(v, 1) end,
+	th = function(v) return IsHash(v) and v:match("^[0-9a-f]+$") ~= nil end,
+	name = IsTeamName,
 }
 
 local function CopyMap(t)
@@ -74,7 +96,7 @@ end
 ------------------------------------------------
 function Trust:HashRop(teamId, rop)
 	local body = PRM.Wire.StripLocal(rop)
-	body.h = nil
+	body.h, body.sig = nil, nil
 	local H = PRM.Hash
 	return H.H64(teamId .. "|R|" .. H.CanonicalEncode(body))
 end
@@ -97,7 +119,8 @@ local function ReadRop(teamId, rop)
 		out[name], allowed[name] = rop[name], true
 	end
 	for k in pairs(rop) do
-		if not allowed[k] and not (type(k) == "string" and k:sub(1, 1) == "_") then return nil, "extra_field" end
+		-- AD-41 W-1: a top-level sig (a later signed format) is ignored: not copied, not hashed
+		if not allowed[k] and k ~= "sig" and not (type(k) == "string" and k:sub(1, 1) == "_") then return nil, "extra_field" end
 	end
 	local hashed, h = pcall(Trust.HashRop, Trust, teamId, out)
 	if not hashed or h ~= out.h then return nil, "hash" end
@@ -108,7 +131,13 @@ end
 local function Follows(state, rop)
 	if state.dissolvedRv or rop.a ~= state.creator or rop.p ~= state.h then return false end
 	if (rop.op == "GRANT" or rop.op == "REVOKE") and rop.who == state.creator then return false end
+	if rop.op == "GRANT" then
+		-- AD-41 §1.2: authority is only ever taken away by an entry that carries a cutoff
+		local held = state.officers[rop.who]
+		if held and RANK[rop.role] < RANK[held] then return false end
+	end
 	if rop.op == "TRANSFER" and rop.to == state.creator then return false end
+	if rop.op == "SEAL" and state.lastOp ~= "TRANSFER" then return false end
 	return true
 end
 
@@ -121,6 +150,13 @@ local function Reinstate(cutoffs, who, rv)
 		window.regrantRv = window.regrantRv or rv
 	end
 	c.regrantRv = c.regrantRv or rv
+end
+
+-- AD-41 §1.3 / §1.4: author's slot s is known to hold the op hashed h (ZERO with s = 0: no ops)
+local function Pin(state, author, rv, s, h, kind)
+	local list = state.pins[author] or {}
+	state.pins[author] = list
+	list[#list + 1] = { rv = rv, s = s, h = h, kind = kind }
 end
 
 local APPLY = {
@@ -137,6 +173,7 @@ local APPLY = {
 			prior[#prior + 1] = { rv = old.rv, s = old.s, regrantRv = old.regrantRv }
 		end
 		state.cutoffs[rop.who] = { rv = rop.rv, s = rop.cutoff, prior = prior }
+		Pin(state, rop.who, rop.rv, rop.cutoff, rop.th, "REVOKE")
 	end,
 	TRANSFER = function(state, rop)
 		local old = state.creator
@@ -145,9 +182,15 @@ local APPLY = {
 		state.officers[rop.to] = nil
 		Reinstate(state.cutoffs, rop.to, rop.rv)
 		if rop.oldCreatorBecomes ~= "RAIDER" then Reinstate(state.cutoffs, old, rop.rv) end
+		Pin(state, old, rop.rv, rop.cutoff, rop.th, "TRANSFER")
+		state.formers[old], state.formers[rop.to] = true, nil
 	end,
 	DISSOLVE = function(state, rop)
 		state.dissolvedRv = rop.rv
+	end,
+	SEAL = function() end,                                    -- the recipient's endorsement: counts in the fork choice
+	RENAME = function(state, rop)
+		state.name = rop.name
 	end,
 }
 
@@ -156,28 +199,50 @@ local function Decide(state, rop)
 	local list = state.decisions[rop.who] or {}
 	state.decisions[rop.who] = list
 	list[#list + 1] = { rv = rop.rv, upTo = rop.upTo, accept = rop.op == "QACCEPT" }
+	Pin(state, rop.who, rop.rv, rop.upTo, rop.th, rop.op)
 end
 APPLY.QACCEPT = Decide
 APPLY.QREJECT = Decide
 
 local function Snap(state)
 	return { roles = { creator = state.creator, officers = CopyMap(state.officers) }, h = state.h,
-		dissolvedRv = state.dissolvedRv }
+		dissolvedRv = state.dissolvedRv, lastOp = state.lastOp, formers = CopyMap(state.formers) }
+end
+
+local function Genesis(team)
+	return { rv = 1, creator = team.meta.founder, officers = {}, cutoffs = {}, decisions = {}, pins = {}, formers = {},
+		h = PRM.Hash.ZERO }
+end
+
+local function Advance(state, rop)
+	state.rv, state.h = rop.rv, rop.h
+	APPLY[rop.op](state, rop)
+	state.lastOp = rop.op
+end
+
+-- What Follows needs, taken from a snapshot.
+local function StateOf(snap)
+	return { creator = snap.roles.creator, officers = snap.roles.officers, h = snap.h, dissolvedRv = snap.dissolvedRv,
+		lastOp = snap.lastOp }
 end
 
 -- Genesis plus the contiguous valid chain. Reads the team only. snaps[rv] is the state after version rv.
 local function Replay(team)
-	local state = { rv = 1, creator = team.meta.founder, officers = {}, cutoffs = {}, decisions = {},
-		h = PRM.Hash.ZERO }
+	local state = Genesis(team)
 	local snaps = { Snap(state) }
 	local chain = team.roles.chain or {}
 	while true do
 		local stored = chain[state.rv + 1]
 		local rop = stored and ReadRop(team.meta.id, stored)
 		if not (rop and rop.rv == state.rv + 1 and Follows(state, rop)) then break end
-		state.rv, state.h = rop.rv, rop.h
-		APPLY[rop.op](state, rop)
+		Advance(state, rop)
 		snaps[state.rv] = Snap(state)
+	end
+	for _, list in pairs(state.pins) do
+		table.sort(list, function(a, b)
+			if a.s ~= b.s then return a.s < b.s end
+			return a.rv < b.rv
+		end)
 	end
 	return state, snaps
 end
@@ -212,7 +277,29 @@ local function RefreshMyRole(teamId)
 	end
 end
 
--- Replays the chain into team.roles (and meta.state), then rebuilds the tables: classification depends on roles.
+local sealing = {}                                        -- [teamId .. ":" .. rv] = true: SEAL scheduled this session
+
+-- AD-41 §1.5: the recipient of a TRANSFER endorses it while it is the tip.
+local function ScheduleSeal(team, state)
+	if state.lastOp ~= "TRANSFER" or PRM.Store.readOnly then return end
+	local me = PRM.Store.CanonicalName(CommDKP:GetPlayerName())
+	if not (me and PRM.Store.IsFullName(me)) or state.creator ~= me then return end
+	local teamId = team.meta.id
+	local key = PRM.Store:GetMyCharKey()
+	local entry = key and PRM.Store:GetCharEntry(key)
+	local membership = entry and entry.member and entry.member[teamId]
+	if not (membership and membership.state == "active") then return end
+	local once = teamId .. ":" .. state.rv
+	if sealing[once] then return end
+	sealing[once] = true
+	C_Timer.After(0, function()
+		local ok, why = Trust:AuthorRoles(teamId, "SEAL", {})
+		if not ok then PRM:Trace("roles: transfer not sealed (%s)", tostring(why)) end
+	end)
+end
+
+-- Replays the chain into team.roles (and meta.state and name), then rebuilds the tables: classification depends on
+-- roles.
 function Trust:RebuildRoles(team)
 	if PRM.Store.readOnly then return false, "readonly" end
 	if type(team) ~= "table" or type(team.meta) ~= "table" or type(team.roles) ~= "table" then return false, "no_team" end
@@ -221,6 +308,11 @@ function Trust:RebuildRoles(team)
 	roles.chain = roles.chain or {}
 	roles.rv, roles.creator, roles.officers = state.rv, state.creator, state.officers
 	roles.cutoffs, roles.decisions = state.cutoffs, state.decisions
+	roles.pins, roles.formers, roles.lastOp = state.pins, state.formers, state.lastOp
+	team.meta.name0 = team.meta.name0 or team.meta.name       -- the genesis name, kept once
+	team.meta.name = state.name or team.meta.name0
+	local teams = type(team.db) == "table" and team.db.teams
+	if type(teams) == "table" and type(teams["0"]) == "table" then teams["0"].name = team.meta.name end
 	if state.dissolvedRv then
 		team.meta.state, team.meta.dissolvedRv = "dissolved", state.dissolvedRv
 	elseif team.meta.dissolvedRv then                        -- the dissolve lost a fork
@@ -229,33 +321,142 @@ function Trust:RebuildRoles(team)
 	Remember(team, snaps)
 	RefreshMyRole(team.meta.id)
 	PRM.Ops:ScheduleMaterialize(team.meta.id)
+	ScheduleSeal(team, state)
 	return true
 end
 
--- Stores the rop in its slot unless a rop that fits the chain better is already there. true if stored.
-local function Place(team, rop)
-	local chain = team.roles.chain
-	local _, snaps = Replay(team)
-	local before = snaps[rop.rv - 1]
-	local have = chain[rop.rv]
-	if have and have.h == rop.h then return false end
-	if before then
-		local state = { creator = before.roles.creator, h = before.h, dissolvedRv = before.dissolvedRv }
-		if not Follows(state, rop) then return false end
-		have = have and ReadRop(team.meta.id, have)
-		if have and not Follows(state, have) then have = nil end       -- left over from the losing side of a fork
+------------------------------------------------
+-- AD-41 §1.5: branch fork choice
+------------------------------------------------
+-- A branch is a list { rop, tail } with the fork-choice key of the branch that starts at rop: k1 it holds a
+-- TRANSFER, k2 the first TRANSFER has an entry after it (sealed), k3 the hash of that entry if so, else of rop.
+local function Branch(rop, tail)
+	local node = { rop = rop, tail = tail }
+	if rop.op == "TRANSFER" then
+		node.k1, node.k2 = 1, tail and 1 or 0
+		node.k3 = tail and tail.rop.h or rop.h
+	elseif tail and tail.k1 == 1 then
+		node.k1, node.k2 = 1, tail.k2
+		node.k3 = tail.k2 == 1 and tail.k3 or rop.h
+	else
+		node.k1, node.k2, node.k3 = 0, 0, rop.h
 	end
-	if have then
-		PRM:Trace("roles: two different changes for version %d, keeping the smaller hash", rop.rv)
-		if not (rop.h < have.h) then return false end
-	end
-	chain[rop.rv] = rop
-	return true
+	return node
 end
 
--- Merges roles chain entries into the team (own or received; who may deliver them is the caller's check).
--- Returns the number stored. A fork keeps the smaller h, so every node settles on the same chain.
-function Trust:IngestRolesChain(team, rops)
+local function Before(a, b)                               -- true if a wins
+	if a.k1 ~= b.k1 then return a.k1 > b.k1 end
+	if a.k2 ~= b.k2 then return a.k2 > b.k2 end
+	return a.k3 < b.k3
+end
+
+-- A copy of state to try one entry on: fresh tables for what APPLY writes to (Follows reads none of the history).
+local function Try(state)
+	return { rv = state.rv, creator = state.creator, officers = CopyMap(state.officers), cutoffs = {}, decisions = {},
+		pins = {}, formers = {}, h = state.h, dissolvedRv = state.dissolvedRv, lastOp = state.lastOp }
+end
+
+-- The best branch that continues state, or nil. reached[rop] marks every candidate that links to the genesis; memo
+-- is keyed by rop.h, whose p chain fixes the state after it.
+local function Best(state, candidates, memo, reached)
+	local best
+	for _, rop in ipairs(candidates[state.rv + 1] or {}) do
+		if rop.p == state.h and Follows(state, rop) then
+			reached[rop] = true
+			local node = memo[rop.h]
+			if not node then
+				local after = Try(state)
+				Advance(after, rop)
+				node = Branch(rop, Best(after, candidates, memo, reached))
+				memo[rop.h] = node
+			end
+			if not best or Before(node, best) then best = node end
+		end
+	end
+	return best
+end
+
+-- [rv] = the adopted entry plus the smallest incoming ones, MAX_PER_RV distinct entries at most.
+local function Candidates(team, incoming)
+	local candidates, seen = {}, {}
+	local function Add(rop)
+		local list = candidates[rop.rv] or {}
+		candidates[rop.rv] = list
+		if not seen[rop.h] and #list < MAX_PER_RV then
+			seen[rop.h] = true
+			list[#list + 1] = rop
+		end
+	end
+	for rv, stored in pairs(team.roles.chain) do
+		local rop = ReadRop(team.meta.id, stored)
+		if rop and rop.rv == rv then Add(rop) end
+	end
+	table.sort(incoming, function(a, b)
+		if a.rv ~= b.rv then return a.rv < b.rv end
+		return a.h < b.h
+	end)
+	for _, rop in ipairs(incoming) do Add(rop) end
+	return candidates
+end
+
+-- The chain the candidates settle on: the winning branch, plus entries still waiting for the one before them (at most
+-- MAX_WAIT_AHEAD past the tip: the chain is saved, and anyone can send self-authored entries with any rv).
+local function Choose(team, candidates)
+	local reached, chain, tip = {}, {}, 1
+	local node = Best(Genesis(team), candidates, {}, reached)
+	while node do
+		tip = node.rop.rv
+		chain[tip] = node.rop
+		node = node.tail
+	end
+	for rv, list in pairs(candidates) do
+		if tip + 1 < rv and rv <= tip + MAX_WAIT_AHEAD then
+			for _, rop in ipairs(list) do
+				if not reached[rop] and not (chain[rv] and chain[rv].h < rop.h) then chain[rv] = rop end
+			end
+		end
+	end
+	return chain
+end
+
+local function Changed(old, new)
+	local n = 0
+	for rv, rop in pairs(new) do
+		if not (old[rv] and old[rv].h == rop.h) then n = n + 1 end
+	end
+	for rv in pairs(old) do
+		if not new[rv] then n = n + 1 end
+	end
+	return n
+end
+
+-- AD-41 §1.5 relay rules for entries the sender did not write: none from a former Creator, and none that sit above a
+-- TRANSFER the sender put into the same message.
+local function Relayable(team, rops, from)
+	if from == nil then return rops end
+	local relay = PRM.Store.CanonicalName(from)               -- who delivered the entries
+	local former = Trust:IsFormerCreator(team, relay)
+	local transferRv
+	for _, rop in ipairs(rops) do
+		if rop.op == "TRANSFER" and rop.a == relay and not (transferRv and transferRv < rop.rv) then
+			transferRv = rop.rv
+		end
+	end
+	local out = {}
+	for _, rop in ipairs(rops) do
+		if rop.a == relay or not (former or (transferRv and rop.rv > transferRv)) then
+			out[#out + 1] = rop
+		else
+			PRM:Trace("roles: relayed entry for version %d dropped", rop.rv)
+		end
+	end
+	return out
+end
+
+-- Merges roles chain entries into the team (own or received; who may deliver them is the caller's check, apart from
+-- the relay rules above). from: the sender, nil for local entries. Whole branches are compared, so arrival order does
+-- not decide a fork. Returns the number of entries that changed.
+function Trust:IngestRolesChain(team, rops, from)
 	if PRM.Store.readOnly or type(rops) ~= "table" then return 0 end
 	if type(team) ~= "table" or type(team.meta) ~= "table" or type(team.roles) ~= "table" then return 0 end
 	local list = {}
@@ -263,17 +464,28 @@ function Trust:IngestRolesChain(team, rops)
 		local rop, why = ReadRop(team.meta.id, raw)
 		if rop then list[#list + 1] = rop else PRM:Trace("roles: entry refused (%s)", tostring(why)) end
 	end
-	table.sort(list, function(a, b)
-		if a.rv ~= b.rv then return a.rv < b.rv end
-		return a.h < b.h
-	end)
+	list = Relayable(team, list, from)
+	if #list == 0 then return 0 end
 	team.roles.chain = team.roles.chain or {}
-	local stored = 0
-	for _, rop in ipairs(list) do
-		if Place(team, rop) then stored = stored + 1 end
+	local chain = Choose(team, Candidates(team, list))
+	local changed = Changed(team.roles.chain, chain)
+	if changed > 0 then
+		team.roles.chain = chain
+		self:RebuildRoles(team)
 	end
-	if stored > 0 then self:RebuildRoles(team) end
-	return stored
+	return changed
+end
+
+function Trust:IsFormerCreator(team, name)
+	local formers = type(team) == "table" and type(team.roles) == "table" and team.roles.formers
+	local c = PRM.Store.CanonicalName(name)
+	return c ~= nil and type(formers) == "table" and formers[c] == true
+end
+
+-- The pins on author's ops, sorted by s then rv. Do not modify.
+function Trust:PinsOf(team, author)
+	local pins = type(team) == "table" and type(team.roles) == "table" and team.roles.pins
+	return type(pins) == "table" and pins[author] or {}
 end
 
 ------------------------------------------------
@@ -295,6 +507,10 @@ end
 function Trust:Classify(team, op)
 	local roles = team.roles
 	if op.rv > roles.rv then return "wait_roles" end
+	-- AD-41 R-4: a former Creator wrote the cutoff himself, so a later op under an older roles version is forged
+	for _, pin in ipairs(roles.pins and roles.pins[op.a] or {}) do
+		if pin.kind == "TRANSFER" and op.s > pin.s and op.rv < pin.rv then return "reject" end
+	end
 	local action = PRM.Ops.ActionFor(op)
 	if not action or not PRM.Roles.Allows(PRM.Roles.RoleAt(team, op.a, op.rv), action) then return "reject" end
 	local c = roles.cutoffs and roles.cutoffs[op.a]
@@ -302,7 +518,11 @@ function Trust:Classify(team, op)
 	if not window then return "apply" end
 	for _, d in ipairs(roles.decisions and roles.decisions[op.a] or {}) do
 		if d.rv > window.rv and op.s <= d.upTo then
-			return d.accept and "apply" or "reject"
+			if not d.accept then return "reject" end
+			-- AD-41 §1.4: an approval covers only an op verified against the pinned hash
+			local pv = PRM.Ops.PinVerified
+			if pv == nil or pv(PRM.Ops, team, op) then return "apply" end
+			return "quarantine"
 		end
 	end
 	return "quarantine"
@@ -330,7 +550,7 @@ local function Author(teamId, kind, action, fields)
 		rop[name] = v
 	end
 	rop.h = Trust:HashRop(teamId, rop)
-	if not Follows({ creator = snaps[rv].roles.creator, h = snaps[rv].h }, rop) then return false, "invalid" end
+	if not Follows(StateOf(snaps[rv]), rop) then return false, "invalid" end
 
 	team.roles.chain = team.roles.chain or {}
 	team.roles.chain[rop.rv] = rop
@@ -339,20 +559,67 @@ local function Author(teamId, kind, action, fields)
 	return true
 end
 
--- ok, why. kind: GRANT {who, role} | REVOKE {who} | TRANSFER {to, oldCreatorBecomes} | DISSOLVE
-function Trust:AuthorRoles(teamId, kind, fields)
-	local action = AUTHORABLE[kind or ""]
-	if not action then return false, "kind" end
-	fields = CopyMap(fields or {})
-	if kind == "REVOKE" then
-		local team = PRM:ResolveTeam(teamId)
+-- The hash of the op in slot s of author's log; ZERO for s = 0 ("no ops").
+local function TipHash(team, author, s)
+	if s == 0 then return PRM.Hash.ZERO end
+	local op = team.log and team.log[author] and team.log[author][s]
+	return op and op.h
+end
+
+-- Checks and fills the fields AuthorRoles derives itself. true, or false + why.
+local PREPARE = {
+	GRANT = function(team, teamId, fields)
 		local who = PRM.Store.CanonicalName(fields.who)
-		if not (team and type(team.roles) == "table") then return false, "no_team" end
+		local held = who and team.roles.officers[who]
+		if held and RANK[fields.role] and RANK[fields.role] < RANK[held] then return false, "demote_revoke_first" end
+		return true
+	end,
+	REVOKE = function(team, teamId, fields)
+		local who = PRM.Store.CanonicalName(fields.who)
 		if not (who and team.roles.officers[who]) then return false, "not_officer" end
 		-- the cutoff is the highest op of theirs we have seen, including any still waiting for a rebuild
 		if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
 		local seen = PRM.Ops:GetVV(teamId)[who]
 		fields.cutoff = seen and seen.s or 0
+		fields.th = fields.cutoff > 0 and seen.h or PRM.Hash.ZERO
+		return true
+	end,
+	TRANSFER = function(team, teamId, fields)
+		local to = PRM.Store.CanonicalName(fields.to)
+		if not (to and team.roles.officers[to] == "CO_LEADER") then return false, "not_co_leader" end
+		fields.oldCreatorBecomes = fields.oldCreatorBecomes or "CO_LEADER"
+		if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
+		local me = PRM.Store.CanonicalName(CommDKP:GetPlayerName())
+		local top = 0
+		for s in pairs(me and team.log and team.log[me] or {}) do
+			if type(s) == "number" and s == floor(s) and s > top then top = s end
+		end
+		local seen = me and PRM.Ops:GetVV(teamId)[me]
+		-- never sign a cutoff that leaves out an op I hold
+		if top > (seen and seen.s or 0) then return false, "own_chain_gap" end
+		fields.cutoff = top
+		fields.th = TipHash(team, me, top)
+		return true
+	end,
+	RENAME = function(team, teamId, fields)
+		if not IsSecret(fields.name) and type(fields.name) == "string" then fields.name = Trim(fields.name) end
+		return true
+	end,
+}
+
+-- ok, why. kind: GRANT {who, role} | REVOKE {who} | TRANSFER {to, oldCreatorBecomes?} | DISSOLVE | RENAME {name} |
+-- SEAL
+function Trust:AuthorRoles(teamId, kind, fields)
+	local action = AUTHORABLE[kind or ""]
+	if not action then return false, "kind" end
+	fields = CopyMap(fields or {})
+	local prepare = PREPARE[kind]
+	if prepare then
+		if PRM.Store.readOnly then return false, "readonly" end
+		local team = PRM:ResolveTeam(teamId)
+		if not (team and type(team.roles) == "table") then return false, "no_team" end
+		local ok, why = prepare(team, teamId, fields)
+		if not ok then return false, why end
 	end
 	return Author(teamId, kind, action, fields)
 end
@@ -362,7 +629,13 @@ local function Settle(teamId, kind, who, upTo)
 	if not (team and type(team.roles) == "table") then return false, "no_team" end
 	local c = PRM.Store.CanonicalName(who)
 	if not (c and team.roles.cutoffs and team.roles.cutoffs[c]) then return false, "no_cutoff" end
-	return Author(teamId, kind, "roles.edit", { who = c, upTo = upTo })
+	if not IsInt(upTo, 1) then return false, "upTo" end
+	-- AD-41 §1.4: the decision pins the op at upTo, so I have to hold it
+	if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
+	local seen = PRM.Ops:GetVV(teamId)[c]
+	local th = seen and seen.s >= upTo and TipHash(team, c, upTo)
+	if not th then return false, "not_held" end
+	return Author(teamId, kind, "roles.edit", { who = c, upTo = upTo, th = th })
 end
 
 function Trust:ApproveQuarantined(teamId, who, upTo)
@@ -443,6 +716,14 @@ local ATTEST_KEEP_SECONDS = 14 * 24 * 3600
 function Trust:IsOfficerNow(team, name)
 	if type(team) ~= "table" or type(team.meta) ~= "table" or team.meta.state ~= "active" then return false end
 	return PRM.Roles.Allows(PRM.Roles.RoleOf(team, name), "any.officer")
+end
+
+-- May name deliver roles entries written by others? Read from the stored creator / officer map, which a DISSOLVE
+-- leaves in place.
+function Trust:MayRelayRoles(team, name)
+	local state = type(team) == "table" and type(team.meta) == "table" and team.meta.state
+	if state ~= "active" and state ~= "dissolved" then return false end
+	return PRM.Roles.Allows(PRM.Roles.RoleOf(team, name), "any.officer") and not self:IsFormerCreator(team, name)
 end
 
 -- A valid message for this team arrived from another member.

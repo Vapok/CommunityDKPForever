@@ -362,6 +362,13 @@ end
 PRM.UI_REFRESHERS = { "FilterDKPTable", "DKPTable_Update", "DKPHistory_Update", "LootHistory_Update", "ClassGraph_Update",
 	"RefreshPriceTable", "StatusVerify_Update", "QueueRosterRedraw", "ZeroSumBank_Update", "RefreshOptionsUI" }
 
+-- AD-38 §7.3: redraws owed to teamId after its tables changed outside a UI handler (Materialize, receive).
+function PRM:RefreshTeamUI(teamId)
+	local ctx = self:TeamContext(teamId); if not ctx then return end
+	for _, name in ipairs(self.UI_REFRESHERS) do self._dirty[name] = true end
+	if self:SameContext(ctx, self:GetActiveContext()) and #self._stack == 0 then self:WithContext(ctx, function() self:FlushDirty() end) end
+end
+
 -- While core.UISuppressed (scoped work outside the active context), a refresher only records that a redraw is owed.
 -- In Guild Mode the flag is always false and the wrapper is a transparent tail call. Idempotent.
 function PRM:InstallUISuppression()

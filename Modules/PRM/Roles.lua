@@ -56,6 +56,16 @@ function Roles.RoleOf(team, name)
 	return (r == "CO_LEADER" or r == "MASTER_LOOTER") and r or "RAIDER"
 end
 
+-- AD-38 §8.2: role of name at roles version rv (rv >= current: RoleOf). Older versions come from Trust's replay of
+-- the roles chain; a version it cannot reconstruct fails closed to RAIDER.
+function Roles.RoleAt(team, name, rv)
+	if type(team) ~= "table" or type(team.roles) ~= "table" or type(rv) ~= "number" then return "RAIDER" end
+	if rv >= team.roles.rv then return Roles.RoleOf(team, name) end
+	local past = PRM.Trust and PRM.Trust.Snapshot and PRM.Trust:Snapshot(team, rv)
+	if not past then return "RAIDER" end
+	return Roles.RoleOf(past, name)
+end
+
 -- Unknown action: false.
 function Roles.Allows(role, action)
 	local row = Roles.MATRIX[action]

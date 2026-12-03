@@ -14,7 +14,7 @@ local Store = PRM.Store
 local SCHEMA = 1
 local REGISTER_MAX_TRIES, REGISTER_RETRY_SECONDS = 15, 2      -- the BR-18.8 budget (30 s)
 local ID_MAX_TRIES, ID_MAX_LENGTH, TEAM_NAME_MAX = 5, 40, 32
-local MEMBER_STATES = { active = true, archived = true, removed = true }
+local MEMBER_STATES = { active = true, left = true, archived = true, removed = true }
 local TEAM_SETTINGS = { "modes", "DKPBonus", "MinBidBySlot", "MaxBidBySlot" }      -- what "copy settings" clones
 local TEAM_ENCOUNTERS = { "bossargs", "CustomEncounters" }
 

@@ -273,6 +273,25 @@ local spec = {
       return (ok and DeepEqual(probe, out) and noNul) and true or false,
         "#packet=" .. #packet .. " noNUL=" .. tostring(noNul) .. " equal=" .. tostring(ok and DeepEqual(probe, out) or false)
     end },
+
+  -- AD-38 §5: PRM files are looked up at run time, so /dkp test still runs when they failed to load.
+  { section = "Player-Ran wire" },
+  { "PRM prefixes registered (4)", function()   -- BR-32.2
+      local W = CommDKP.PRM and CommDKP.PRM.Wire
+      if not W then return false, "PRM wire not loaded" end
+      local ok, failed = W:PrefixesOk()
+      return ok, ok and "" or ("failed=" .. failed)
+    end },
+  { "SHA-256 KAT + canonical encoder", function()
+      local H = CommDKP.PRM and CommDKP.PRM.Hash
+      if not H then return false, "PRM hash not loaded" end
+      return H.RunKAT()
+    end },
+  { "PRM codec round trip (addon + print-safe, no NUL)", function()
+      local W = CommDKP.PRM and CommDKP.PRM.Wire
+      if not W then return false, "PRM wire not loaded" end
+      return W:RunSelfTest()
+    end },
 }
 
 -- Fold the section markers into the following check so #checks is exactly the number of checks.

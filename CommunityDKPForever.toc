@@ -25,6 +25,12 @@ Core.lua
 Modules/PRM/Context.lua
 Modules/PRM/Store.lua
 Modules/PRM/Roles.lua
+Modules/PRM/Hash.lua
+Modules/PRM/Wire.lua
+Modules/PRM/Ops.lua
+Modules/PRM/Trust.lua
+Modules/PRM/Shell.lua
+Modules/PRM/Sync.lua
 Modules/UI/Widgets.lua
 Modules/UI/MinimapButton.lua
 Modules/Sync.lua

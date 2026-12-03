@@ -31,6 +31,7 @@ Modules/PRM/Ops.lua
 Modules/PRM/Trust.lua
 Modules/PRM/Shell.lua
 Modules/PRM/Sync.lua
+Modules/PRM/Gate.lua
 Modules/UI/Theme.lua
 Modules/UI/Widgets.lua
 Modules/UI/MinimapButton.lua
@@ -40,6 +41,8 @@ Modules/CommGate.lua
 Modules/Standby.lua
 Modules/Bidding.lua
 CommunityDKP.lua
+Modules/PRM/GuildState.lua
+Modules/PRM/ContextBar.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua
 init.lua

@@ -192,6 +192,11 @@ end
 
 local function DeleteLootHistoryEntry(index)
 	local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), index, "index");
+	if not search then return end  -- AD-40 §7.5: the entry can be gone by the time a held confirmation is accepted
+	if CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]].deletedby then  -- already deleted by sync while held: no second refund
+		CommDKP:LootHistory_Update(L["NOFILTER"])
+		return
+	end
 	local search_player = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]].player);
 	local curTime = time()
 	local curOfficer = CommDKP:GetPlayerName()
@@ -235,15 +240,22 @@ local function CommDKPDeleteMenu(index)
 		c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[search2[1][1]].class)
 		deleteString = L["CONFIRMDELETEENTRY1"]..": |c"..c.hex..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["player"].."|r "..L["WON"].." "..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["loot"].." "..L["FOR"].." "..-CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["cost"].." "..L["DKP"].."?\n\n("..L["THISWILLREFUND"].." |c"..c.hex..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]].player.."|r "..-CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["cost"].." "..L["DKP"]..")";
 	else
-		deleteString = L["CONFIRMDELETEENTRY1"]..": |cff444444"..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["player"].."|r "..L["WON"].." "..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["loot"].." "..L["FOR"].." "..-CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["cost"].." "..L["DKP"].."?\n\n("..L["THISWILLREFUND"].." |cff444444"..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]].player.."|r "..-DKP_Loot[search[1][1]]["cost"].." "..L["DKP"]..")";
+		deleteString = L["CONFIRMDELETEENTRY1"]..": |cff444444"..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["player"].."|r "..L["WON"].." "..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["loot"].." "..L["FOR"].." "..-CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["cost"].." "..L["DKP"].."?\n\n("..L["THISWILLREFUND"].." |cff444444"..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]].player.."|r "..-CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["cost"].." "..L["DKP"]..")";
 	end
+
+	local entry = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]    -- AD-40 §7.5: described as clicked
+	local describe = ("delete the loot history entry %s won by %s"):format(tostring(entry.loot), tostring(entry.player))
 
 	StaticPopupDialogs["DELETE_LOOT_ENTRY"] = {
 	  text = deleteString,
 	  button1 = L["YES"],
 	  button2 = L["NO"],
 	  OnAccept = function()
-	    DeleteLootHistoryEntry(index)
+	    CommDKP:GateCommit{
+	      action = "history.delete",
+	      describe = describe,
+	      commit = function() DeleteLootHistoryEntry(index) end,
+	    }
 	  end,
 	  timeout = 0,
 	  whileDead = true,

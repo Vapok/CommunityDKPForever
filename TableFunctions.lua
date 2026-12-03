@@ -11,6 +11,33 @@ local SelectedRow = 0;        -- sets the row that is being clicked
 -- The row keeps a transparent normal texture because DKPTable_Update still raises its alpha for the player's own
 -- row (GetNormalTexture():SetAlpha(0.8)); that faint bronze "self" band is unchanged.
 local ROW_FILL = "Interface\\Buttons\\WHITE8X8"
+local TEX_PIPS = "Interface\\AddOns\\CommunityDKPForever\\Media\\Textures\\cdkp-pip-states"
+
+-- AD-40 §6.3: Community Teams tints the stripe and hover fills. A row never painted that way is left untouched.
+local function PaintRowKit(row)
+	local f, Theme = CommDKP.UIConfig, CommDKP.Theme
+	local prm = f ~= nil and f.cdkpIsPRM == true
+	if not (Theme and row.cdkpStripe and (prm or row.cdkpPRMRow)) then return end
+	row.cdkpStripe:SetColorTexture(unpack(Theme:Kit(prm and "prmBgRowAlt" or "stripe", false)))
+	row.cdkpHover:SetColorTexture(unpack(Theme:Kit(prm and "prmBgRowHover" or "bg3", false)))
+	row.cdkpPRMRow = prm or nil
+end
+
+-- Theme painter (reads `owner` only): the Community Teams table fill, created on first use, and the rows.
+local function PaintTableKit(owner, Theme)
+	local f = CommDKP.UIConfig
+	local prm = f ~= nil and f.cdkpIsPRM == true
+	if prm and not owner.cdkpPRMBg then
+		owner.cdkpPRMBg = owner:CreateTexture(nil, "BACKGROUND")
+		owner.cdkpPRMBg:SetAllPoints()
+	end
+	if owner.cdkpPRMBg then
+		if prm then owner.cdkpPRMBg:SetColorTexture(unpack(Theme:Kit("prmBgTable", true))) end
+		owner.cdkpPRMBg:SetShown(prm)
+	end
+	for _, row in ipairs(owner.Rows or {}) do PaintRowKit(row) end
+end
+
 local function PaintRow(row, selected)
 	local P = core.Palette or core.Palettes.Forever
 	row:SetNormalTexture(ROW_FILL)
@@ -18,6 +45,7 @@ local function PaintRow(row, selected)
 	t:SetVertexColor(P.line[1], P.line[2], P.line[3])
 	t:SetAlpha(0)
 	W.SetRowSelected(row, selected)
+	PaintRowKit(row)
 end
 local menuFrame = LibDD:Create_UIDropDownMenu("CommDKPDKPTableMenuFrame", UIParent)
 CommDKP.Widgets.RegisterContextMenu(menuFrame)   -- CDKP-019 (AD-27.2.3)
@@ -966,4 +994,14 @@ function CommDKP:DKPTable_Create()
 	CommDKP.DKPTable.SeedVerifyIcon = CommDKP.DKPTable.SeedVerify:CreateTexture(nil, "ARTWORK", nil)   -- seed verify (footer left) pip fill
 	W.StyleStatusPip(CommDKP.DKPTable.SeedVerify, CommDKP.DKPTable.SeedVerifyIcon)
 	W.SetPipState(CommDKP.DKPTable.SeedVerifyIcon, true)   -- same initial state as the old out-of-date texture
+
+	-- AD-40 §6.1: the four-state Community Teams pip; CB:PaintPips owns it.
+	local prmPip = CommDKP.DKPTable.SeedVerify:CreateTexture(nil, "ARTWORK", nil, 1)
+	prmPip:SetSize(16, 16)
+	prmPip:SetPoint("CENTER", CommDKP.DKPTable.SeedVerify, "CENTER", 0, 0)
+	prmPip:SetTexture(TEX_PIPS)
+	prmPip:Hide()
+	CommDKP.DKPTable.SeedVerifyPRM = prmPip
+
+	if CommDKP.Theme then CommDKP.Theme:Register(CommDKP.DKPTable, PaintTableKit) end   -- AD-40 §6.3
 end

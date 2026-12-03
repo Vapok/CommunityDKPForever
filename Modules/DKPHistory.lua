@@ -325,6 +325,7 @@ local function CommDKPDeleteDKPEntry(index, header)
 	-- if deleted is the weekly decay,     curdkp * (100 / (100 - decayvalue))
 	local reason_header = header or "";
 	if strfind(reason_header, L["OTHER"].."- ") then reason_header = reason_header:gsub(L["OTHER"].." -- ", "") end
+	local plain_header = reason_header          -- unescaped: GateCommit passes it as a format argument
 	if strfind(reason_header, "%%") then
 		reason_header = gsub(reason_header, "%%", "%%%%")
 	end
@@ -339,66 +340,72 @@ local function CommDKPDeleteDKPEntry(index, header)
 
 		-- add new entry and add "delted_by" field to entry being "deleted". make new entry exact opposite of "deleted" entry
 		-- new entry gets "deletes", old entry gets "deleted_by", deletes = deleted_by index. and vice versa
-			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true), index, "index")
+			CommDKP:GateCommit{
+				action = "history.delete",
+				describe = 'delete the history entry "'..tostring(plain_header)..'"',
+				commit = function()
+					local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true), index, "index")
 
-			if search then
-				local players = {strsplit(",", strsub(CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].players, 1, -2))} 	-- cuts off last "," from string to avoid creating an empty value
-				local dkp, mod;
-				local dkpString = "";
-				local curOfficer = CommDKP:GetPlayerName()
-				if not curOfficer then return end  -- AD-10.4
-				local curTime = time()
-				local newIndex = curOfficer.."-"..curTime
+					if search and not CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].deletedby then  -- already deleted by sync while held: no second refund
+						local players = {strsplit(",", strsub(CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].players, 1, -2))} 	-- cuts off last "," from string to avoid creating an empty value
+						local dkp, mod;
+						local dkpString = "";
+						local curOfficer = CommDKP:GetPlayerName()
+						if not curOfficer then return end  -- AD-10.4
+						local curTime = time()
+						local newIndex = curOfficer.."-"..curTime
 
-				if strfind(CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].dkp, "%-%d*%.?%d+%%") then 		-- determines if it's a mass decay
-					dkp = {strsplit(",", CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].dkp)}
-					mod = "perc";
-				else
-					dkp = CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].dkp
-					mod = "whole"
-				end
+						if strfind(CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].dkp, "%-%d*%.?%d+%%") then 		-- determines if it's a mass decay
+							dkp = {strsplit(",", CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].dkp)}
+							mod = "perc";
+						else
+							dkp = CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].dkp
+							mod = "whole"
+						end
 
-				for i=1, #players do
-					if mod == "perc" then
-						local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), players[i])
+						for i=1, #players do
+							if mod == "perc" then
+								local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), players[i])
 
-						if search then
-							local inverted = tonumber(dkp[i]) * -1
-							CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp + inverted
-							dkpString = dkpString..inverted..",";
+								if search then
+									local inverted = tonumber(dkp[i]) * -1
+									CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp + inverted
+									dkpString = dkpString..inverted..",";
 
-							if i == #players then
-								dkpString = dkpString..dkp[#dkp]
+									if i == #players then
+										dkpString = dkpString..dkp[#dkp]
+									end
+								end
+							else
+								local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), players[i])
+
+								if search then
+									local inverted = tonumber(dkp) * -1
+
+									CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp + inverted
+
+									if tonumber(dkp) > 0 then
+										CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].lifetime_gained = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].lifetime_gained + inverted
+									end
+
+									dkpString = inverted;
+								end
 							end
 						end
-					else
-						local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), players[i])
 
-						if search then
-							local inverted = tonumber(dkp) * -1
+						CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].deletedby = newIndex
+						table.insert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, { players=CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].players, dkp=dkpString, date=curTime, reason="Delete Entry", index=newIndex, deletes=index })
+						CommDKP.Sync:SendData("CommDKPDelSync", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
 
-							CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp + inverted
-
-							if tonumber(dkp) > 0 then
-								CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].lifetime_gained = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].lifetime_gained + inverted
-							end
-
-							dkpString = inverted;
+						if CommDKP.ConfigTab6.history and CommDKP.ConfigTab6:IsShown() then
+							CommDKP:DKPHistory_Update(true)
 						end
+
+						CommDKP:StatusVerify_Update()
+						CommDKP:DKPTable_Update()
 					end
-				end
-
-				CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].deletedby = newIndex
-				table.insert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, { players=CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].players, dkp=dkpString, date=curTime, reason="Delete Entry", index=newIndex, deletes=index })
-				CommDKP.Sync:SendData("CommDKPDelSync", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
-
-				if CommDKP.ConfigTab6.history and CommDKP.ConfigTab6:IsShown() then
-					CommDKP:DKPHistory_Update(true)
-				end
-
-				CommDKP:StatusVerify_Update()
-				CommDKP:DKPTable_Update()
-			end
+				end,
+			}
 		end,
 		timeout = 0,
 		whileDead = true,

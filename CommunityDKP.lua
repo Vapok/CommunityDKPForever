@@ -87,7 +87,7 @@ function CommDKP:FocusWindow(target)             -- target: a floater, CommDKP.U
 end
 
 -- StaticPopups live in DIALOG: a FULLSCREEN floater would cover them (the §9 NOTIFY_ROLLS trap, now general).
-function CommDKP:ShowPopupOverFloaters(which, returnTo)
+function CommDKP:ShowPopupOverFloaters(which, returnTo, ...)
 	local d = StaticPopupDialogs[which]
 	popupReturn = returnTo or CommDKP.FocusedWindow
 	CommDKP:FocusWindow(nil)                     -- everything -> MEDIUM, before the hold starts
@@ -102,7 +102,7 @@ function CommDKP:ShowPopupOverFloaters(which, returnTo)
 			if r and r:IsShown() then CommDKP:FocusWindow(r) end
 		end
 	end
-	local shown = StaticPopup_Show(which)
+	local shown = StaticPopup_Show(which, ...)
 	if not shown then                            -- popup suppressed: never wedge the hold
 		popupActive = false
 		local r = popupReturn; popupReturn = nil
@@ -342,8 +342,50 @@ function CommDKP:SetWorkspaceShown(shown)
 	PinTopLeft(f)                                 -- grow/shrink rightward: medallion and roster never jump
 	core.ShowState = shown and true or false
 	f:SetWidth(core.ShowState and W_EXPANDED or W_COLLAPSED)
-	if f.TabMenu then f.TabMenu:SetShown(core.ShowState) end
+	if f.TabMenu then f.TabMenu:SetShown(core.ShowState and not f.cdkpEmpty) end   -- AD-40 R40-1: never in the empty state
 	for i, tab in ipairs(f.SideTabs or {}) do tab:cdkpSetSelected(core.ShowState and i == f.activeTab) end
+	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Layout() end   -- AD-40 R40-4: width rule
+end
+
+-- AD-40 §2.3 (CDKP-034): Guild / Community Teams window chrome. opts = { empty = bool } (PRM with no team, R40-1).
+-- Idempotent; non-protected frames only (combat-safe). Width stays owned by SetWorkspaceShown (A-U3).
+local H_GUILD, H_PRM, BAR_DY = 590, 628, 38
+function CommDKP:SetModeChrome(isPRM, opts)
+	local f = CommDKP.UIConfig; if not f or not f.Body then return end
+	local empty = isPRM and opts and opts.empty == true
+	local dy = isPRM and BAR_DY or 0
+	PinTopLeft(f)                                            -- before any resize
+	f.cdkpIsPRM, f.cdkpEmpty, f.cdkpBodyDy = isPRM and true or false, empty or false, dy
+	f:SetHeight(isPRM and H_PRM or H_GUILD)
+	f.Body:ClearAllPoints()
+	f.Body:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -dy)
+	f.Body:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 0)
+	-- O-30.1: footer team selector is Guild only
+	if f.TeamViewChangerDropDown then f.TeamViewChangerDropDown:SetShown(not isPRM) end
+	if f.TeamViewChangerLabel then f.TeamViewChangerLabel:SetShown(not isPRM) end
+	-- O-30.2 / BR-34.4: empty state hides the roster, workspace and rail
+	if f.RosterCard then f.RosterCard:SetShown(not empty) end
+	if f.TabMenu then f.TabMenu:SetShown(core.ShowState and not empty) end
+	if f.EmptyState then f.EmptyState:SetShown(empty) end    -- built in 34D
+	CommDKP:UpdateGuildUIState()                             -- officer-tab visibility, empty-state hide, restack with dy
+	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Layout() end
+	if CommDKP.Theme then CommDKP.Theme:Refresh() end        -- overlays + tint (§2.4) follow the new mode
+end
+
+-- AD-40 §2.4: PRM main-window surfaces (Theme painter: reads `owner` only). f.Bg and f.NineSlice are never written.
+-- R40-7: a window that has never been in PRM gets no paint on any pre-existing region.
+function CommDKP.PaintMainWindow(owner, Theme)
+	local prm = owner.cdkpIsPRM == true
+	owner.PRMBg:SetShown(prm); owner.PRMTitle:SetShown(prm)
+	if prm then
+		owner.PRMBg:SetColorTexture(Theme:Color("prmBgWindow"))
+		owner.PRMTitle:SetColorTexture(Theme:Color("prmBgBand"))
+	end
+	if prm or owner.cdkpTinted then
+		if owner.TopTileStreaks then owner.TopTileStreaks:SetShown(not prm) end
+		CommDKP:TintKitSurfaces(owner, prm)
+	end
+	owner.cdkpTinted = prm or nil
 end
 
 -- Pane switch only (no width change): ConfigMenuTabs' shared pane logic on the main TabMenu.
@@ -377,18 +419,29 @@ function CommDKP:UpdateGuildUIState(force)
 	if not f or not f.SideTabs then return end             -- UI not built yet; CreateMenu calls us at the end
 	-- 1) officer tabs: shown ONLY when resolved true (nil -> hidden; fixes the tri-state leak)
 	local t2, t3 = _G["CommDKPCommDKP.ConfigTabMenuTab2"], _G["CommDKPCommDKP.ConfigTabMenuTab3"]
-	if t2 then t2:SetShown(officer) end
-	if t3 then t3:SetShown(officer) end
-	CommDKP:StackSideTabs(f, f.SideTabs, -42)              -- UX §11.1.4: close/open the gap both ways
+	for _, i in ipairs({ 1, 4, 5, 6, 7 }) do               -- AD-40 §2.3: always visible; re-shown after the empty state
+		if f.SideTabs[i] then f.SideTabs[i]:SetShown(true) end
+	end
+	-- AD-40 §3.7 / §9A C6: end/cancel reachable during the 2 s loss confirmation and the /gquit wait
+	local GS = CommDKP.PRM and CommDKP.PRM.GuildState
+	local confirming = GS ~= nil and not inGuild and GS.last == "guilded" and GS.officerAtEvent == true
+		and CommDKP.PRM.uiMode == "GM"
+	local keep = confirming or (core.GuildLossPending == true and core.GuildLossWasOfficer == true)
+	if t2 then t2:SetShown(officer or keep) end
+	if t3 then t3:SetShown(officer or keep) end
+	if f.cdkpEmpty then                                    -- AD-40 R40-1: Community Teams with no team has no rail
+		for _, tab in ipairs(f.SideTabs) do tab:Hide() end
+	end
+	CommDKP:StackSideTabs(f, f.SideTabs, CommDKP:SideTabTop(f))   -- UX §11.1.4: close/open the gap both ways
 	-- 2) active tab became hidden -> Filters, without changing expanded/collapsed state
-	if not officer and (f.activeTab == 2 or f.activeTab == 3) then
+	if not (officer or keep) and (f.activeTab == 2 or f.activeTab == 3) then
 		local wasExpanded = core.ShowState
 		CommDKP:SelectSideTab(1, true)
 		if not wasExpanded then CommDKP:SetWorkspaceShown(false) end
 	end
 	-- 3) Roster header notice (BR-13.2.1-13.2.3); NOTINGUILDNOTICE, never NOTINGUILD (bucket sentinel, AD-20.1.3 #5)
 	if f.RosterCard then
-		local show = core.GuildStateReady and not inGuild
+		local show = core.GuildLossPending == true           -- AD-40 §3.7: only during the /gquit wait (BR-34.12)
 		f.RosterCard:SetNote(show and (L["NOTINGUILDNOTICE"] or NOTINGUILD_TEXT) or "")
 		local note = f.RosterCard.Header and f.RosterCard.Header.Note
 		local pal = core.Palette or (core.Palettes and core.Palettes.Forever) or {}
@@ -397,6 +450,7 @@ function CommDKP:UpdateGuildUIState(force)
 	end
 	-- 4) PM-13.3: an open DKP Modes window (officer writes/broadcasts) closes on demotion / leaving the guild
 	if not officer and core.ModesWindow and core.ModesWindow:IsShown() then core.ModesWindow:Hide() end
+	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Refresh() end   -- AD-40 §3.7 step 5
 end
 
 -- AD-20.2.4: trailing ~1 s debounce for guild events (same pattern as QueueTalentRefresh).
@@ -418,9 +472,13 @@ function CommDKP:CreateMenu()
 		"CommunityDKP Forever  |cffB9A789" .. tostring(core.SemVer) .. "|r")
 	CommDKP.UIConfig = f
 	f:SetSize(W_EXPANDED, 590);
+	f.Body = CreateFrame("Frame", nil, f)                    -- AD-40 §2.1: anchor target only; never a parent
+	f.Body:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+	f.Body:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 0)
+	f.cdkpBodyDy = 0
 	f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 200, -120);   -- ALWAYS a TOPLEFT anchor (§11.1.3)
 	f:SetClampedToScreen(true)
-	f:SetClampRectInsets(-13, 42, 16, -8)                     -- medallion overhang (L/T) + side-tab column (R)
+	f:SetClampRectInsets(-13, 42, 32, -8)                     -- medallion + mode-tab overhang (L/T) + side-tab column (R)
 	f:SetMovable(true);
 	f:EnableMouse(true);
 	f:RegisterForDrag("LeftButton");
@@ -441,6 +499,15 @@ function CommDKP:CreateMenu()
 	-- Shared with the Change Log through W.AttachMedallion (BR-25.5).
 	W.AttachMedallion(f, "CommDKPConfigMedallion")
 	f.Version = f.TitleLabel                                -- legacy alias for UIConfig.Version
+
+	-- AD-40 §2.4: PRM tinted window + title strip, hidden until the window enters Community Teams.
+	f.PRMBg = f:CreateTexture(nil, "BACKGROUND", nil, 1)     -- one sublevel above the template Bg
+	if f.Bg then f.PRMBg:SetAllPoints(f.Bg) else f.PRMBg:SetPoint("TOPLEFT", 4, -4); f.PRMBg:SetPoint("BOTTOMRIGHT", -4, 4) end
+	f.PRMTitle = f:CreateTexture(nil, "BACKGROUND", nil, 2)  -- title strip
+	f.PRMTitle:SetPoint("TOPLEFT", f, "TOPLEFT", 4, -1); f.PRMTitle:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -1); f.PRMTitle:SetHeight(22)
+	f.PRMBg:Hide(); f.PRMTitle:Hide()
+	if CommDKP.Theme then CommDKP.Theme:Register(f, CommDKP.PaintMainWindow) end
+	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Build(f) end   -- AD-40 §3: mode tabs, Context Bar
 
 	-- AD-19.2 (012d) (f) / UX §13.4.4 / BR-12.7: borderless 16x16 Change Log glyph just left of [X].
 	-- Toggles the on-demand Change Log; never writes HideChangeLogs.
@@ -484,7 +551,7 @@ function CommDKP:CreateMenu()
 	-- UX §12.3.1 Roster Card (516 x 524 at (14, -52)): 28 px "DKP Roster" page header, 24 px column strip,
 	-- 23 rows + rail, 34 px footer (pip · search · count · team selector). DKPTable_Create builds into its body.
 	CommDKP.UIConfig.RosterCard = W.CreateCard(CommDKP.UIConfig, L["CARDROSTER"], 516, 524, { page = true, footer = 34 })
-	CommDKP.UIConfig.RosterCard:SetPoint("TOPLEFT", CommDKP.UIConfig, "TOPLEFT", 14, -52)
+	CommDKP.UIConfig.RosterCard:SetPoint("TOPLEFT", CommDKP.UIConfig.Body, "TOPLEFT", 14, -52)   -- AD-40 §2.1
 	local rosterBody, rosterFooter = CommDKP.UIConfig.RosterCard.Body, CommDKP.UIConfig.RosterCard.Footer
 	CommDKP:DKPTable_Create();                        -- Create DKPTable and populate rows
 	---------------------------------------
@@ -728,6 +795,7 @@ function CommDKP:CreateMenu()
 	CommDKP.UIConfig:Hide(); -- hide menu after creation until called.
 	CommDKP:FilterDKPTable(core.currentSort)   -- initial sort and populates data values in DKPTable.Rows{} CommDKP:FilterDKPTable() -> CommDKP:SortDKPTable() -> CommDKP:DKPTable_Update()
 	CommDKP:UpdateGuildUIState()               -- AD-20.2.2: RosterCard + side-tabs exist now
+	CommDKP:SetModeChrome(false)               -- AD-40 §2.3: Guild build path (dy = 0)
 	core.Initialized = true
 	return CommDKP.UIConfig;
 end

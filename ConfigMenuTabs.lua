@@ -62,7 +62,7 @@ end
 --   host.sideTabOrder   (AD-31) optional { idx, ... } rail order read by StackSideTabs from the HOST (sideTabHost) so every
 --                       re-stack (SetTabs, UpdateGuildUIState) keeps it; absent = index order (DKP Modes)
 ---------------------------------------
-local SIDE_TAB_TOP = -42                 -- first tab 18 px below the 24 px title bar
+local SIDE_TAB_TOP = -42                 -- first tab 18 px below the 24 px title bar (resolved by CommDKP:SideTabTop, AD-40)
 
 -- §11.1.4 icon table for the main window (index = ConfigTab1..7, NOT rail position; rail order: MAIN_SIDE_TAB_ORDER).
 -- Titles come from the SetTabs varargs.
@@ -153,7 +153,7 @@ function CommDKP:SetTabs(frame, numTabs, width, height, ...)
 	end
 	frame.Tabs = tabs
 	host.SideTabs = tabs
-	CommDKP:StackSideTabs(host, tabs, SIDE_TAB_TOP)
+	CommDKP:StackSideTabs(host, tabs, CommDKP:SideTabTop(host))   -- AD-40 §2.2
 
 	CommDKP:ShowTabPane(frame, 1);
 
@@ -201,7 +201,7 @@ function CommDKP:ConfigMenuTabs()
 	-- and the pane. The 14 px seam x 530..544 between the Roster Card and the workspace stays bare (BR-9.1.4).
 	local menu = CreateFrame("Frame", "CommDKPCommDKP.ConfigTabMenu", CommDKP.UIConfig);
 	CommDKP.UIConfig.TabMenu = menu
-	menu:SetPoint("TOPLEFT", CommDKP.UIConfig, "TOPLEFT", 544, -52);
+	menu:SetPoint("TOPLEFT", CommDKP.UIConfig.Body, "TOPLEFT", 544, -52);   -- AD-40 §2.1
 	menu:SetSize(548, 524);
 
 	-- §12.2.2 page header (548 x 34): active tab title + the « Collapse pill in its right slot (UX §13.4.3).

@@ -1056,6 +1056,47 @@ function CommDKP:StackSideTabs(f, tabs, topOffset, order)
 	end
 end
 
+-- AD-40 §2.2: first side-tab y for host. Only the main window moves with dy; DKP Modes keeps -42.
+function CommDKP:SideTabTop(host)
+	local f = CommDKP.UIConfig
+	if host ~= nil and host == f then return -42 - (f.cdkpBodyDy or 0) end
+	return -42
+end
+
+-- AD-40 §2.4: repaints the card and page-header surfaces under root with the PRM tints (isPRM) or the Guild tokens
+-- they were created with. Depth-first; skipped frames skip their subtree. Text, class, status, line and trim colours
+-- are never touched (UX §15.2).
+function CommDKP:TintKitSurfaces(root, isPRM)
+	local Theme = CommDKP.Theme
+	if not (root and Theme) then return end
+	local skip = {}
+	if root.Medallion then skip[root.Medallion] = true end
+	if root.CloseButton then skip[root.CloseButton] = true end
+	if root.ModeTabs then skip[root.ModeTabs] = true end
+	for _, tab in pairs(root.SideTabs or {}) do skip[tab] = true end
+
+	local function Fill(part, role)
+		if part and part.Fill then part.Fill:SetColorTexture(unpack(Theme:Kit(role, isPRM))) end
+	end
+	local function Walk(parent)
+		if not parent.GetChildren then return end
+		for _, child in ipairs({ parent:GetChildren() }) do
+			if not (skip[child] or child.cdkpNoTint) then
+				if child.cdkpShadow ~= nil and child.SetBackdropColor then            -- card (W.CreateCard)
+					child:SetBackdropColor(unpack(Theme:Kit("bg1", isPRM)))
+					Fill(child.Header, "bg2")
+					Fill(child.Footer, "bg2")
+				elseif child.Band and child.Band.Fill and child.SetBackdropColor then  -- page header (W.CreatePageHeader)
+					child:SetBackdropColor(unpack(Theme:Kit("bg1", isPRM)))
+					Fill(child.Band, "bg2")
+				end
+				Walk(child)
+			end
+		end
+	end
+	Walk(root)
+end
+
 -- end of the UX §11 side-tab helpers
 
 function CommDKP:StartTimer(seconds, ...)
@@ -1133,6 +1174,9 @@ function CommDKP:StartTimer(seconds, ...)
 end
 
 function CommDKP:StatusVerify_Update()
+	local PRM = CommDKP.PRM                              -- AD-40 §2.5: Community Teams owns the pip (PaintPips: 34E)
+	if PRM and PRM.ContextBar and PRM.ContextBar.PaintPips and PRM.uiMode == "PRM" then return PRM.ContextBar:PaintPips() end
+
 	if CommDKP.UIConfig and not CommDKP.UIConfig:IsShown() then
 		-- blocks update if dkp window is closed. Updated when window is opened anyway
 		return;

@@ -846,6 +846,75 @@ core.L = {
   CARDOUTPUT = "Output",
   CARDAWARD = "Award",
   CARDDETAILS = "Details",
+
+  -- CDKP-034 (AD-40 §8, §9A C7/C12/C17): Community Teams shell. enUS only; other locales inherit via Fallback.lua.
+  -- Mode tabs and first-open intro
+  MODETABGUILD = "Guild",
+  MODETABCOMMUNITY = "Community Teams",
+  MODEINTRO = "New: run your own raid team (Community Teams).",
+  MODELOCKED = "Finish the running auction/timer before switching modes.",
+  MODEUNGUILDED = "Join a guild to use Guild Mode",
+
+  -- Team picker
+  PICKERNOTEAM = "No team selected",
+  PICKERLOCKED = "Finish the running auction/timer before switching teams.",
+  PICKERARCHIVED = "Archived (%d)",
+  PICKERCREATE = "Create New Team…",
+  PICKERJOIN = "Join via Team Code…",
+  PICKERCREATECAP = "You already lead 5 teams (5/5). Dissolve or transfer one to create another.",
+  PRMDIALOGSOON = "Creating and joining teams arrives in the next update.",
+
+  -- Context Bar and empty state
+  CONTEXTBARHINT = "Create or join a team below.",
+  EMPTYTITLE = "You're not on a Community Team yet",
+  EMPTYCAPTION = "Create a team for your raid, or join one with a Team Code from its leader.",
+  EMPTYCREATE = "Create a Raid Team",
+  EMPTYCREATEDESC = "Start your own team and invite your raiders.",
+  EMPTYJOIN = "Join via Team Code",
+  EMPTYJOINDESC = "Enter the code a raid leader shared with you.",
+
+  -- Role badges
+  ROLELEADER = "Leader",
+  ROLECOLEADER = "Co-Leader",
+  ROLEML = "ML",
+  ROLERAIDER = "Raider",
+
+  -- Trust pips and minimap tooltip
+  PIPCONFIRMED = "Confirmed",
+  PIPCONFIRMEDTT = "Officer-Confirmed: you have everything an officer has.",
+  PIPBEHIND = "Behind",
+  PIPBEHINDTT = "Missing %d updates. Balances may be wrong.",
+  PIPSYNCING = "Syncing",
+  PIPSYNCINGTT = "Still receiving updates.",
+  PIPOFFLINE = "Offline",
+  PIPOFFLINETT = "No teammates heard. Showing your saved data.",
+  MINIMAPPRM = "Community Team: %s",
+
+  -- Commit gate and automated bonuses
+  PRMGATECONFIRM = "%s %s for %s (Community Team)?",
+  PRMGATEOFFLINE = "No teammates heard. %s from your saved data for %s (Community Team)?",
+  PRMGATESYNCING = "Still receiving updates.",
+  PRMGATEBEHIND = "Missing %d ops. Balances may be wrong.",
+  PRMGATEBLOCKRO = "this team is read-only.",
+  PRMGATEBLOCKROLE = "your role can't do this.",
+  PRMBONUSHELD = "Bonus held: ",
+  PRMBONUSNOTAWARDED = "Bonus not awarded: %s (%s).",
+  PRMTEAMFALLBACK = "Community Team",
+  PRMGATEBLOCKLINE = "%s: %s Nothing was changed: %s.",
+  PRMCONTEXTCHANGED = "Mode or team changed; nothing was changed.",
+  PRMBONUSCOMBATHELD = "Bonus held until combat ends: %s (%s).",
+  PRMPOPUPFAILED = "The confirmation could not be shown. Nothing was changed: %s.",
+  PRMGATEREPLACED = "Replaced by a newer request. Nothing was changed: %s.",
+  PRMGATEOFFLINEHINT = "No teammates heard. Award from your saved data?",
+  PRMGATECLOSED = "The award window was closed or changed. Nothing was changed: %s.",
+
+  -- Guild loss
+  GUILDLEFTREFUSED = "You are no longer in a guild. Guild DKP was not changed: %s.",
+  GUILDLEFTTIMER = "You are no longer in a guild. The raid timer was not started.",
+  GUILDLEFTAUCTION = "You are no longer in a guild. The auction was not started.",
+  GUILDLEFTRESUME = "You are no longer in a guild. The raid timer cannot be resumed; you can end it.",
+  GUILDLOSTPENDING = "You left your guild. Community Teams will open when the current auction or raid timer ends.",
+  GUILDLOSTSWITCHED = "You are no longer in a guild. Showing Community Teams.",
 }
 
 -- AD-6.5: keep the English table as the fallback for keys other locales don't translate.

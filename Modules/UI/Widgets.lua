@@ -20,6 +20,8 @@ local _, core = ...
 local CommDKP = core.CommDKP
 local W = {}
 CommDKP.Widgets = W
+local floor = math.floor
+local MEDIA = "Interface\\AddOns\\CommunityDKPForever\\Media\\Textures\\"
 
 -------------------------------------
 -- Constants (AD-16.2 (b), Q10, Q13)
@@ -51,7 +53,6 @@ W.CHECK_FILL_ON       = { 0.278, 0.200, 0.102, 1 }   -- #47331A
 W.CHECK_FILL_ON_HOVER = { 0.337, 0.251, 0.122, 1 }   -- #56401F
 W.CHECK_GLYPH         = { 1.00, 0.922, 0.580, 1 }    -- #FFEB94
 
-local MEDIA = "Interface\\AddOns\\CommunityDKPForever\\Media\\Textures\\"
 W.TEX = {
 	check     = MEDIA .. "cdkp-check",
 	chevron   = MEDIA .. "cdkp-chevron-down",
@@ -80,6 +81,52 @@ function W.SafeText(s)
 	return tostring(s == nil and "" or s)
 end
 local SafeText = W.SafeText
+
+-- AD-40 §5.1 (CDKP-034): plain text for untrusted names (team, founder). Every escape sequence is removed, then any
+-- pipe left over, then control bytes, so nothing in the result can be interpreted by a FontString.
+function W.StripEscapes(s)
+	s = SafeText(s)
+	s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|A.-|a", "")
+		:gsub("|H.-|h", ""):gsub("|h", ""):gsub("|K.-|k", ""):gsub("|n", ""):gsub("|", "")
+	return (s:gsub("[%z\1-\31]", ""))
+end
+
+-- cdkp-prm-glyphs.tga: 8x8 grid of 16x16 cells (UX §15.4); value = cell index
+W.GLYPH = { banner = 0, crest = 1, crown = 2, star = 3, gavel = 4, shield = 5, lock = 9, archive = 10, key = 14,
+	traydot = 15, chevdown = 16, chevright = 17, plus = 18 }
+
+function W.SetGlyph(tex, name, flipV)
+	local i = W.GLYPH[name]
+	local x, y = (i % 8) / 8, floor(i / 8) / 8
+	tex:SetTexture(MEDIA .. "cdkp-prm-glyphs")
+	if flipV then tex:SetTexCoord(x, x + 0.125, y + 0.125, y)
+	else tex:SetTexCoord(x, x + 0.125, y, y + 0.125) end
+end
+
+-- "RRGGBB" -> r,g,b,1; anything else is a theme token or palette role, read at call time (never cached).
+function W.Colour(value)
+	if value:match("^%x%x%x%x%x%x$") then
+		return tonumber(value:sub(1, 2), 16) / 255, tonumber(value:sub(3, 4), 16) / 255, tonumber(value:sub(5, 6), 16) / 255, 1
+	end
+	return CommDKP.Theme:Color(value)
+end
+
+-- AD-40 §5.1: true when frame sits in a window that is currently in Community Teams. The top-level frame is cached
+-- only once it is a mode window (cdkpIsPRM set), so a widget styled before its final reparent is not pinned wrongly.
+function W.InPRMWindow(frame)
+	if type(frame) ~= "table" then return false end
+	local top = frame.cdkpTop
+	if type(top) ~= "table" then
+		top = frame
+		for _ = 1, 40 do
+			local up = top.GetParent and top:GetParent()
+			if type(up) ~= "table" or up == UIParent then break end
+			top = up
+		end
+		if type(top.cdkpIsPRM) == "boolean" then frame.cdkpTop = top end
+	end
+	return top.cdkpIsPRM == true
+end
 
 -- AD-16.4 (d): template probe (moved from Core.lua). Headless (no C_XMLUtil) -> false -> plaque path.
 function W.HasTemplate(name)
@@ -230,7 +277,10 @@ local function PaintButton(self)
 	local on = self:IsEnabled()
 	local over = on and self:IsMouseOver()
 	local down = on and self:GetButtonState() == "PUSHED"
-	self.cdkpFill:SetColorTexture(unpack((down and P.bg4) or (over and P.bg3) or P.bg2))
+	local prm = W.InPRMWindow(self)                       -- AD-40 §5.1: Community Teams tints; Guild colours unchanged
+	local role = (down and "bg4") or (over and "bg3") or "bg2"
+	self.cdkpFill:SetColorTexture(unpack((prm and CommDKP.Theme and CommDKP.Theme:Kit(role, true)) or P[role]))
+	self.cdkpWasPRM = prm or nil
 	local edge = (over or down) and P.trim or P.line
 	local tone = self.cdkpTone
 	if tone == "primary" and on then edge = P.trim
@@ -246,6 +296,13 @@ local function PaintButton(self)
 	end
 end
 W.PaintButton = PaintButton
+
+-- Repaints a kit button on a mode or accent change. A button that is not, and was not, in Community Teams is left
+-- untouched (R40-7). The painter owner is a per-button proxy, so a call site's own Theme:Register(button) survives.
+local function RepaintForMode(proxy)
+	local b = proxy.button
+	if b.cdkpWasPRM or W.InPRMWindow(b) then PaintButton(b) end
+end
 
 -- Idempotent re-skin. Keeps the Button object, global name, SetText/GetText, Enable/Disable and OnClick
 -- (HookScript only, never SetScript). tone: nil | "primary" | "caution".
@@ -271,6 +328,10 @@ function W.StyleButton(b, tone)
 		if b.SetPushedTextOffset then b:SetPushedTextOffset(1, -1) end
 		KeepHooks(b, { "OnEnter", "OnLeave", "OnMouseDown", "OnMouseUp", "OnEnable", "OnDisable", "OnShow" }, PaintButton)
 		b.cdkpStyled = true
+		if CommDKP.Theme and CommDKP.Theme.Register then
+			b.cdkpModeProxy = { button = b }
+			CommDKP.Theme:Register(b.cdkpModeProxy, RepaintForMode)
+		end
 	end
 	if b.cdkpTone == "primary" and not b.cdkpWash then
 		b.cdkpWash = b:CreateTexture(nil, "BACKGROUND", nil, 1)
@@ -1372,6 +1433,7 @@ local collecting = nil           -- { rows = {} } while an initializer runs in c
 local panels = {}                -- one pooled list panel per level
 local catcher                    -- full-screen insecure click-catcher behind the panels
 local openOwner                  -- the Forever dropdown whose list is open
+local pickerPanel                -- AD-40 §5.1: the team picker popup (shares the catcher and CloseLevels)
 
 local function Lib()
 	if W._lib == nil and LibStub then
@@ -1646,6 +1708,10 @@ CloseLevels = function(level)
 	for lvl, panel in pairs(panels) do
 		if lvl >= level and panel:IsShown() then panel:Hide() end
 	end
+	if level <= 1 and pickerPanel and pickerPanel:IsShown() then
+		pickerPanel:Hide()
+		if pickerPanel.cdkpOwner then pickerPanel.cdkpOwner:Repaint() end
+	end
 	if level <= 1 then
 		local owner = openOwner
 		openOwner = nil
@@ -1695,6 +1761,409 @@ end
 
 function W.OpenList(dd, level) return OpenLevel(dd, level or 1) end
 function W.GetListPanel(level) return panels[level or 1] end
+
+-------------------------------------
+-- Team picker (CDKP-034, AD-40 §5.1; UX §15.3). Community Teams only. Presentation: rows and actions come from opts:
+--   getRows()      -> ordered { id, name, suffix, glyph, glyphHex, dotHex, archived, selected }
+--   onSelect(id), onCreate(), onJoin(), createBlocked() -> nil | reason string, row suffix
+-- Insecure frames only; no UISpecialFrames, no keyboard handling.
+-------------------------------------
+local PICKER_W, PICKER_H, CHEV_BOX = 200, 22, 23
+local PANEL_W, PANEL_ROW, PANEL_ROWS, PANEL_PAD, FOOT_GAP = 280, 22, 8, 4, 5
+
+local function Str(key, fallback)
+	local L = core.L
+	return (L and L[key]) or fallback
+end
+
+local function PickerLocked()
+	local PRM = CommDKP.PRM
+	return PRM ~= nil and PRM.IsContextLocked ~= nil and PRM:IsContextLocked() == true
+end
+
+-- Locked, or nothing to choose from. With no team selected but rows to list (archived only) it stays usable (AD-40 C1).
+local function PickerDisabled(b)
+	return PickerLocked() or (b.cdkpEmpty == true and b.cdkpHasRows ~= true)
+end
+
+local function PickerOpen(b)
+	return pickerPanel ~= nil and pickerPanel.cdkpOwner == b and pickerPanel:IsShown() == true
+end
+
+local function Solid(t, value, alpha)
+	local r, g, b = W.Colour(value)
+	t:SetColorTexture(r, g, b, alpha or 1)
+end
+
+local function PaintPicker(b)
+	if not W.InPRMWindow(b) then return end
+	local disabled = PickerDisabled(b)
+	local open = not disabled and PickerOpen(b)
+	local down = not disabled and not open and b.cdkpDown == true
+	local over = not disabled and b.cdkpOver == true
+	local archived = not disabled and b.cdkpArchived == true
+
+	local fill, border, box, chev, name
+	if disabled then fill, border, name = "1B1714", "5A5046", "9A8F7F"
+	elseif archived then
+		fill, border, box, chev, name = "2A2621", (over or open or down) and "C4B59A" or "7E6F59", "3A342C", "C4B59A", "C4B59A"
+	elseif down then fill, border, box, chev, name = "prmBgWindow", "prmHi", "prmBgTable", "FFFFFF", "FFFFFF"
+	elseif open then fill, border, box, chev, name = "prmBgPressed", "prmHi", "prm", "0B0907", "FFFFFF"
+	elseif over then fill, border, box, chev, name = "prmBgHover", "prmHi", "prmBgPressed", "FFFFFF", "FFFFFF"
+	else fill, border, box, chev, name = "prmBgBand", "prm", "prmBgHover", "FFF1C4", "text" end
+
+	Solid(b.Fill, fill)
+	local r, g, bl = W.Colour(border)
+	local k = (border == "prm") and 0.82 or 1
+	CommDKP:SetPixelBorderColor(b.Edges, { r * k, g * k, bl * k, 1 })
+
+	local boxed = box ~= nil
+	b.Box:SetShown(boxed); b.DivDark:SetShown(boxed); b.DivLight:SetShown(boxed); b.Chevron:SetShown(boxed)
+	if boxed then
+		Solid(b.Box, box)
+		W.SetGlyph(b.Chevron, "chevdown", open)
+		b.Chevron:SetVertexColor(W.Colour(chev))
+	end
+
+	local raised = not disabled and not down
+	b.Sheen:SetShown(raised); b.Highlight:SetShown(raised); b.Shade:SetShown(raised)
+	b.Shadow:SetShown(raised and not over and not open)
+	for _, t in ipairs(b.Ring) do
+		Solid(t, "prmHi", 0.45)
+		t:SetShown(over or open)
+	end
+	b.PressTop:SetShown(down); b.PressLeft:SetShown(down); b.PressLight:SetShown(down)
+
+	W.SetGlyph(b.Glyph, (disabled or archived) and "lock" or "banner")
+	b.Glyph:SetVertexColor(W.Colour(disabled and "textDisabled" or name))
+	b.Label:SetTextColor(W.Colour(name))
+	local push = down and 1 or 0
+	b.Glyph:ClearAllPoints()
+	b.Glyph:SetPoint("LEFT", b, "LEFT", 7 + push, -push)
+	b.Label:ClearAllPoints()
+	b.Label:SetPoint("LEFT", b.Glyph, "RIGHT", 6, 0)
+	b.Label:SetPoint("RIGHT", b, "RIGHT", -(boxed and CHEV_BOX + 4 or 6) + push, -push)
+	b.Chevron:ClearAllPoints()
+	b.Chevron:SetPoint("CENTER", b, "RIGHT", -12 + push, -push)
+end
+
+local RenderPicker   -- forward
+
+local function PaintPickerRow(row)
+	local item, over = row.item, row.cdkpOver == true
+	local blocked = row.cdkpBlocked ~= nil
+	local selected = item ~= nil and item.selected == true
+	row.Wash:SetShown(selected)
+	for _, t in ipairs(row.Edges) do t:SetShown(selected) end
+	if selected then
+		row.Wash:SetColorTexture(CommDKP.Theme:Color("prmWash"))
+		CommDKP:SetPixelBorderColor(row.Edges, C("trim"))
+	end
+	Solid(row.Hover, "prmBgRowHover")
+	row.Hover:SetShown(over and not selected and not blocked)
+	local textColour, glyphColour = "text", row.glyphHex or "gold"
+	if blocked then textColour, glyphColour = "textDisabled", "textDisabled"
+	elseif item and item.archived then textColour, glyphColour = "7E6F59", "7E6F59"
+	elseif row.cdkpHeader then textColour, glyphColour = "textMuted", "textMuted" end
+	row.Name:SetTextColor(W.Colour(textColour))
+	row.Glyph:SetVertexColor(W.Colour(glyphColour))
+	row.Suffix:SetTextColor(W.Colour(blocked and "textDisabled" or "textMuted"))
+end
+
+-- glyph, name, optional suffix and dot; the name is cut (ellipsis) to what the other two leave free
+local function FillPickerRow(row, glyph, name, suffix, dotHex, rowWidth)
+	W.SetGlyph(row.Glyph, glyph)
+	row.Suffix:SetText(SafeText(suffix))
+	row.Name:SetWidth(0)
+	row.Name:SetText(SafeText(name))
+	local suffixWidth = suffix and (math.ceil(NaturalWidth(row.Suffix)) + 4) or 0
+	local room = rowWidth - 28 - suffixWidth - 22
+	if math.ceil(NaturalWidth(row.Name)) > room then row.Name:SetWidth(math.max(20, room)) end
+	row.Dot:SetShown(dotHex ~= nil)
+	if dotHex then row.Dot:SetVertexColor(W.Colour(dotHex)) end
+	PaintPickerRow(row)
+end
+
+local function NewPickerRow(panel, onClick)
+	local row = CreateFrame("Button", nil, panel)
+	row:SetHeight(PANEL_ROW)
+	row.Wash = row:CreateTexture(nil, "BACKGROUND", nil, 0); row.Wash:SetAllPoints(); row.Wash:Hide()
+	row.Hover = row:CreateTexture(nil, "BACKGROUND", nil, 1); row.Hover:SetAllPoints(); row.Hover:Hide()
+	row.Edges = CommDKP:CreatePixelBorder(row, C("trim"))
+	row.Glyph = row:CreateTexture(nil, "ARTWORK")
+	row.Glyph:SetSize(14, 14); row.Glyph:SetPoint("LEFT", row, "LEFT", 8, 0)
+	row.Name = W.CreateText(row, "body", nil, "LEFT")
+	row.Name:SetPoint("LEFT", row.Glyph, "RIGHT", 6, 0)
+	if row.Name.SetWordWrap then row.Name:SetWordWrap(false) end
+	row.Suffix = W.CreateText(row, "caption", nil, "LEFT")
+	row.Suffix:SetPoint("LEFT", row.Name, "RIGHT", 4, 0)
+	row.Dot = row:CreateTexture(nil, "OVERLAY")
+	row.Dot:SetSize(8, 8); row.Dot:SetPoint("RIGHT", row, "RIGHT", -8, 0); row.Dot:SetTexture(W.TEX.pip); row.Dot:Hide()
+	row:SetScript("OnClick", onClick)
+	row:SetScript("OnEnter", function(self)
+		self.cdkpOver = true
+		PaintPickerRow(self)
+		if self.cdkpBlocked and GameTooltip then
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText(SafeText(self.cdkpBlocked), 1, 0.82, 0, 1, true)
+			GameTooltip:Show()
+		end
+	end)
+	row:SetScript("OnLeave", function(self)
+		self.cdkpOver = nil
+		PaintPickerRow(self)
+		if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+	end)
+	return row
+end
+
+local function TeamRow_Click(row)
+	local panel, item = row:GetParent(), row.item
+	local owner = panel.cdkpOwner
+	if row.cdkpHeader then
+		owner.cdkpArchivedOpen = not owner.cdkpArchivedOpen      -- collapsed by default each session
+		RenderPicker(panel)
+		return
+	end
+	if not item then return end
+	CloseLevels(1)
+	if PickerLocked() or item.selected then return end           -- current team: silent no-op
+	if owner.cdkpOpts.onSelect then owner.cdkpOpts.onSelect(item.id) end
+end
+
+local function FooterRow_Click(row)
+	if row.cdkpBlocked then return end
+	local fn = row:GetParent().cdkpOwner.cdkpOpts[row.cdkpAction]
+	CloseLevels(1)
+	if fn then fn() end
+end
+
+RenderPicker = function(panel)
+	local owner = panel.cdkpOwner
+	if not owner then return end
+	local opts = owner.cdkpOpts
+	local items, archived = {}, {}
+	for _, d in ipairs((opts.getRows and opts.getRows()) or {}) do
+		if d.archived then archived[#archived + 1] = d else items[#items + 1] = { team = d } end
+	end
+	if #archived > 0 then
+		items[#items + 1] = { header = #archived }
+		if owner.cdkpArchivedOpen then
+			for _, d in ipairs(archived) do items[#items + 1] = { team = d } end
+		end
+	end
+
+	local visible, range = math.min(#items, PANEL_ROWS), math.max(0, #items - PANEL_ROWS)
+	panel.offset, panel.range = math.max(0, math.min(range, panel.offset or 0)), range
+	local right = PANEL_PAD + (range > 0 and W.LIST_RAIL_COL or 0)
+	local rowWidth = PANEL_W - PANEL_PAD - right
+	for i = 1, PANEL_ROWS do
+		local row = panel.rows[i]
+		local item = i <= visible and items[i + panel.offset] or nil
+		if item then
+			if not row then
+				row = NewPickerRow(panel, TeamRow_Click)
+				panel.rows[i] = row
+			end
+			local y = -PANEL_PAD - (i - 1) * PANEL_ROW
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", panel, "TOPLEFT", PANEL_PAD, y)
+			row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -right, y)
+			local d = item.team
+			row.item, row.cdkpHeader, row.glyphHex = d, item.header ~= nil, d and d.glyphHex
+			row:Show()
+			if d then
+				FillPickerRow(row, d.archived and "archive" or d.glyph, d.name, d.suffix, (not d.archived) and d.dotHex or nil, rowWidth)
+			else
+				FillPickerRow(row, owner.cdkpArchivedOpen and "chevdown" or "chevright",
+					string.format(Str("PICKERARCHIVED", "Archived (%d)"), item.header), nil, nil, rowWidth)
+			end
+		elseif row then
+			row.item, row.cdkpHeader = nil, nil
+			row:Hide()
+		end
+	end
+
+	local listBottom = PANEL_PAD + visible * PANEL_ROW
+	panel.Hairline:ClearAllPoints()
+	panel.Hairline:SetPoint("TOPLEFT", panel, "TOPLEFT", PANEL_PAD, -listBottom - 2)
+	panel.Hairline:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -PANEL_PAD, -listBottom - 2)
+	panel.Hairline:SetColorTexture(unpack(C("line")))
+	for i, row in ipairs(panel.Footers) do
+		local y = -listBottom - FOOT_GAP - (i - 1) * PANEL_ROW
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", panel, "TOPLEFT", PANEL_PAD, y)
+		row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -PANEL_PAD, y)
+		local why, suffix
+		if row.cdkpAction == "onCreate" and opts.createBlocked then why, suffix = opts.createBlocked() end
+		row.cdkpBlocked = why
+		FillPickerRow(row, row.cdkpGlyph, row.cdkpText, suffix, nil, PANEL_W - 2 * PANEL_PAD)
+	end
+	panel:SetHeight(listBottom + FOOT_GAP + 2 * PANEL_ROW + PANEL_PAD)
+
+	panel.rail:ClearAllPoints()
+	panel.rail:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -3, -PANEL_PAD)
+	panel.rail:SetPoint("BOTTOMRIGHT", panel, "TOPRIGHT", -3, -listBottom)
+	panel.rail:SetShown(range > 0)
+	panel.cdkpSyncing = true
+	panel.rail:SetMinMaxValues(0, range)
+	panel.rail:SetValue(panel.offset)
+	panel.rail:SetViewport(PANEL_ROWS, range)
+	panel.cdkpSyncing = false
+end
+
+local function PaintPickerPanel(panel)
+	if panel.SetBackdropColor then panel:SetBackdropColor(W.Colour("prmBgWindow")) end
+	if panel:IsShown() then RenderPicker(panel) end
+end
+
+local function EnsurePickerPanel()
+	if pickerPanel then return pickerPanel end
+	local panel = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+	W.ApplyPlaqueEdge(panel)
+	panel:SetFrameStrata(W.LIST_STRATA)
+	panel:SetFrameLevel(W.LIST_PANEL_LEVEL + 10)
+	panel:SetClampedToScreen(true)
+	panel:SetWidth(PANEL_W)
+	panel:EnableMouse(true)
+	panel:EnableMouseWheel(true)
+	panel.rows, panel.offset, panel.range = {}, 0, 0
+	panel:SetScript("OnMouseWheel", function(self, delta)
+		self.offset = math.max(0, math.min(self.range, self.offset - delta))
+		RenderPicker(self)
+	end)
+	panel.rail = W.CreateRail(panel)
+	if panel.rail.SetValueStep then panel.rail:SetValueStep(1) end
+	panel.rail:SetScript("OnValueChanged", function(_, v)
+		if panel.cdkpSyncing then return end
+		panel.offset = floor((v or 0) + 0.5)
+		RenderPicker(panel)
+	end)
+	panel.Hairline = panel:CreateTexture(nil, "ARTWORK")
+	panel.Hairline:SetHeight(1)
+	panel.Footers = {}
+	for i, def in ipairs({
+		{ "onCreate", "plus", Str("PICKERCREATE", "Create New Team\226\128\166") },
+		{ "onJoin", "key", Str("PICKERJOIN", "Join via Team Code\226\128\166") },
+	}) do
+		local row = NewPickerRow(panel, FooterRow_Click)
+		row.cdkpAction, row.cdkpGlyph, row.cdkpText = def[1], def[2], def[3]
+		panel.Footers[i] = row
+	end
+	panel:Hide()
+	pickerPanel = panel
+	CommDKP.Theme:Register(panel, PaintPickerPanel)
+	return panel
+end
+
+local function OpenPicker(b)
+	if PickerDisabled(b) then return end
+	CloseLevels(1)
+	local lib = Lib()
+	if lib and lib.CloseDropDownMenus then lib:CloseDropDownMenus() end
+	local panel = EnsurePickerPanel()
+	panel.cdkpOwner, panel.offset = b, 0
+	panel:ClearAllPoints()
+	panel:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 0, -2)
+	EnsureCatcher():Show()
+	panel:Show()
+	PaintPickerPanel(panel)
+	b:Repaint()
+end
+
+function W.CreateTeamPicker(parent, opts)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(PICKER_W, PICKER_H)
+	b.cdkpOpts, b.cdkpEmpty = opts or {}, true
+
+	local function Tex(layer, sub) return b:CreateTexture(nil, layer, nil, sub) end
+	-- a strip spanning two corners of the button
+	local function Strip(t, p1, x1, y1, p2, x2, y2)
+		t:SetPoint(p1, b, p1, x1, y1); t:SetPoint(p2, b, p2, x2, y2)
+		return t
+	end
+	local function Bevel(layer, sub, hex, alpha, p1, x1, y1, p2, x2, y2)
+		local t = Strip(Tex(layer, sub), p1, x1, y1, p2, x2, y2)
+		Solid(t, hex, alpha)
+		return t
+	end
+	b.Shadow = Tex("BACKGROUND", -1)
+	b.Shadow:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 0, 0); b.Shadow:SetPoint("TOPRIGHT", b, "BOTTOMRIGHT", 0, 0)
+	b.Shadow:SetHeight(2); Solid(b.Shadow, "000000", 0.65)
+	b.Fill = Tex("BACKGROUND", 0); b.Fill:SetAllPoints()
+	b.Box = Strip(Tex("BACKGROUND", 1), "TOPRIGHT", -1, -1, "BOTTOMRIGHT", -1, 1)
+	b.Box:SetWidth(CHEV_BOX - 1)
+	b.DivDark = Bevel("BACKGROUND", 2, "000000", 0.55, "TOPRIGHT", -CHEV_BOX, -1, "BOTTOMRIGHT", -CHEV_BOX, 1)
+	b.DivDark:SetWidth(1)
+	b.DivLight = Bevel("BACKGROUND", 3, "FFFFFF", 0.14, "TOPRIGHT", -CHEV_BOX + 1, -1, "BOTTOMRIGHT", -CHEV_BOX + 1, 1)
+	b.DivLight:SetWidth(1)
+	b.Edges = CommDKP:CreatePixelBorder(b, { W.Colour("5A5046") })   -- starts as the flat disabled border
+	-- shared bevel (UX §15.3)
+	b.Sheen = Bevel("ARTWORK", 0, "FFFFFF", 0.09, "TOPLEFT", 1, -1, "TOPRIGHT", -1, -1)
+	b.Sheen:SetHeight(floor(PICKER_H * 0.45))
+	b.Highlight = Bevel("ARTWORK", 1, "FFFFFF", 0.42, "TOPLEFT", 1, -1, "TOPRIGHT", -1, -1)
+	b.Highlight:SetHeight(1)
+	b.Shade = Bevel("ARTWORK", 1, "000000", 0.40, "BOTTOMLEFT", 1, 1, "BOTTOMRIGHT", -1, 1)
+	b.Shade:SetHeight(2)
+	b.PressTop = Bevel("ARTWORK", 1, "000000", 0.70, "TOPLEFT", 1, -1, "TOPRIGHT", -1, -1)
+	b.PressTop:SetHeight(3)
+	b.PressLeft = Bevel("ARTWORK", 1, "000000", 0.45, "TOPLEFT", 1, -1, "BOTTOMLEFT", 1, 1)
+	b.PressLeft:SetWidth(2)
+	b.PressLight = Bevel("ARTWORK", 1, "FFFFFF", 0.22, "BOTTOMLEFT", 1, 1, "BOTTOMRIGHT", -1, 1)
+	b.PressLight:SetHeight(1)
+	-- outer 1 px ring (hover / open)
+	b.Ring = {
+		Strip(Tex("BORDER"), "TOPLEFT", -1, 1, "TOPRIGHT", 1, 1),
+		Strip(Tex("BORDER"), "BOTTOMLEFT", -1, -1, "BOTTOMRIGHT", 1, -1),
+		Strip(Tex("BORDER"), "TOPLEFT", -1, 0, "BOTTOMLEFT", -1, 0),
+		Strip(Tex("BORDER"), "TOPRIGHT", 1, 0, "BOTTOMRIGHT", 1, 0),
+	}
+	b.Ring[1]:SetHeight(1); b.Ring[2]:SetHeight(1); b.Ring[3]:SetWidth(1); b.Ring[4]:SetWidth(1)
+	for _, t in ipairs({ b.PressTop, b.PressLeft, b.PressLight, b.Ring[1], b.Ring[2], b.Ring[3], b.Ring[4] }) do t:Hide() end
+
+	b.Glyph = Tex("OVERLAY", 0); b.Glyph:SetSize(14, 14); b.Glyph:SetPoint("LEFT", b, "LEFT", 7, 0)
+	b.Chevron = Tex("OVERLAY", 0); b.Chevron:SetSize(14, 14); b.Chevron:SetPoint("CENTER", b, "RIGHT", -12, 0)
+	b.Label = W.CreateText(b, "body", nil, "LEFT")
+	if b.Label.SetWordWrap then b.Label:SetWordWrap(false) end
+	b.Label:SetPoint("LEFT", b.Glyph, "RIGHT", 6, 0)
+	b.Label:SetPoint("RIGHT", b, "RIGHT", -(CHEV_BOX + 4), 0)
+
+	function b:Repaint() PaintPicker(self) end
+	function b:Close() if PickerOpen(self) then CloseLevels(1) end end
+	-- state = { name = string, archived = bool, empty = bool, hasRows = bool }; also re-reads the context lock
+	function b:SetTeamState(state)
+		self.cdkpEmpty, self.cdkpArchived = state.empty == true, state.archived == true
+		self.cdkpHasRows = state.hasRows == true
+		self.Label:SetText(self.cdkpEmpty and Str("PICKERNOTEAM", "No team selected") or W.StripEscapes(state.name))
+		if PickerDisabled(self) then self:Close() end
+		self:Repaint()
+	end
+
+	-- The button stays enabled while locked so the tooltip still works; clicks are refused here.
+	b:SetScript("OnClick", function(self)
+		if PickerOpen(self) then CloseLevels(1) else OpenPicker(self) end
+	end)
+	b:SetScript("OnEnter", function(self)
+		self.cdkpOver = true
+		self:Repaint()
+		if PickerLocked() and GameTooltip then
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(Str("PICKERLOCKED", "Finish the running auction/timer before switching teams."), 1, 0.82, 0, 1, true)
+			GameTooltip:Show()
+		end
+	end)
+	b:SetScript("OnLeave", function(self)
+		self.cdkpOver, self.cdkpDown = nil, nil
+		self:Repaint()
+		if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+	end)
+	b:SetScript("OnMouseDown", function(self) self.cdkpDown = true; self:Repaint() end)
+	b:SetScript("OnMouseUp", function(self) self.cdkpDown = nil; self:Repaint() end)
+	b:SetScript("OnHide", function(self) self.cdkpOver, self.cdkpDown = nil, nil; self:Close() end)
+	if parent and parent.HookScript then parent:HookScript("OnHide", function() b:Close() end) end
+	CommDKP.Theme:Register(b, PaintPicker)
+	return b
+end
 
 -- AD-32.2.3 (BR-24.3b): a closed button whose value is cut shows the full value on hover. It is appended to a
 -- call-site tooltip when one is already up (owner == dd), otherwise it is the whole tooltip. Text from dd.Text is

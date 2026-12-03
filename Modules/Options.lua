@@ -316,7 +316,7 @@ local function BindTabContext(tab4, relayout)
       relayout(prm and SCOPE_NOTE_H or 0)
     end
     if pill then
-      if tab4:IsShown() and (prm or W.HasCommunityTeams()) then pill:SetTeam(ctx)      -- RC-2
+      if tab4:IsShown() and (prm or (W.HasCommunityTeams() and IsInGuild())) then pill:SetTeam(ctx)  -- RC-2
       else pill:SetTeam(nil) end
     end
   end

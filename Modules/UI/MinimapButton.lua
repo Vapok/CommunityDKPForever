@@ -119,9 +119,11 @@ function CommDKP:CreateMinimapButton()   -- idempotent; layers / sizes / texture
 	end
 
 	b:SetScript("OnClick", function(self, button)
-		if button == "RightButton" and Waiting() > 0 then
-			GameTooltip:Hide()
-			CommDKP.PRM.Toasts:OpenTray(self)
+		if button == "RightButton" then          -- the pending tray only; nothing when it is empty
+			if Waiting() > 0 then
+				GameTooltip:Hide()
+				CommDKP.PRM.Toasts:OpenTray(self)
+			end
 		else
 			CommDKP:Toggle()
 		end

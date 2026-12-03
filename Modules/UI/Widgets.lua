@@ -2629,7 +2629,7 @@ local function PaintBoundWindow(win)
 	win.cdkpIsPRM, win.cdkpTeamCtx = isPRM, ctx
 	local pill = win.ContextPill
 	if pill then
-		if isPRM or W.HasCommunityTeams() then pill:SetTeam(ctx)       -- RC-2
+		if isPRM or (W.HasCommunityTeams() and IsInGuild()) then pill:SetTeam(ctx)   -- RC-2: a Guild pill needs a guild
 		else pill:SetTeam(nil) end
 		if bound.opts.pillRow then W.GrowWindow(win, "pillRow", pill:IsShown() and PILL_ROW_GROW or 0, 0) end
 	end
@@ -2747,9 +2747,21 @@ local function NewStrip(parent, tone, onSwitch)
 	return strip
 end
 
+-- True iff this character may be moved to a claimed context: its guild, or a Community Team it is an active member of.
+-- Anything else would land in an empty Community Teams mode and save entry.mode = "PRM".
+local function CanSwitchTo(ctx)
+	local PRM = CommDKP.PRM
+	if not PRM:IsPRMContext(ctx) then return IsInGuild() and true or false end
+	local S = PRM.Store
+	local key = S and S.GetMyCharKey and S:GetMyCharKey()
+	local entry = key and S:GetCharEntry(key)
+	local member = entry and type(entry.member) == "table" and entry.member[ctx.teamId]
+	return type(member) == "table" and member.state == "active"
+end
+
 local function SwitchToClaim(band)
 	local ctx = band.cdkpTarget
-	if not ctx then return end
+	if not (ctx and CanSwitchTo(ctx)) then return end
 	if CommDKP.PRM:IsPRMContext(ctx) then CommDKP:SetUIMode("PRM", { teamId = ctx.teamId, persist = true })
 	else CommDKP:SetUIMode("GM", { persist = true }) end
 end
@@ -2778,14 +2790,15 @@ function W.CreateMismatchBand(parent)
 		end
 		local mine = Raid:Label(PRM:IsPRMContext(windowCtx) and windowCtx.teamId or "gm")
 		local claim = m.kind == "claim"
-		self.cdkpTarget = claim and m.ctx or nil
+		local canSwitch = claim and CanSwitchTo(m.ctx)
+		self.cdkpTarget = canSwitch and m.ctx or nil
 		if claim then
 			self.Text:SetText(SafeText(Str("BAND_MISMATCH", "This raid is run as %s. You are editing %s."):format(m.label, mine)))
 		else
 			self.Text:SetText(SafeText(Str("BAND_CONTESTED", "Teams contest this raid. You are editing %s."):format(mine)))
 		end
-		self.Switch:SetShown(claim)
-		if claim then self.Text:SetPoint("RIGHT", self.Switch, "LEFT", -6, 0)
+		self.Switch:SetShown(canSwitch)
+		if canSwitch then self.Text:SetPoint("RIGHT", self.Switch, "LEFT", -6, 0)
 		else self.Text:SetPoint("RIGHT", self, "RIGHT", -6, 0) end
 		PaintStrip(self)
 		self:SyncLock()
@@ -2809,7 +2822,9 @@ function W.CreateFooterOffer(win)
 		local Toasts = CommDKP.PRM and CommDKP.PRM.Toasts
 		local offer = Toasts and Toasts:HeldOffer()
 		if not offer then return self:Toggle(false) end
-		self.Text:SetText(SafeText(Str("FOOTER_SWITCH", "Raid is %s"):format(offer.label)))
+		local contested = offer.kind == "contested"                 -- its label is a whole sentence, not a team name
+		self.Text:SetText(SafeText(contested and offer.label or Str("FOOTER_SWITCH", "Raid is %s"):format(offer.label)))
+		self.Switch:SetText(SafeText(contested and Str("TRAY_CHOOSE", "Choose") or Str("BAND_SWITCH", "Switch")))
 		PaintStrip(self)
 		self:SyncLock()
 		self:Toggle(true)

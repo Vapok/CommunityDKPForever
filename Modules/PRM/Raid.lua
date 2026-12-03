@@ -657,6 +657,25 @@ local function UnitToken(unit)
 	return ok and token or nil
 end
 
+local function DropEntry(teamId, name)
+	local state = Raid.nor[teamId]
+	if not (state and state.info[name]) then return false end
+	state.info[name], state.toasted[name] = nil, nil
+	for i = #state.order, 1, -1 do
+		if state.order[i] == name then table.remove(state.order, i) end
+	end
+	return true
+end
+
+-- AD-43 §13.3: names added to the roster since they were noted give up their slots. No listener call.
+local function PruneAdded(teamId)
+	local state = Raid.nor[teamId]
+	for i = state and #state.order or 0, 1, -1 do
+		local name = state.order[i]
+		if OnTeamRoster(teamId, name) then DropEntry(teamId, name) end
+	end
+end
+
 -- "new" | "known" | "ignored" | "refused", and for "new" the canonical name and class. Sends nothing.
 local function Record(teamId, name, clHint)
 	local n = FullName(name)
@@ -667,6 +686,7 @@ local function Record(teamId, name, clHint)
 	if state and state.ignored[n] then return "ignored" end
 	if OnTeamRoster(teamId, n) then return "refused" end
 	if state and state.info[n] then return "known" end
+	PruneAdded(teamId)
 	if state and #state.order >= NOR_MAX then return "refused" end
 	state = NorState(teamId)
 	local cl = UnitToken(member.unit) or clHint
@@ -701,16 +721,6 @@ function Raid:NotOnRoster(teamId)
 		if not OnTeamRoster(teamId, name) then out[#out + 1] = { name = name, cl = state.info[name].cl } end
 	end
 	return out
-end
-
-local function DropEntry(teamId, name)
-	local state = Raid.nor[teamId]
-	if not (state and state.info[name]) then return false end
-	state.info[name], state.toasted[name] = nil, nil
-	for i = #state.order, 1, -1 do
-		if state.order[i] == name then table.remove(state.order, i) end
-	end
-	return true
 end
 
 function Raid:IgnoreNotOnRoster(teamId, name)

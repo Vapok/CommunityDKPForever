@@ -865,9 +865,11 @@ local FOLD = {
 		for _, row in ipairs(op.x.rows) do
 			local r = RosterEntry(state, row.player)
 			r.active, r.delTs = true, nil
+			-- AD-43 §13.1: an existing entry whose src is "addon" or nil (reads as "addon") is never demoted to
+			-- "!bid only". Decided before the copy: pairs() may write row.player ahead of src on a new entry.
+			local keep = r.row.player ~= nil and r.row.src ~= "bid"
 			for k, v in pairs(row) do
-				-- AD-43 §1.2: a character once seen with the addon is never demoted to "!bid only"
-				if not (k == "src" and v == "bid" and r.row.src == "addon") then r.row[k] = Copy(v) end
+				if not (k == "src" and v == "bid" and keep) then r.row[k] = Copy(v) end
 			end
 		end
 	end,

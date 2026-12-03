@@ -168,7 +168,8 @@ end
 -- entries = { { player, class?, src? } }; opts = { standby = boolean }
 function Roster:Add(teamId, entries, opts)
 	local standby = opts ~= nil and opts.standby == true
-	return Mutate(teamId, standby, function(job)
+	local sent = {}                                              -- [name] = the src that was sent
+	local result, why = Mutate(teamId, standby, function(job)
 		local result = { added = 0, addon = 0, bid = 0, standby = 0, already = 0, invalid = 0, names = {} }
 		local rows, seen = {}, {}
 		for _, entry in ipairs(type(entries) == "table" and entries or {}) do
@@ -183,7 +184,7 @@ function Roster:Add(teamId, entries, opts)
 				rows[#rows + 1] = { player = name, class = ClassToken(entry.class) or "NONE", src = src }
 				result.names[#result.names + 1] = name
 				result.added = result.added + 1
-				result[src] = result[src] + 1
+				sent[name] = src
 			end
 		end
 		if #rows == 0 then return result end
@@ -205,6 +206,14 @@ function Roster:Add(teamId, entries, opts)
 		end
 		return result
 	end)
+	if not result then return nil, why end
+	-- AD-43 §13.2: the counts describe the settled rows, which may keep a flag other than the one sent
+	for _, name in ipairs(result.names) do
+		local row = self:Row(teamId, name)
+		local src = row and Roster.Flag(row) or sent[name]
+		result[src] = result[src] + 1
+	end
+	return result, why
 end
 
 -- Everyone in the group who is not on the roster, added as active players.

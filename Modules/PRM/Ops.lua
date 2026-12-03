@@ -252,6 +252,7 @@ local PAYLOAD = {
 	ROSTER_ADD = function(x)
 		local function IsRow(r)
 			return type(r) == "table" and IsName(r.player) and (r.class == nil or type(r.class) == "string")
+				and (r.src == nil or r.src == "addon" or r.src == "bid")
 		end
 		if not IsList(x.rows, MAX_PLAYERS, IsRow) then return "rows" end
 		return nil
@@ -864,7 +865,10 @@ local FOLD = {
 		for _, row in ipairs(op.x.rows) do
 			local r = RosterEntry(state, row.player)
 			r.active, r.delTs = true, nil
-			for k, v in pairs(row) do r.row[k] = Copy(v) end
+			for k, v in pairs(row) do
+				-- AD-43 §1.2: a character once seen with the addon is never demoted to "!bid only"
+				if not (k == "src" and v == "bid" and r.row.src == "addon") then r.row[k] = Copy(v) end
+			end
 		end
 	end,
 	ROSTER_DEL = function(state, op)

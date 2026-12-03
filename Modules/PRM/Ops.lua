@@ -449,6 +449,15 @@ local function BuildSlices(teamId, a, s, p, L, ts, rv, ok, plan)
 	return built
 end
 
+-- The highest Lamport value in author a's stored chain.
+local function TopL(team, a)
+	local top = 0
+	for _, op in pairs(a and team.log[a] or {}) do
+		if type(op) == "table" and IsInt(op.L) and op.L > top then top = op.L end
+	end
+	return top
+end
+
 -- Appends a local op. Returns op, nil, ops (ops holds more than one only for a split payload) or nil, why.
 function Ops:Append(teamId, ok, x)
 	local team, whyTeam = WritableTeam(teamId)
@@ -460,10 +469,16 @@ function Ops:Append(teamId, ok, x)
 	local copied, own = pcall(PRM.Wire.StripLocal, x)       -- a private copy: the caller keeps mutating its table
 	if not copied then return nil, "x" end
 
+	-- AD-38 §15 MF-1: never behind my own chain; a clock at the ceiling is recomputed once before refusing
+	local L = math.max(team.lamport or 0, TopL(team, a)) + 1
+	if L > MAX_INT then
+		self:MaterializeNow(teamId)
+		L = math.max(team.lamport or 0, TopL(team, a)) + 1
+	end
+
 	local chain = team.log[a]
 	local top = NewestSeq(chain)
 	local s, p = top + 1, top > 0 and chain[top].h or PRM.Hash.ZERO
-	local L = (team.lamport or 0) + 1
 	local ts, rv = GetServerTime(), team.roles.rv
 
 	local plan = PLANS[ok] and PLANS[ok](own, a .. "-" .. ts)
@@ -509,13 +524,17 @@ function Ops:Ingest(teamId, op, via)
 	local hashed, h = pcall(self.HashOp, self, teamId, op)
 	if not hashed or h ~= op.h then return "invalid", "hash" end
 
-	team.lamport = math.max(team.lamport or 0, op.L)
-
 	-- only the hashed fields are taken: any local bookkeeping a sender attached is ignored
 	local record = Copy(Ops.CoreOf(op))
 	record.h = op.h
 	record._d = via == nil
 	record._via = via
+
+	-- AD-38 §15 MF-1: only an author who held the permission may move the clock, and only until the next rebuild
+	local verdict = self:Classify(team, record)
+	if verdict == "apply" or verdict == "quarantine" then
+		team.lamport = math.max(team.lamport or 0, op.L)
+	end
 
 	local chain = team.log[op.a]
 	if not chain then
@@ -977,6 +996,10 @@ local function Run(teamId, tick)
 	end
 
 	coroutine.yield()                                                       -- the swap gets a frame of its own
+	-- AD-38 §15 MF-1: the clock is assigned, not raised, so a bad saved value heals. apply is in ascending L order.
+	team.lamport = math.max(apply[#apply] and apply[#apply].L or 0,
+		TopL(team, PRM.Store.CanonicalName(CommDKP:GetPlayerName())),
+		base and IsInt(base.L) and base.L or 0)
 	Commit(team, state, rows, quarantine, vv, waiting)                      -- 5
 	if PRM.RefreshTeamUI then PRM:RefreshTeamUI(team.meta.id) end
 end

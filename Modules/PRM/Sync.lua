@@ -25,6 +25,7 @@ local PAGE_WAIT = 10               -- no page this long after a NEED: ask again
 local REFILL_BYTES = 254           -- one addon message per second per prefix
 local SIZE_SLACK = 8               -- two encodes of one page may differ by a few bytes
 local WINDOW = 4                   -- NEEDs collected before an officer answers
+local NEED_COOLDOWN = 30           -- a served requester must show something new to be answered again sooner
 local PEER_SECONDS = 60
 local BUSY_RETRY = 0.5             -- tables are being rebuilt: look again shortly
 local CP_INTERVAL = 600
@@ -54,7 +55,8 @@ end
 ------------------------------------------------
 -- Session state and timers
 ------------------------------------------------
-Engine._teams = Engine._teams or {}   -- [teamId] = { head, lastHead, peers, need, window, transfer, lastCheckpoint }
+-- [teamId] = { head, lastHead, peers, need, window, served, transfer, lastCheckpoint }
+Engine._teams = Engine._teams or {}
 
 local function State(teamId)
 	local st = Engine._teams[teamId]
@@ -376,6 +378,47 @@ local function Yields(teamId, team, mine, asking)
 	return false
 end
 
+------------------------------------------------
+-- AD-38 §15 MF-2: per-requester limit
+------------------------------------------------
+-- The roles version from which the answer to this NEED must carry the chain; nil if it needs no roles.
+local function RolesFrom(team, need)
+	if need.rf or Forked(team, need.rv, need.rh) then return 2 end
+	if need.rv < team.roles.rv then return need.rv + 1 end
+	return nil
+end
+
+-- Was from served within the cooldown, and does this NEED show no progress and ask for nothing more?
+local function Throttled(st, team, from, need)
+	local served = st.served and st.served[from]
+	if not served or GetTime() - served.at >= NEED_COOLDOWN then return false end
+	if Ahead(need.vv, served.vv) or need.rv > served.rv or (need.rf and not served.rf) then return false end
+	local fromRv = RolesFrom(team, need)
+	return not fromRv or (served.from ~= nil and fromRv >= served.from)
+end
+
+-- Remembers what each requester in a starting transfer asked for. Within the cooldown the marks only grow, so
+-- alternating between two requests does not look new each time.
+local function MarkServed(st, team, needs)
+	local now = GetTime()
+	st.served = st.served or {}
+	for _, need in ipairs(needs) do
+		local served = st.served[need.from]
+		if not served or now - served.at >= NEED_COOLDOWN then
+			served = { vv = {}, rv = 1, rf = false }
+			st.served[need.from] = served
+		end
+		served.at = now
+		for a, e in pairs(need.vv) do
+			if e.s > Seq(served.vv, a) then served.vv[a] = { s = e.s } end
+		end
+		served.rv = max(served.rv, need.rv)
+		served.rf = served.rf or need.rf
+		local fromRv = RolesFrom(team, need)
+		if fromRv and (not served.from or fromRv < served.from) then served.from = fromRv end
+	end
+end
+
 local function Respond(teamId)
 	local st = State(teamId)
 	local window = st.window
@@ -399,12 +442,7 @@ local function Respond(teamId)
 		end
 	end
 	for _, need in ipairs(window.needs) do
-		local from
-		if need.rf or Forked(team, need.rv, need.rh) then
-			from = 2
-		elseif need.rv < team.roles.rv then
-			from = need.rv + 1
-		end
+		local from = RolesFrom(team, need)
 		if from and (not fromRv or from < fromRv) then fromRv = from end
 	end
 	local rops = {}
@@ -419,12 +457,15 @@ local function Respond(teamId)
 	st.serial = (st.serial or 0) + 1
 	st.transfer = { rops = rops, ops = ops, nextRop = 1, nextOp = 1, pg = 1,
 		id = format("%06x-%d", math.random(0, 16777215), st.serial) }
+	MarkServed(st, team, window.needs)
 	SendPage(teamId)
 end
 
-local function Collect(teamId, from, summary)
+local function Collect(teamId, team, from, summary)
 	local st = State(teamId)
 	if st.transfer or not IAmOfficer(teamId) then return end     -- stragglers are caught by the HEAD that follows
+	if Throttled(st, team, from, summary) then return end
+	summary.from = from
 	local window = st.window
 	if not window then
 		window = { needs = {}, asking = {} }
@@ -559,7 +600,7 @@ HANDLERS.NEED = function(team, env, from, dist)
 	if need and need.timer and not need.waiting and Subsumes(teamId, team, other, need) then
 		AwaitPages(teamId, need, PAGE_WAIT)
 	end
-	Collect(teamId, from, other)
+	Collect(teamId, team, from, other)
 	return true
 end
 
@@ -635,7 +676,7 @@ local function StopAll()
 		Cancel(st.window)
 		Cancel(st.transfer)
 		DropNeed(st)
-		st.head, st.window, st.transfer = nil, nil, nil
+		st.head, st.window, st.transfer, st.served = nil, nil, nil, nil
 		st.peers = {}
 	end
 end

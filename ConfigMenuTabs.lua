@@ -190,6 +190,53 @@ function CommDKP:FitHistoryLog(tab, last)
 end
 
 ---------------------------------------
+-- AD-43 §5.6 (CDKP-037): the Filters tab's Community Team roster card sits between the class filters and the graph.
+-- Guild Mode keeps the v1.0.0 layout; a pane that never showed a Community Team is not touched.
+---------------------------------------
+local PANE_H, PANE_PRM_H = 482, 546
+local GRAPH_Y, GRAPH_PRM_Y, ROSTER_Y = -194, -258, -194
+
+function CommDKP:LayoutRosterFilterCard()
+	local tab = CommDKP.ConfigTab1
+	if not (tab and tab.RosterFilterCard and tab.GraphCard) then return end
+	local PRM = CommDKP.PRM
+	if PRM and PRM.IsUIActiveContext and not PRM:IsUIActiveContext() then return end   -- background work never relays out
+	local prm = (PRM and PRM.routing == true) and true or false
+	if prm == (tab.cdkpRosterFilterPRM == true) then return end
+	tab.cdkpRosterFilterPRM = prm
+
+	tab.RosterFilterCard:SetShown(prm)
+	tab.GraphCard:SetPoint("TOPLEFT", tab, "TOPLEFT", 0, prm and GRAPH_PRM_Y or GRAPH_Y)
+	tab:SetHeight(prm and PANE_PRM_H or PANE_H)
+
+	local menu = CommDKP.UIConfig and CommDKP.UIConfig.TabMenu
+	local sf = menu and menu.ScrollFrame
+	if sf and sf:GetScrollChild() == tab then
+		if not prm then sf:SetVerticalScroll(0) end
+		if sf.UpdateRail then sf:UpdateRail() end
+	end
+end
+
+local function BuildRosterFilterCard(tab)
+	local card = W.CreateCard(tab, L["ROSTER_FILTER_CARD"] or "Community Team roster", 548, 56)
+	card:SetPoint("TOPLEFT", tab, "TOPLEFT", 0, ROSTER_Y)
+	for i, def in ipairs({
+		{ 14, L["ROSTER_FILTER_STANDBY"] or "Standby" },
+		{ 15, L["ROSTER_FILTER_BID"] or "!bid only" },
+	}) do
+		local box = W.CreateCheckbox(card.Body, nil, def[2])
+		box:SetID(def[1])
+		box:SetChecked(true)
+		box:SetScript("OnClick", CommDKPFilterChecks)
+		box:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD + (i - 1) * 174, -10)
+		tab.checkBtn[def[1]] = box
+	end
+	card:Hide()
+	tab.RosterFilterCard = card
+	tab:HookScript("OnShow", function() CommDKP:LayoutRosterFilterCard() end)
+end
+
+---------------------------------------
 -- Populate Tabs
 ---------------------------------------
 function CommDKP:ConfigMenuTabs()
@@ -321,6 +368,8 @@ function CommDKP:ConfigMenuTabs()
 	CommDKP.ConfigTab1.checkBtn[13]:SetID(13)
 	CommDKP.ConfigTab1.checkBtn[13]:SetScript("OnClick", function(self) CommDKP:GroupFilterOnClick(self) end)   -- AD-28.2.1 (RC-1)
 	CommDKP.ConfigTab1.checkBtn[13]:SetPoint("TOPLEFT", fBody, "TOPLEFT", X0 + 2 * COL, -124);
+
+	BuildRosterFilterCard(CommDKP.ConfigTab1)                              -- AD-43 §5.6 (hidden in Guild Mode)
 
 	-- §12.3.2 Class Distribution card: the class graph is built on its body (ClassGraph.lua reads GraphCard).
 	CommDKP.ConfigTab1.GraphCard = W.CreateCard(CommDKP.ConfigTab1, L["CARDCLASSGRAPH"], 548, 288)

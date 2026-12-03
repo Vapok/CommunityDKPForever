@@ -372,7 +372,7 @@ function CommDKP:BidInterface_Toggle()
 
     if not pass then
       print(err)
-      core.CommDKPUI:SetShown(false)
+      local ui = CommDKP:GetMainWindow(); if ui then ui:SetShown(false) end
       StaticPopupDialogs["SUGGEST_RELOAD"] = {
         text = "|CFFFF0000"..L["WARNING"].."|r: "..L["MUSTRELOADUI"],
         button1 = L["YES"],
@@ -544,7 +544,7 @@ function CommDKP:Bids_Set(entry)
 
   if not pass then
     print(err)
-    core.CommDKPUI:SetShown(false)
+    local ui = CommDKP:GetMainWindow(); if ui then ui:SetShown(false) end
     StaticPopupDialogs["SUGGEST_RELOAD"] = {
       text = "|CFFFF0000"..L["WARNING"].."|r: "..L["MUSTRELOADUI"],
       button1 = L["YES"],

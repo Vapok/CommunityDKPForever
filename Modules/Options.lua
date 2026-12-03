@@ -104,7 +104,7 @@ local function SaveSettings()
       end
   end
 
-  core.CommDKPUI:SetScale(core.DB.defaults.CommDKPScaleSize);
+  local ui = CommDKP:GetMainWindow(); if ui then ui:SetScale(core.DB.defaults.CommDKPScaleSize) end
   core.DB.defaults.HistoryLimit = CommDKP.ConfigTab4.history:GetNumber();
   core.DB.defaults.DKPHistoryLimit = CommDKP.ConfigTab4.DKPHistory:GetNumber();
   core.DB.defaults.TooltipHistoryCount = CommDKP.ConfigTab4.TooltipHistory:GetNumber();

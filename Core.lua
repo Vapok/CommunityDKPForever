@@ -449,7 +449,7 @@ core.RaidZoneIndex = { BARROWDEEPS = 1, HYJALSUMMIT = 2, ONYXIA = 3, WORLD = 4 }
 -- Order of the "Boss Killed" dropdown (PM-11.1: smallest raid first, World Bosses last).
 core.RaidMenuOrder = { "BARROWDEEPS", "HYJALSUMMIT", "ONYXIA", "WORLD" }
 
-core.CommDKPUI = {}        -- global storing entire Configuration UI to hide/show UI
+core.CommDKPUI = nil   -- set only by the deferred build (init.lua) once CreateMenu succeeds; read via CommDKP:GetMainWindow()
 core.MonVersion = "1.0.0";
 core.BuildNumber = 10000;    -- AD-19 epoch: BuildNumber = MAJOR*10000 + MINOR*100 + PATCH (MINOR, PATCH <= 99). Numeric literal (test_regression.lua:89).
 core.defaultTable = "__default";

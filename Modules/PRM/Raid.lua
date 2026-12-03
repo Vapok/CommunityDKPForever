@@ -31,6 +31,7 @@ local LABEL_CHARS = 28
 local MAX_ROWS = 999
 local MAX_INT = 4503599627370496                               -- 2^52
 local PRES_SECONDS = 30                                        -- per team: hard floor between two PRES
+local PRES_MARGIN = 0.1                                        -- a trailing PRES fires just after the floor
 local PRES_DEBOUNCE = 5
 local WHO_SECONDS = 30                                         -- per team: hard floor between two WHO
 local WHO_JITTER = 2
@@ -40,6 +41,7 @@ local PRES_ROLES = { CREATOR = true, CO_LEADER = true, MASTER_LOOTER = true }
 
 local myClaim                  -- { teamId, L }: this client's standing Community Team claim
 local sentPres = {}            -- [teamId] = GetTime() of the last PRES sent
+local presPending = {}         -- [teamId] = true: a trailing PRES is waiting for the floor to end
 local sentWho = {}             -- [teamId] = GetTime() of the last WHO sent
 local heard = {}               -- [teamId] = GetTime() the team's state was last heard
 local whoPending = {}          -- [teamId] = true: a jittered WHO is waiting
@@ -171,6 +173,7 @@ function Raid:Recompute()
 		for fn in pairs(self.listeners) do
 			xpcall(function() fn("changed", result, previous) end, geterrorhandler())
 		end
+		xpcall(function() Raid:Offer(result) end, geterrorhandler())
 	end
 	return result
 end
@@ -219,6 +222,62 @@ function Raid:IsVerified(res)
 	local r = self.roster[res.by]
 	if r and r.rank == 2 then return true end
 	return PRM.Store.B36(PRM.Store.H32(res.by)) == res.target:match("^[^.]+%.[^.]+%.([^.]+)$")   -- founder (A-U1)
+end
+
+-- The Join offer for a team I am not an active member of, from its leading claim; nil unless that claim is verified
+-- (non-member rule) and the team is not known to be dissolved.
+function Raid:JoinOffer(teamId)
+	if PRM.Store.readOnly or IsActiveMember(teamId) then return nil end
+	local team = PRM.Store:GetTeam(teamId)
+	if team and team.meta and team.meta.state == "dissolved" then return nil end
+	local mine = {}
+	for by, c in pairs(self.claims) do
+		if c.target == teamId then mine[by] = c end
+	end
+	local res = Raid.Resolve(mine, self.roster)
+	if not self:IsVerified(res) then
+		PRM:Trace("raid: unverified claim, no join prompt")
+		return nil
+	end
+	local info = self.claims[res.by]
+	local seen = self.seen[teamId] or {}
+	return { kind = "join", teamId = teamId, by = res.by, nm = info.nm or seen.nm, c = info.c or seen.c, n = info.n or seen.n }
+end
+
+-- The offer a new result calls for, or nil (AD-42 §2.5).
+local function OfferFor(self, res)
+	if res.state == "contested" then
+		local targets = {}
+		for i, target in ipairs(res.targets) do targets[i] = target end
+		return { kind = "contested", targets = targets }
+	end
+	if res.state ~= "won" then return nil end
+	local claim = self.claims[res.by]
+	local switch = { kind = "switch", target = res.target, by = res.by, c = claim and claim.c }
+	local active = PRM:GetActiveContext()
+	if res.target == "gm" then
+		-- Guild Mode already followed (v1.0.0). Community Teams mode is asked, if this character has a guild.
+		if not (PRM.uiMode == "PRM" or PRM:IsPRMContext(active)) or not IsInGuild() then return nil end
+		return switch
+	end
+	if PRM:IsPRMContext(active) and active.teamId == res.target then return nil end
+	if not IsActiveMember(res.target) then return self:JoinOffer(res.target) end
+	local team = PRM.Store:GetTeam(res.target)
+	if PRM.Store.readOnly or not (team and team.meta and team.meta.state == "active") then return nil end
+	if not self:IsVerified(res) then
+		PRM:Trace("raid: unverified claim, no switch offer")
+		return nil
+	end
+	return switch
+end
+
+-- Hands a changed result to the toasts: what no longer applies is dropped, then the new offer (if any) is made.
+function Raid:Offer(res)
+	local toasts = PRM.Toasts
+	if not toasts then return end
+	toasts:Prune(res)
+	local offer = OfferFor(self, res)
+	if offer then toasts:Offer(offer) end
 end
 
 -- true | false, label. May automated credit go to ctx (nil: the execution context)?
@@ -276,13 +335,29 @@ function Raid:SendPresence(teamId, force)
 	return ok, why
 end
 
+-- AD-42 36A-R2a: a triggered PRES that the floor refused gets one trailing send per team when the floor ends.
+-- Only "rate" arms it; whatever the trailing send itself returns (a lockdown drop included) is final.
+local function TriggeredPresence(teamId)
+	local ok, why = Raid:SendPresence(teamId)
+	if why == "rate" and not presPending[teamId] then
+		presPending[teamId] = true
+		local mine = session
+		C_Timer.After(math.max(0.1, (sentPres[teamId] + PRES_SECONDS + PRES_MARGIN) - GetTime()), function()
+			if mine ~= session then return end                      -- Reset already cleared the flag
+			presPending[teamId] = nil
+			Raid:SendPresence(teamId)
+		end)
+	end
+	return ok, why
+end
+
 local function SchedulePresence()
 	presSerial = presSerial + 1
 	local serial, mine = presSerial, session
 	C_Timer.After(PRES_DEBOUNCE, function()
 		if serial ~= presSerial or mine ~= session then return end
 		local active = PRM:GetActiveContext()
-		if PRM:IsPRMContext(active) then Raid:SendPresence(active.teamId) end
+		if PRM:IsPRMContext(active) then TriggeredPresence(active.teamId) end
 	end)
 end
 
@@ -430,7 +505,7 @@ Shell.PREMEMBER.RCLAIM = function(env, from, dist) ReadClaim(env, from, dist) en
 -- An officer viewing the team answers; SendPresence holds every other condition.
 Shell.HANDLERS.WHO = function(_, env, _, dist)
 	if not FromGroup(dist) then return false end
-	return (Raid:SendPresence(env.t))
+	return (TriggeredPresence(env.t))
 end
 
 ------------------------------------------------
@@ -495,8 +570,24 @@ local function Reset()
 	session = session + 1
 	myClaim, rebuildOwed = nil, false
 	Raid.claims, Raid.seen, Raid.roster = {}, {}, {}
-	heard, whoPending = {}, {}
+	heard, whoPending, presPending = {}, {}, {}
 	Raid:Recompute()
+	if PRM.Toasts then PRM.Toasts:Reset() end
+end
+
+-- AD-42 §2.5: a Join that succeeds for the winning team is the player's consent to switch to it.
+if PRM.Join and PRM.Join.listeners then
+	PRM.Join.listeners[function(event, teamId)
+		local res = Raid.result
+		if event ~= "ok" or not (IsInGroup() and res.state == "won" and res.target == teamId) then return end
+		heard[teamId] = nil                                          -- what was heard before I joined does not count
+		if not PRM:IsContextLocked() then
+			CommDKP:SetUIMode("PRM", { teamId = teamId, persist = true })
+		elseif PRM.Toasts then
+			PRM.Toasts:Offer({ kind = "switch", target = teamId, by = res.by })   -- held until the lock ends
+		end
+		Raid:SendWho(teamId)
+	end] = true
 end
 
 local function OnRoster()

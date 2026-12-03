@@ -65,12 +65,13 @@ CommDKP.Sync.PRM_SEND_MAP = {
   CommDKPAddUsers = { op = "ROSTER_ADD" }, CommDKPDelUsers = { op = "ROSTER_DEL" }, CommDKPStand = { op = "STANDBY" },
   CommDKPDKPModes = { op = "SETTINGS", g = "modes" }, CommDKPMinBid = { op = "SETTINGS", g = "minbid" },
   CommDKPMaxBid = { op = "SETTINGS", g = "maxbid" },  CommDKPSetPrice = { op = "PRICE" },
-  CommDKPCommand = { live = "CMD" },   CommDKPRaidTime = { live = "RAIDTIME" }, CommDKPBidShare = { live = "BIDSHARE" },
+  CommDKPCommand = { live = "CMD" },   CommDKPBidShare = { live = "BIDSHARE" },
   CommDKPBossLoot = { live = "BOSSLOOT" }, CommDKPBCastMsg = { live = "MSG" }, CommDKPBidder = { live = "BID" },
   CommDKPZSumBank = { live = "ZSUMBANK" },
 }
 -- Not in the map (dropped in PRM, §2.8 "Disabled"): CommDKPAllTabs, CommDKPMerge, CommDKPPreBroad, CDKPWhitelist,
--- CommDKPTeams, CommDKPCurTeam. GM_ONLY_SEND (Talents, Roles, CDKProfileSend, Build, Seed, Query) still goes GM, unchanged.
+-- CommDKPTeams, CommDKPCurTeam. CommDKPRaidTime too (AD-42 §1.6): a Community Team timer goes out as LIVE RTIMER
+-- (RaidTimer.lua), never in the v1.0.0 strings. GM_ONLY_SEND (Talents, Roles, CDKProfileSend, Build, Seed, Query) still goes GM, unchanged.
 
 function CommDKP.Sync:OnEnable()
   CommDKP.Sync:RegisterComm("CommDKPDelUsers", CommDKP.Sync:OnCommReceived())      -- Broadcasts deleted users (archived users not on the DKP table)
@@ -1214,6 +1215,10 @@ end
 function CommDKP:RaidTimeReceived(commObject, sender)
   if CommDKP:IsSelf(sender) or type(commObject) ~= "table" or type(commObject.Data) ~= "string" then return end
   local command, args = strsplit(",", commObject.Data);
+  -- AD-42 §5.2: a validated Guild officer's start / stop is a raid claim (session memory only, no side effect here)
+  if CommDKP.PRM and CommDKP.PRM.Raid and (command == "start" or command == "stop") and CommDKP:ValidateSender(sender) then
+    CommDKP.PRM.Raid:NoteGMClaim(sender, command)
+  end
   local isSync = type(command) == "string" and strfind(command, "sync", 1) ~= nil
   -- AD-36.5.4 (BR-28.15): "start" (also resume) always moves the receiver to the raid's team, officers and raiders alike
   -- (ruling 1); "sync" only when it differs (ruling 2 / CM-22: no per-minute redraw or meta burst); nothing else switches.
@@ -1254,9 +1259,9 @@ function CommDKP:RaidTimeReceived(commObject, sender)
         core.DB.DKPBonus.IncStandby = arg6;
       end
 
-      CommDKP:StartRaidTimer(arg1)
+      CommDKP:StartRaidTimer(arg1, nil, nil, nil, nil, true)    -- AD-42 §2.3: mirrored, never this client's claim
     elseif command == "stop" then
-      CommDKP:StopRaidTimer()
+      CommDKP:StopRaidTimer(true)
     elseif isSync then
       local _, syncTimer, syncSecondCount, syncMinuteCount, syncAward = strsplit(" ", command, 5)
       CommDKP:StartRaidTimer(nil, syncTimer, syncSecondCount, syncMinuteCount, syncAward)

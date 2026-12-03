@@ -38,6 +38,8 @@ local WHO_JITTER = 2
 local WHO_QUIET = 10                                           -- no WHO if the team's state was just heard
 local BUCKET = "0"
 local PRES_ROLES = { CREATOR = true, CO_LEADER = true, MASTER_LOOTER = true }
+local TIMER_OPS = { start = true, pause = true, stop = true, sync = true }
+local SYNC_SECONDS = 5                                         -- BR-36.11: floor between two RTIMER sync
 
 local myClaim                  -- { teamId, L }: this client's standing Community Team claim
 local sentPres = {}            -- [teamId] = GetTime() of the last PRES sent
@@ -439,6 +441,70 @@ function Raid:NoteGMClaim(sender, op)
 end
 
 ------------------------------------------------
+-- AD-42 §1.5, §5.1: the Community Team raid timer. Start time and duration go out once per user action; every
+-- client counts down by itself. Raid.timerTeam: the team whose timer this client runs. Raid.lastTimerSync: the one
+-- gate all sync sends share.
+------------------------------------------------
+-- op: "start" | "pause" | "stop" | "sync". x = { el, aw, st } (nil for sync: read from the running timer). ok, reason.
+function Raid:SendTimer(op, x)
+	if not TIMER_OPS[op] then return false, "bad_op" end
+	local sync = op == "sync"
+	local teamId = self.timerTeam
+	if not sync then
+		local exec = PRM:GetExecContext()
+		teamId = PRM:IsPRMContext(exec) and exec.teamId or nil
+	end
+	local ctx = teamId and PRM:TeamContext(teamId)
+	if not (ctx and IsInGroup()) then return false, "no_group" end
+	if not CommDKP:CanManage("timer.run", nil, ctx) then return false, "role" end
+	if sync then
+		if not PRM:SameContext(ctx, PRM:GetActiveContext()) then return false, "not_active" end
+		if self.lastTimerSync and GetTime() - self.lastTimerSync < SYNC_SECONDS then return false, "rate" end
+		x = x or (CommDKP.RaidTimerState and CommDKP:RaidTimerState())
+		if not x then return false, "not_running" end
+	end
+	self.timerTeam = op ~= "stop" and teamId or nil
+	local el = floor(x and x.el or 0)
+	local bonus, modes = core.DB.DKPBonus, core.DB.modes
+	local ok, why = Wire:Send(teamId, "LIVE", { lk = "RTIMER", x = {
+		op = op,
+		st = x and x.st or (GetServerTime() - el),
+		el = el,
+		du = math.max(0, floor((tonumber(modes.increment) or 0) * 60)),
+		ib = tonumber(bonus.IntervalBonus) or 0,
+		gs = bonus.GiveRaidStart and true or false,
+		ge = bonus.GiveRaidEnd and true or false,
+		sb = bonus.IncStandby and true or false,
+		aw = tonumber(x and x.aw) or 0,
+	} })
+	if ok and sync then self.lastTimerSync = GetTime() end     -- a refused sync is dropped, never queued
+	return ok, why
+end
+
+local function IsTimerPayload(x)
+	return IsTable(x) and IsText(x.op) and TIMER_OPS[x.op] == true and IsInt(x.st) and IsInt(x.el) and IsInt(x.du)
+end
+
+local function Number(v)
+	if IsSecret(v) or type(v) ~= "number" or not (v > -MAX_INT and v < MAX_INT) then return nil end
+	return v
+end
+
+local function Flag(v)
+	if IsSecret(v) or type(v) ~= "boolean" then return nil end
+	return v
+end
+
+-- Shell has checked the active team, that the sender is a current officer, and IsTimerPayload.
+Shell.LIVE.RTIMER = { IsTimerPayload, function(obj, from)
+	local x, exec = obj.Data, PRM:GetExecContext()
+	if PRM:IsPRMContext(exec) then heard[exec.teamId] = GetTime() end
+	if not CommDKP.ApplyRemoteRaidTimer then return end
+	CommDKP:ApplyRemoteRaidTimer({ op = x.op, st = x.st, el = x.el, du = x.du,
+		ib = Number(x.ib), aw = Number(x.aw), gs = Flag(x.gs), ge = Flag(x.ge), sb = Flag(x.sb) }, from)
+end }
+
+------------------------------------------------
 -- AD-42 §1.2..§1.4: receive
 ------------------------------------------------
 local function FromGroup(dist)
@@ -505,6 +571,7 @@ Shell.PREMEMBER.RCLAIM = function(env, from, dist) ReadClaim(env, from, dist) en
 -- An officer viewing the team answers; SendPresence holds every other condition.
 Shell.HANDLERS.WHO = function(_, env, _, dist)
 	if not FromGroup(dist) then return false end
+	if Raid.timerTeam == env.t then Raid:SendTimer("sync") end
 	return (TriggeredPresence(env.t))
 end
 
@@ -610,6 +677,7 @@ local function OnRoster()
 	local promoted = me and previous[me] and roster[me] and roster[me].rank > previous[me].rank
 	Raid:Recompute()
 	if grew or promoted then SchedulePresence() end
+	if grew and Raid.timerTeam then Raid:SendTimer("sync") end
 end
 
 if CreateFrame then

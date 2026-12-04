@@ -576,7 +576,7 @@ function CommDKP:CreateMenu()
 	clBtn:SetSize(16, 16)
 	clBtn:SetHitRectInsets(-2, -2, -2, -2)
 	if f.CloseButton then
-		clBtn:SetPoint("RIGHT", f.CloseButton, "LEFT", -2, 0)
+		clBtn:SetPoint("RIGHT", f.CloseButton, "LEFT", -2, -(f.cdkpCloseNudge or 0))   -- D-38.9: [X] is raised, the glyph stays put
 		clBtn:SetFrameLevel(f.CloseButton:GetFrameLevel())
 	else
 		clBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -28, -4)

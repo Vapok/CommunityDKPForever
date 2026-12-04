@@ -34,7 +34,12 @@ local TAB_GUILD_W, TAB_COMMUNITY_W, TAB_GAP, PAIR_MAX = 124, 176, 4, 446
 local TAB_H_ACTIVE, TAB_H_INACTIVE = 30, 27
 local TAB_BASELINE_Y = 3                       -- D-38.5: tab and trim bottoms, above f TOP (UX "TAB_SIT_Y")
 local TRIM_H = 2
-local TRIM_LEFT_X, TRIM_RIGHT_X = 30, -28      -- from f TOPLEFT (under the medallion) / TOPRIGHT (short of [X])
+local TRIM_LEFT_X, TRIM_RIGHT_X = 30, -14      -- from f TOPLEFT (under the medallion) / TOPRIGHT (tucked under [X])
+local CLOSE_NUDGE_Y = 2                        -- D-38.9: template [X] raised from its y 3; use 3 if Gate 2 shows any sliver of line above it
+local RIM_W = 2
+local RIM_L, RIM_R, RIM_B = 2, 0, -2           -- inset of each rim side from f's edge (positive = inward, negative = outward)
+local RIM_LEFT_TOP_Y, RIM_RIGHT_TOP_Y = -30, -10                           -- under the medallion / under [X]
+local PLAQUE_TRIM_RIGHT_X, PLAQUE_RIM_RIGHT_TOP_Y = 0, TAB_BASELINE_Y      -- UX §17.4: no template, nothing to tuck under
 local TAB_CHROME = 53                          -- 16 + 14 glyph + 7 gap + 16
 local BAR_H, PICKER_X, PIP_LABEL_MIN_W = 38, 52, 800
 local INTRO_SECONDS = 12
@@ -346,7 +351,7 @@ function CB.PaintTabOwner(tab)
 	CB:PaintTab(tab, VisualState(tab))
 end
 
--- 2 px trim on the tabs' baseline, broken under the active tab
+-- 2 px trim on the tabs' baseline, broken under the active tab, and the D-38.9 rim on the window's other three sides
 function CB.PaintTrim(trim)
 	local f, holder = trim.cdkpWindow, trim.cdkpHolder
 	local active = holder.Tabs[PRM.uiMode]
@@ -355,10 +360,25 @@ function CB.PaintTrim(trim)
 	trim.Left:SetPoint("BOTTOMRIGHT", active, "BOTTOMLEFT", 0, 0)
 	trim.Right:ClearAllPoints()
 	trim.Right:SetPoint("BOTTOMLEFT", active, "BOTTOMRIGHT", 0, 0)
-	trim.Right:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", TRIM_RIGHT_X, TAB_BASELINE_Y)
+	local plaque = not f.NineSlice
+	trim.Right:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", plaque and PLAQUE_TRIM_RIGHT_X or TRIM_RIGHT_X, TAB_BASELINE_Y)
+	-- Insets are calibrated to the template bezel; the plaque rim stays flush. The side strips own the bottom corner
+	-- squares and RimBottom spans exactly between them.
+	local il, ir, ib = RIM_L, RIM_R, RIM_B
+	if plaque then il, ir, ib = 0, 0, 0 end
+	trim.RimLeft:ClearAllPoints()
+	trim.RimLeft:SetPoint("TOPLEFT", f, "TOPLEFT", il, RIM_LEFT_TOP_Y)
+	trim.RimLeft:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", il, ib)
+	trim.RimRight:ClearAllPoints()
+	trim.RimRight:SetPoint("TOPRIGHT", f, "TOPRIGHT", -ir, plaque and PLAQUE_RIM_RIGHT_TOP_Y or RIM_RIGHT_TOP_Y)
+	trim.RimRight:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -ir, ib)
+	trim.RimBottom:ClearAllPoints()
+	trim.RimBottom:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", il + RIM_W, ib)
+	trim.RimBottom:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -(ir + RIM_W), ib)
 	local value = active.cdkpLocked and TRIM_LOCKED or (PRM.uiMode == "GM" and TRIM_GUILD or "prm")
-	trim.Left:SetColorTexture(Colour(value))
-	trim.Right:SetColorTexture(Colour(value))
+	for _, t in ipairs({ trim.Left, trim.Right, trim.RimLeft, trim.RimRight, trim.RimBottom }) do
+		t:SetColorTexture(Colour(value))
+	end
 end
 
 local function ShowTabTooltip(tab)
@@ -445,6 +465,12 @@ function CB:BuildTabs(f)
 	trim.Right = trim:CreateTexture(nil, "ARTWORK")
 	trim.Left:SetHeight(TRIM_H)
 	trim.Right:SetHeight(TRIM_H)
+	trim.RimLeft = trim:CreateTexture(nil, "ARTWORK")
+	trim.RimRight = trim:CreateTexture(nil, "ARTWORK")
+	trim.RimBottom = trim:CreateTexture(nil, "ARTWORK")
+	trim.RimLeft:SetWidth(RIM_W)
+	trim.RimRight:SetWidth(RIM_W)
+	trim.RimBottom:SetHeight(RIM_W)
 	holder.Trim = trim
 
 	self:LayerTabs()
@@ -454,7 +480,28 @@ function CB:BuildTabs(f)
 	CommDKP.Theme:Register(trim, CB.PaintTrim)
 end
 
--- inactive tab L, trim line L+1, active tab L+2
+-- D-38.9: template [X] only. The base point is read once, so the nudge never accumulates.
+local function PlaceClose(f, level)
+	local close = f.CloseButton
+	if not f.NineSlice or not close then return end
+	local base = f.cdkpCloseBasePoint
+	if not base and close:GetNumPoints() == 1 then
+		local point, rel, relPoint, x, y = close:GetPoint(1)
+		if point then
+			base = { point, rel or f, relPoint or point, x or 0, y or 0 }
+			f.cdkpCloseBasePoint = base
+		end
+	end
+	if base then
+		close:ClearAllPoints()
+		close:SetPoint(base[1], base[2], base[3], base[4], base[5] + CLOSE_NUDGE_Y)
+		f.cdkpCloseNudge = CLOSE_NUDGE_Y         -- read by CreateMenu to hold the Change Log glyph still
+	end
+	if close:GetFrameLevel() < level then close:SetFrameLevel(level) end
+	if f.ChangeLogBtn then f.ChangeLogBtn:SetFrameLevel(close:GetFrameLevel()) end
+end
+
+-- inactive tab L, trim and rim L+1, active tab L+2, [X] at least L+3
 function CB:LayerTabs()
 	local f = self.f
 	local holder = f and f.ModeTabs
@@ -463,6 +510,7 @@ function CB:LayerTabs()
 	holder:SetFrameLevel(level)
 	if holder.Trim then holder.Trim:SetFrameLevel(level + 1) end
 	for mode, tab in pairs(holder.Tabs) do tab:SetFrameLevel(PRM.uiMode == mode and level + 2 or level) end
+	PlaceClose(f, level + 3)
 end
 
 ------------------------------------------------

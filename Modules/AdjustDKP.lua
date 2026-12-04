@@ -16,7 +16,6 @@ end
 function CommDKP:AdjustDKP(value)
 	local adjustReason = curReason;
 	local curTime = time()
-	local c;
 	local curOfficer = CommDKP:GetPlayerName()
 	if not curOfficer then return end  -- AD-10.4: identity not loaded yet
 	value = CommDKP_round(value, core.DB.modes.rounding);
@@ -32,9 +31,6 @@ function CommDKP:AdjustDKP(value)
 				describe = ("adjust %d player(s) by %s DKP (%s)"):format(#selected, tostring(value), tostring(adjustReason)),
 				commit = function()
 					curTime = time()
-					if not IsInRaid() then
-						c = CommDKP:GetCColors();
-					end
 					local tempString = "";       -- stores list of changes
 					local dkpHistoryString = ""   -- stores list for CommDKP:GetTable(CommDKP_DKPHistory, true)
 					for i=1, #selected do
@@ -43,9 +39,9 @@ function CommDKP:AdjustDKP(value)
 						if search then
 							if not IsInRaid() then
 								if i < #selected then
-									tempString = tempString.."|c"..c[selected[i]["class"]].hex..selected[i]["player"].."|r, ";
+									tempString = tempString.."|c"..CommDKP:GetCColors(selected[i]["class"]).hex..selected[i]["player"].."|r, ";
 								else
-									tempString = tempString.."|c"..c[selected[i]["class"]].hex..selected[i]["player"].."|r";
+									tempString = tempString.."|c"..CommDKP:GetCColors(selected[i]["class"]).hex..selected[i]["player"].."|r";
 								end
 							end
 							dkpHistoryString = dkpHistoryString..selected[i]["player"]..","

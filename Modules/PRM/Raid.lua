@@ -589,6 +589,37 @@ Shell.HANDLERS.WHO = function(_, env, _, dist)
 end
 
 ------------------------------------------------
+-- AD-43 §14.4: unknown roster classes are filled from the group, a couple of seconds after it was read
+------------------------------------------------
+local SWEEP_SECONDS = 2
+local sweepPending = false
+local rosterRead = false       -- the first roster read of this Lua session has happened
+local UnitToken                -- defined below
+
+local function Sweep()
+	sweepPending = false
+	if InCombatLockdown() or not PRM.Roster then return end    -- a later roster read schedules again
+	local sightings = {}
+	for name, member in pairs(Raid.roster) do
+		local token = member.unit and UnitToken(member.unit)
+		if token then sightings[name] = token end
+	end
+	for _, teamId in ipairs(PRM.Roster:SightedTeams()) do
+		PRM.Roster:BackfillClasses(teamId, sightings)
+	end
+end
+
+local function ScheduleClassSweep()
+	if sweepPending then return end
+	sweepPending = true
+	if C_Timer and C_Timer.After then
+		C_Timer.After(SWEEP_SECONDS, Sweep)
+	else
+		Sweep()
+	end
+end
+
+------------------------------------------------
 -- AD-43 §3.1 (D-1): "addon" = this client received a CDKPF-* envelope from the character while grouped with it
 ------------------------------------------------
 -- Never errors: it runs ahead of every check Shell makes.
@@ -599,7 +630,9 @@ local function NoteSighting(prefix, env, sender, dist)
 	if not from or CommDKP:IsSelf(from) or not Raid.roster[from] then return end
 	local kind = env.k
 	if not IsText(kind) or rawget(Wire.KINDS, kind) ~= prefix then return end
+	if Raid.addon[from] then return end
 	Raid.addon[from] = true
+	ScheduleClassSweep()                                       -- first report by the addon this group session
 end
 
 local onMessage = Shell.OnMessage
@@ -649,7 +682,7 @@ local function ClassToken(cl)
 	return cl
 end
 
-local function UnitToken(unit)
+function UnitToken(unit)       -- the local declared above the class sweep
 	local ok, token = pcall(function()
 		local _, class = UnitClass(unit)
 		return ClassToken(class)
@@ -878,6 +911,8 @@ local function OnRoster()
 	Raid:Recompute()
 	if grew or promoted then SchedulePresence() end
 	if grew and Raid.timerTeam then Raid:SendTimer("sync") end
+	if grew or not rosterRead then ScheduleClassSweep() end
+	rosterRead = true
 end
 
 if CreateFrame then

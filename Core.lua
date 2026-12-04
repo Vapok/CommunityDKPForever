@@ -377,7 +377,7 @@ core.faction = UnitFactionGroup("player")
 API_CLASSES = LOCALIZED_CLASS_NAMES_MALE;
 
 core.CColors = {
-	["UNKNOWN"] = { r = 0.627, g = 0.627, b = 0.627, hex = "A0A0A0" }
+	["UNKNOWN"] = { r = 0.627, g = 0.627, b = 0.627, hex = "ffa0a0a0" }
 }
 core.classes = {}
 
@@ -487,17 +487,22 @@ core.FactionName = nil;
 core.RepairWorking = false;
 
 function CommDKP:GetCColors(class)
-	if core.CColors then 
-	local c
-		if class then
-		c = core.CColors[class] or core.CColors["UNKNOWN"];
-	else
-		c = core.CColors
+	if not core.CColors then return false end
+	return core.CColors[class or "UNKNOWN"] or core.CColors.UNKNOWN   -- D-38.14: never returns the whole table
+end
+
+-- D-38.14 (BR-38.77): a class is known only if it is one of the client's class tokens (core.classes / API_CLASSES).
+function CommDKP:IsKnownClass(cl)
+	return type(cl) == "string" and API_CLASSES ~= nil and API_CLASSES[cl] ~= nil
+end
+
+-- D-38.14 (BR-38.77): "All Classes" means every class in core.classes is on. Read from core.classFiltered, which is
+-- the single source both the Filters tab and the row context menu write to.
+function CommDKP:AllClassesFiltered()
+	for _, cl in ipairs(core.classes) do
+		if core.classFiltered[cl] ~= true then return false end
 	end
-		return c;
-	else
-		return false;
-	end
+	return true
 end
 
 function CommDKP_round(number, decimals)

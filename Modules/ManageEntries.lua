@@ -712,6 +712,8 @@ local function SubmitPopup()
 		if s.name:lower() == name:lower() then name, class = s.name, s.class; break end
 	end
 	if Roster:Row(teamId, name) then return PrintAlready(teamId, name) end
+	if class == "NONE" then class = nil end                  -- a friend with an unmatched class name
+	class = class or Roster:ClassFor(teamId, name)
 	AddOnePlayer(teamId, name, class)
 	ClosePopup()
 end

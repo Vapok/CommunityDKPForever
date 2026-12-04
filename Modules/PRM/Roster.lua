@@ -94,11 +94,13 @@ local function Settle(teamId)
 	if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
 end
 
--- One op kind, authored and sent. true, nil, firstOp or false, why. Runs inside the team context.
-local function Author(job, kind, payload)
+-- One op kind, authored and sent. true, nil, firstOp or false, why. Runs inside the team context. quiet: no chat line.
+local function Author(job, kind, payload, quiet)
 	local op, why, ops = PRM.Ops:Append(job.teamId, kind, payload)
 	if not op then
-		CommDKP:Print((L["ROSTER_FAIL"] or "That roster change could not be made: %s."):format(tostring(why)))
+		if not quiet then
+			CommDKP:Print((L["ROSTER_FAIL"] or "That roster change could not be made: %s."):format(tostring(why)))
+		end
 		return false, why
 	end
 	job.wrote = true
@@ -181,7 +183,7 @@ function Roster:Add(teamId, entries, opts)
 			else
 				seen[name] = true
 				local src = SourceOf(entry, name)
-				rows[#rows + 1] = { player = name, class = ClassToken(entry.class) or "NONE", src = src }
+				rows[#rows + 1] = { player = name, class = ClassToken(entry.class), src = src }   -- nil keeps a known class
 				result.names[#result.names + 1] = name
 				result.added = result.added + 1
 				sent[name] = src
@@ -303,6 +305,46 @@ function Roster:FlipToAddon(teamId, name, cl)
 end
 
 ------------------------------------------------
+-- AD-43 §14.3: filling unknown classes from sightings
+------------------------------------------------
+local tried = {}   -- [teamId] = { [name] = true }; Lua session only, never saved or sent
+
+-- sightings = { [canonicalName] = token }. At most one ROSTER_ADD per call. Silent: never prints.
+function Roster:BackfillClasses(teamId, sightings)
+	local ctx = PRM:TeamContext(teamId)
+	if not ctx or PRM.Store.readOnly or InCombatLockdown() then return nil end
+	if not CommDKP:CanManage("roster.edit", nil, ctx) then return nil end   -- cheap pre-check; Mutate checks again
+	return (Mutate(teamId, false, function(job)
+		local done, rows = tried[teamId] or {}, {}
+		tried[teamId] = done
+		for name, cl in pairs(sightings) do
+			local n, token = FullName(name), ClassToken(cl)
+			local row = n and token and not done[n] and self:Row(teamId, n)     -- active rows only: never resurrect
+			if row and not CommDKP:IsKnownClass(row.class) then
+				done[n] = true
+				rows[#rows + 1] = { player = n, class = token }               -- no src: the flag is left alone
+			end
+		end
+		if #rows == 0 then return nil end
+		table.sort(rows, function(a, b) return a.player < b.player end)      -- deterministic op bytes
+		local ok, _, built = Author(job, "ROSTER_ADD", { rows = rows }, true) -- quiet
+		return ok and built or nil
+	end))
+end
+
+-- The team ids to backfill: the active Community Team, plus the raid's resolved team.
+function Roster:SightedTeams()
+	local ids = {}
+	local ctx = PRM:GetActiveContext()
+	if ctx and ctx.mode == "PRM" then ids[1] = ctx.teamId end
+	local res = PRM.Raid and PRM.Raid.result
+	if res and res.state == "won" and res.target and res.target ~= "gm" and res.target ~= ids[1] then
+		ids[#ids + 1] = res.target
+	end
+	return ids
+end
+
+------------------------------------------------
 -- Autocomplete: raid, friends, recent whispers
 ------------------------------------------------
 function Roster:NoteWhisper(name)
@@ -373,10 +415,74 @@ function Roster:Suggest(teamId, prefix, max)
 	return out
 end
 
+------------------------------------------------
+-- AD-43 §14.3: the class of one named player, from what this client can see or already holds. No ops.
+------------------------------------------------
+local function TargetSighting()   --> canonical name, class token; nil when unreadable or not a player
+	local ok, name, token = pcall(function()
+		local exists, isPlayer = UnitExists("target"), UnitIsPlayer("target")
+		if IsSecret(exists) or IsSecret(isPlayer) or not (exists and isPlayer) then return nil end
+		return FullName(CommDKP:GetUnitFullName("target")), UnitToken("target")
+	end)
+	if ok then return name, token end
+	return nil
+end
+
+local function FriendClass(n)
+	local found
+	FriendCandidates(function(name, _, class)
+		if not found and class ~= "NONE" and FullName(name) == n then found = ClassToken(class) end
+	end)
+	return found
+end
+
+-- A !bid / NOROSTER hint, else the class on an active row of another team this client has.
+local function HeldClass(teamId, n)
+	local nor = PRM.Raid and PRM.Raid.nor and PRM.Raid.nor[teamId]
+	local info = nor and nor.info[n]
+	local token = info and ClassToken(info.cl)
+	if token and token ~= "NONE" then return token end
+	for _, id in ipairs(PRM.Store:ListTeamIds()) do
+		local row = id ~= teamId and FindPlayer(Bucket(id, "DKPTable"), n)
+		if row and CommDKP:IsKnownClass(row.class) then
+			token = ClassToken(row.class)
+			if token then return token end
+		end
+	end
+	return nil
+end
+
+-- A class token, or nil. The first source that knows wins: target, self, group, friends, held data.
+function Roster:ClassFor(teamId, name)
+	local n = FullName(name)
+	if not n then return nil end
+	local targetName, token = TargetSighting()
+	if targetName == n and token then return token end
+	if CommDKP:IsSelf(n) then
+		token = UnitToken("player")
+		if token then return token end
+	end
+	local member = PRM.Raid and PRM.Raid.roster and PRM.Raid.roster[n]
+	token = member and member.unit and UnitToken(member.unit)
+	if token then return token end
+	return FriendClass(n) or HeldClass(teamId, n)
+end
+
+local function OnTargetChanged()
+	if InCombatLockdown() then return end
+	local name, token = TargetSighting()
+	if not (name and token) then return end
+	for _, teamId in ipairs(Roster:SightedTeams()) do
+		Roster:BackfillClasses(teamId, { [name] = token })
+	end
+end
+
 if CreateFrame then
 	local frame = CreateFrame("Frame")
 	frame:RegisterEvent("CHAT_MSG_WHISPER")
-	frame:SetScript("OnEvent", function(_, _, _, sender)
+	frame:RegisterEvent("PLAYER_TARGET_CHANGED")
+	frame:SetScript("OnEvent", function(_, event, _, sender)
+		if event == "PLAYER_TARGET_CHANGED" then return OnTargetChanged() end
 		if IsSecret(sender) then return end
 		Roster:NoteWhisper(sender)
 	end)

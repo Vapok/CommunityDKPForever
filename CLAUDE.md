@@ -1,0 +1,72 @@
+# CommunityDKP Forever (`CommunityDKPForever`)
+
+Addon-specific domain rules and architecture invariants for **CommunityDKP Forever**, targeting **World of Warcraft: Forever (`1.60.1`, Interface `16001`, `AllowLoadGameType: standard, camelot`)**.
+
+## Identity & Reference Repos
+- **Ticket Prefix**: `CDKP` (branches: `feat/cdkp-XXX-<slug>` or `fix/cdkp-XXX-<slug>`).
+- **Legacy Reference Repo (Read-Only)**: `../CommunityDKP` (classic v3.2.9 reference).
+- **GitHub Repo**: `Vapok/CommunityDKPForever`
+- **CurseForge Project ID**: `1832318` (slug `community-dkp-forever`, gameVersion ID `17053`).
+- **In-Game Self-Test**: `/dkp test` (or `/commdkp test`; there is no `/cdkp`). Guild-Leader-only, not listed in `/dkp help` (`Modules/SelfTest.lua`).
+- **Icon Texture**: `Interface\AddOns\CommunityDKPForever\Media\Textures\cdkp-medallion`
+
+## Module Map
+Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, and the order matters (see each file header). Libraries load via `embeds.xml`.
+
+| Area | Files |
+|---|---|
+| Bootstrap | `Core.lua` (defaults, helpers, palettes/backdrops), `init.lua` (events, slash commands, DB setup), `CommunityDKP.lua` + `.xml` (main window), `Data/TableUpgrades.lua` (SV upgrades) |
+| Shared UI | `ConfigMenuTabs.lua`, `TableFunctions.lua`, `Modules/UI/{Theme,Widgets,MinimapButton}.lua`, `Modules/{Options,SettingsPanel}.lua` |
+| Guild comms | `Modules/comm.lua` (legacy GM wire), `Modules/CommGate.lua` (defers sends in encounter lockdown), `Modules/Sync.lua` (Guild broadcast windows) |
+| DKP features | `Modules/{Bidding,BidInterface,Award,AutoAward,AdjustDKP,DKPHistory,LootHistory,LootPriceTab,ManageEntries,Standby,RaidTimer,ZeroSumBank,DKPModes,exportDKP,Validate,Repair,ClassGraph}.lua`, `Modules/Modes/` |
+| PRM data / trust | `Modules/PRM/{Context,Store,Roles,Hash,Wire,Ops,Trust,Shell,Sync}.lua` (PRM sync engine is `PRM.SyncEngine`; `CommDKP.Sync` is the AceComm object) |
+| PRM UI / flows | `Modules/PRM/{Gate,GuildState,ContextBar,Join,Raid,Toasts,Roster,TeamDialogs,TeamTab}.lua` |
+
+## Lua Namespace, Globals & Forever Name Rules
+- Never pollute `_G`. Use the addon namespace table (`local _, core = ...`) and `CommDKP` addon object.
+- **Main Window Access**: Always use `CommDKP:GetMainWindow()` instead of accessing `core.CommDKPUI` directly (`core.CommDKPUI` may be nil before deferred build).
+- **Forever `"First Last"` Character Names**:
+  - Do NOT call `UnitName("player")` directly for full player names (it returns only the first name on WoW Forever); use `CommDKP:GetPlayerName()`.
+  - Do NOT strip realms via `string.find(name, "-") - 1`; use `CommDKP:StripRealm(name)` and skip `nil`.
+  - Do NOT compare `sender` with raw `==` / `~=`; use `CommDKP:IsSelf(sender)` / `CommDKP:SamePlayer(a, b)`.
+  - Use `GetGuildInfo("player")`, `UnitFactionGroup("player")`, and `CommDKP:IsPlayerGuildLeader()` rather than passing character names or checking roster rank prematurely.
+- **Forever Engine Helpers**:
+  - Use `CommDKP:ShowButtonGlow(button)` / `CommDKP:HideButtonGlow(button)` instead of `ActionButton_ShowOverlayGlow` / `HideOverlayGlow`.
+  - Use `CommDKP:GetPlayerTalentSummary()` instead of removed `GetTalentTabInfo` / `GetNumTalentTabs` / `GetTalentInfo`.
+  - Use `CommDKP:GetHoveredItemLink(tooltip)` instead of `GameTooltip:GetItem()`.
+  - Use `CommDKP:ParseItemLink(...)` rather than unguarded `string.find` on `C_Item.GetItemInfo` returns.
+  - Use `CommDKP:ApplyBackdrop(frame, key, bgRole, borderRole)` (`core.Backdrops` / `core.Palette`) instead of `BACKDROP_*` / `TOOLTIP_DEFAULT_*` globals.
+  - Keep `math.random` spans strictly `< 2^31` and avoid unsupported `bit.*` functions (only `band`, `bor`, `bxor`, `bnot`, `lshift`, `rshift` are proven on the Forever client).
+
+## SavedVariables Compatibility
+- Preserve schema compatibility across all `SavedVariables` unless an explicit migration is specified:
+  - `CommDKP_DB`, `CommDKP_Loot`, `CommDKP_DKPTable`, `CommDKP_DKPHistory`, `CommDKP_MinBids`, `CommDKP_MaxBids`, `CommDKP_Whitelist`, `CommDKP_Standby`, `CommDKP_Archive`, `CommDKP_Profiles`.
+- Any `pairs()` / `next()` iteration over `CommDKP_DB` MUST guard against `__`-prefixed reserved keys (e.g., `Store.IsReservedKey(k)` or `k:sub(1, 2) ~= "__"`) used by Player-Ran Mode / Community Teams.
+
+## UI v2 Widget Kit & Assets
+- First-party UI outside `Modules/UI/Widgets.lua` MUST follow the UI v2 rules (`UI-001`..`UI-005`):
+  - Use the `GameFont*` ramp instead of legacy `CommDKP{Large,Normal,Small,Tiny}*` fonts or bundled `uf_font`/`homizio_bold`.
+  - Use `CommDKP.Widgets` (`W.CreateCard`, `W.ApplyPlaqueEdge`, `W.StyleEditBox`, `W.CreateReadOnlyTextBox`, `CommDKP.DD`) instead of stock `UICheckButtonTemplate` / `UIPanelScrollFrameTemplate` / `BasicFrameTemplateWithInset`, legacy edgefile backdrops, or direct `LibDD` selector dropdowns (except the 4 registered context menu frames).
+  - Use addon-owned tab helpers (`CommDKP:SetTabs` / `CommDKP:ShowTabPane` in `ConfigMenuTabs.lua`, `CommDKP:CreateSideTab` in `Core.lua`, `CommDKP:SelectSideTab` in `CommunityDKP.lua`) instead of `PanelTemplates_*` or `CharacterFrame*`.
+- Game-ready `.tga` textures live in `Media/Textures/` (uncompressed 32-bit RGBA, power-of-two).
+
+## Player-Ran Mode (Community Teams — `Modules/PRM/`)
+- PRM data lives under `CommDKP_DB.__prm` (no separate SavedVariable). Team tables are materialized from the op log (`PRM.Ops`).
+- Permissions go through `CommDKP:CanManage(action, who, ctx)` (`Roles.lua`); every DKP commit goes through `CommDKP:GateCommit` (`Gate.lua`).
+- Wire prefixes are only `CDKPF-Ctl`, `CDKPF-Op`, `CDKPF-Sync`, `CDKPF-Raid` (`Wire.PREFIXES`).
+- `PRM.SwitchContext` (`Context.lua`) is wrapped by `Raid.lua`, and `CommDKP:SetUIMode` (`ContextBar.lua`) by `TeamTab.lua`: check both when changing either.
+- Design specs: `../Harness/projects/CommunityDKPForever/specs/` (`INDEX.md`, `ad37`..`ad44`).
+- Keep PRM code strictly isolated from legacy GM wire protocols:
+  - Never reference legacy GM comm prefixes (`CommDKP*` / `CDKP*` outside `CDKPF-*`, `CDKP_PRM_*` popups, and `CommDKP_Team*` dialog frame names) inside `Modules/PRM/`.
+  - Never call `SendAddonMessage*` directly inside `Modules/PRM/`; route all sends through `CommGate` / `Sync`.
+
+## QA & Tests
+- Static QA: `python3 ../Harness/tools/wow_qa.py --addon CommunityDKPForever` (addon rules: `tests/qa_rules.py`). It does not run the Lua suites.
+- Headless suites live in `../Harness/projects/CommunityDKPForever/tests/`: the files listed in `addon.harness.json` `test_suites` (`lua5.1 <suite> "$PWD"`).
+- Multi-client PRM simulator: `lua5.1 <tests>/sim/run.lua [--scenario <name>] "$PWD"` (see `sim/README.md`). Not in `test_suites`: a full run is very long. Use `lua5.1`; under `luajit` the golden-wire (7a) checks fail.
+
+## Documentation & Release Notes
+- `package_release.py` excludes `addon.harness.json` and `CLAUDE.md` from the zip. `.github/workflows/release.yml` and `.pkgmeta` do not yet exclude them.
+- Maintain migration notes for MonolithDKP / Classic CommunityDKP -> CommunityDKP Forever.
+- Use full raw GitHub image URLs (`https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/...` with `%20` for spaces and `%28`/`%29` for parentheses) in `README.md`.
+- Keep `../Harness/projects/CommunityDKPForever/releases/CURSEFORGE_DESCRIPTION.html` in sync when `README.md` changes (no `#anchor` links or TOC).

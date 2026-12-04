@@ -1,0 +1,37 @@
+{
+  "slug": "CommunityDKPForever",
+  "display_name": "CommunityDKP Forever",
+  "ticket_prefix": "CDKP",
+  "toc_file": "CommunityDKPForever.toc",
+  "saved_variables": [
+    "CommDKP_DB",
+    "CommDKP_Loot",
+    "CommDKP_DKPTable",
+    "CommDKP_DKPHistory",
+    "CommDKP_MinBids",
+    "CommDKP_MaxBids",
+    "CommDKP_Whitelist",
+    "CommDKP_Standby",
+    "CommDKP_Archive",
+    "CommDKP_Profiles"
+  ],
+  "self_test_command": "/dkp test",
+  "github_repo": "Vapok/CommunityDKPForever",
+  "curseforge": {
+    "project_id": "1832318",
+    "slug": "community-dkp-forever",
+    "game_version_id": 17053
+  },
+  "reference_repos": [
+    "../CommunityDKP"
+  ],
+  "qa_rules_module": "../Harness/projects/CommunityDKPForever/tests/qa_rules.py",
+  "test_suites": [
+    "../Harness/projects/CommunityDKPForever/tests/test_regression.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_comm_gates.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_d38_2_team_id.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_d38_3_toggle.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_d38_6_7_ad44.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_hash_bitlib.lua"
+  ]
+}

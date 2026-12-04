@@ -119,7 +119,8 @@ function W.InPRMWindow(frame)
 	if type(top) ~= "table" then
 		top = frame
 		for _ = 1, 40 do
-			local up = top.GetParent and top:GetParent()
+			local host = rawget(top, "cdkpPaneHost")         -- D-38.11: a swapped-out tab pane may have no parent
+			local up = (type(host) == "table" and host) or (top.GetParent and top:GetParent())
 			if type(up) ~= "table" or up == UIParent then break end
 			top = up
 		end

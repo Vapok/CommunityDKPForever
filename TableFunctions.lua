@@ -1052,7 +1052,7 @@ function CommDKP:DKPTable_Update()
 		if core.WorkingTable[index] then
 			--if (tonumber(core.WorkingTable[index].dkp) < 0) then core.WorkingTable[index].dkp = 0 end           -- shows 0 if negative DKP
 
-			c = CommDKP:GetCColors(core.WorkingTable[index].class);
+			c = CommDKP:GetCColors(core.WorkingTable[index].class or "UNKNOWN");   -- D-38.14: nil would return the whole colour table
 			row:Show()
 			row.index = index
 			local CurPlayer = core.WorkingTable[index].player;
@@ -1068,7 +1068,7 @@ function CommDKP:DKPTable_Update()
 			row.DKPInfo[1]:SetTextColor(c.r, c.g, c.b, 1)
 			
 			if core.CenterSort == "class" then
-				row.DKPInfo[2]:SetText(API_CLASSES[core.WorkingTable[index].class])
+				row.DKPInfo[2]:SetText(API_CLASSES[core.WorkingTable[index].class] or _G.UNKNOWN or "Unknown")   -- D-38.14 (BR-38.78)
 			elseif core.CenterSort == "rank" then
 				row.DKPInfo[2]:SetText(rank)
 			elseif core.CenterSort == "spec" then

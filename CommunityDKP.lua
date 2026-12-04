@@ -256,18 +256,21 @@ function CommDKP:FilterDKPTable(sort, reset)          -- filters core.WorkingTab
 
 	local rosterAllows = CommDKP.PRM and CommDKP.PRM.routing and RosterRowFilter() or nil
 
+	local showUnknown = CommDKP:AllClassesFiltered()    -- D-38.14 (BR-38.77): once per pass
+
 	for k,v in ipairs(parentTable) do
 		local searchFilter = true
 
 		if CommDKP.UIConfig.search:GetText() ~= L["SEARCH"] and CommDKP.UIConfig.search:GetText() ~= "" then
-			if not strfind(string.upper(v.player), string.upper(CommDKP.UIConfig.search:GetText())) and not strfind(string.upper(v.class), string.upper(CommDKP.UIConfig.search:GetText()))
+			if not strfind(string.upper(v.player), string.upper(CommDKP.UIConfig.search:GetText())) and not strfind(string.upper(tostring(v.class or "")), string.upper(CommDKP.UIConfig.search:GetText()))
 			and not strfind(string.upper(v.role), string.upper(CommDKP.UIConfig.search:GetText())) and not strfind(string.upper(v.rankName), string.upper(CommDKP.UIConfig.search:GetText())) 
 			and not strfind(string.upper(v.spec), string.upper(CommDKP.UIConfig.search:GetText())) then
 				searchFilter = false;
 			end
 		end
 
-		if core.classFiltered[v.class] == true and searchFilter == true then
+		local classOK = core.classFiltered[v.class] == true or (showUnknown and not CommDKP:IsKnownClass(v.class))
+		if classOK and searchFilter == true then
 			local n = CommDKP:NormalizeName(v.player) or ""
 			local groupOK = true
 			if groupSet then

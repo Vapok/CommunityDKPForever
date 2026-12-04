@@ -1314,15 +1314,17 @@ function CommDKP:StatusVerify_Update()
 			return false;
 		end
 	elseif core.Initialized then
-		CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
-			GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
-			GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
-			GameTooltip:AddLine(L["CURRNOTINGUILD"], 1.0, 1.0, 1.0, true);
-			GameTooltip:Show()
-		end)
-		CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
-			GameTooltip:Hide()
-		end)
+		if canPaint then
+			CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
+				GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
+				GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
+				GameTooltip:AddLine(L["CURRNOTINGUILD"], 1.0, 1.0, 1.0, true);
+				GameTooltip:Show()
+			end)
+			CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
+				GameTooltip:Hide()
+			end)
+		end
 
 		return false;
 	end

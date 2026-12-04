@@ -226,6 +226,7 @@ end
 -- owner = window to refocus after the popup (optional) }. Returns "done" | "refused" | "asking".
 function CommDKP:GateCommit(spec)
 	local ctx = PRM:GetActiveContext()
+	if not PRM:IsPRMContext(PRM:GetExecContext()) then ctx = PRM:GetExecContext() end   -- D-38.15: work under RunGM gates as Guild
 	if ClaimRefuses(spec, ctx) then return "refused" end
 	if not PRM:IsPRMContext(ctx) then
 		if not CommDKP:GuildCommitAllowed() then

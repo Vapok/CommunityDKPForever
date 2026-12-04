@@ -390,8 +390,11 @@ f.DKPModesMain.AntiSnipe:SetText(core.DB.modes.AntiSnipe)
     DD:UIDropDownMenu_AddButton(OpenChannel)
     OpenChannel.text, OpenChannel.arg1, OpenChannel.checked = L["RAID"], "Raid", true == core.DB.modes.channels.raid
     DD:UIDropDownMenu_AddButton(OpenChannel)
-    OpenChannel.text, OpenChannel.arg1, OpenChannel.checked = L["GUILD"], "Guild", true == core.DB.modes.channels.guild
-    DD:UIDropDownMenu_AddButton(OpenChannel)
+    local team = CommDKP.PRM and CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetActiveContext())
+    if not team then   -- D-38.15 (BR-38.90): a team never uses Guild chat; stored channels.guild is left untouched
+      OpenChannel.text, OpenChannel.arg1, OpenChannel.checked = L["GUILD"], "Guild", true == core.DB.modes.channels.guild
+      DD:UIDropDownMenu_AddButton(OpenChannel)
+    end
   end)
 
   f.DKPModesMain.ChannelsDropDown:SetPoint("TOPLEFT", bidBody, "TOPLEFT", COL1, -70)

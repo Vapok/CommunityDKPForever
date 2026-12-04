@@ -1015,10 +1015,10 @@ function CommDKP:LootHistory_Reset()
 end
 
 function CommDKP:LootHistory_Update(filter)				-- if "filter" is included in call, runs set assigned for when a filter is selected in dropdown.
-	if not CommDKP.UIConfig:IsShown() then
-		return
-	end
+	local ui = CommDKP.UIConfig
+	if not (ui and ui:IsShown()) then return end                 -- D-38.12 (BR-38.66): no main window yet
 	local tab = CommDKP.ConfigTab5
+	if not tab then return end
 	CommDKP:SortLootTable()
 
 	if filter and filter == L["NOFILTER"] then

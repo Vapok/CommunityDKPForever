@@ -1191,6 +1191,9 @@ function CommDKP:StatusVerify_Update()
 		return;
 	end
 
+	local tbl = CommDKP.DKPTable                           -- D-38.12: the pip may not be built yet; state is still set
+	local canPaint = tbl and tbl.SeedVerify and tbl.SeedVerifyIcon
+
 	if IsInGuild() and core.Initialized then
 		-- AD-29.1 (CDKP-021, BR-21.1): empty current-team histories in a guild = out of date. Evaluated here (not as an
 		-- early exit) so core.OOD, the pip and the tooltip are always set together (BR-21.2). Skips the .seed search.
@@ -1200,21 +1203,23 @@ function CommDKP:StatusVerify_Update()
 
 		if tablesEmpty then
 			core.OOD = true
-			CommDKP.Widgets.SetPipState(CommDKP.DKPTable.SeedVerifyIcon, core.OOD)   -- §12.2.11: negative pip
-			CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
-				GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
-				GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
-				GameTooltip:AddLine(L["TABLESAREEMPTY"], 1.0, 1.0, 1.0, false);
-				GameTooltip:AddLine(L["TABLESEMPTYRECOVERY"], 1.0, 1.0, 1.0, true);   -- AD-29.3 (BR-21.4)
-				if core.IsOfficer then
-					GameTooltip:AddLine(" ")
-					GameTooltip:AddLine("|cffff0000"..L["CLICKQUERYGUILD"].."|r", 1.0, 1.0, 1.0, true);
-				end
-				GameTooltip:Show()
-			end)
-			CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
-				GameTooltip:Hide()
-			end)
+			if canPaint then
+				CommDKP.Widgets.SetPipState(CommDKP.DKPTable.SeedVerifyIcon, core.OOD)   -- §12.2.11: negative pip
+				CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
+					GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
+					GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
+					GameTooltip:AddLine(L["TABLESAREEMPTY"], 1.0, 1.0, 1.0, false);
+					GameTooltip:AddLine(L["TABLESEMPTYRECOVERY"], 1.0, 1.0, 1.0, true);   -- AD-29.3 (BR-21.4)
+					if core.IsOfficer then
+						GameTooltip:AddLine(" ")
+						GameTooltip:AddLine("|cffff0000"..L["CLICKQUERYGUILD"].."|r", 1.0, 1.0, 1.0, true);
+					end
+					GameTooltip:Show()
+				end)
+				CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
+					GameTooltip:Hide()
+				end)
+			end
 
 			return false;
 		end
@@ -1256,64 +1261,70 @@ function CommDKP:StatusVerify_Update()
 		end
 
 		if not core.OOD then
-			CommDKP.Widgets.SetPipState(CommDKP.DKPTable.SeedVerifyIcon, core.OOD)   -- §12.2.11: positive pip
-			CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
-				GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
-				GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
-				GameTooltip:AddLine(L["ALLTABLES"].." |cff00ff00"..L["UPTODATE"].."|r.", 1.0, 1.0, 1.0, false);
-				if core.IsOfficer then
-					GameTooltip:AddLine(" ")
-					GameTooltip:AddLine("|cffff0000"..L["CLICKQUERYGUILD"].."|r", 1.0, 1.0, 1.0, true);
-				end
-				GameTooltip:Show()
-			end)
-			CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
-				GameTooltip:Hide()
-			end)
+			if canPaint then
+				CommDKP.Widgets.SetPipState(CommDKP.DKPTable.SeedVerifyIcon, core.OOD)   -- §12.2.11: positive pip
+				CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
+					GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
+					GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
+					GameTooltip:AddLine(L["ALLTABLES"].." |cff00ff00"..L["UPTODATE"].."|r.", 1.0, 1.0, 1.0, false);
+					if core.IsOfficer then
+						GameTooltip:AddLine(" ")
+						GameTooltip:AddLine("|cffff0000"..L["CLICKQUERYGUILD"].."|r", 1.0, 1.0, 1.0, true);
+					end
+					GameTooltip:Show()
+				end)
+				CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
+					GameTooltip:Hide()
+				end)
+			end
 
 			return true;
 		else
-			CommDKP.Widgets.SetPipState(CommDKP.DKPTable.SeedVerifyIcon, core.OOD)   -- §12.2.11: negative pip
-			CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
-				GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
-				GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
-				GameTooltip:AddLine(L["ONETABLEOOD"].." |cffff0000"..L["OUTOFDATE"].."|r.", 1.0, 1.0, 1.0, false);
-				GameTooltip:AddLine(" ")
-				GameTooltip:AddLine(L["MISSINGENT"]..":", 0.25, 0.75, 0.90, 1, true);
-				GameTooltip:AddLine(" ")
-				GameTooltip:AddDoubleLine(L["PLAYER"], L["CREATED"],1,1,1,1,1,1)
-				for k,v in pairs(missing) do
-					local classSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true, CommDKP:GetCurrentTeamIndex()), k)
-
-					if classSearch then
-						c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true, CommDKP:GetCurrentTeamIndex())[classSearch[1][1]].class)
-					else
-						c = { hex="ffffffff" }
-					end
-					GameTooltip:AddDoubleLine("|c"..c.hex..k.."|r",v,1,1,1,1,1,1);
-				end
-				if core.IsOfficer then
+			if canPaint then
+				CommDKP.Widgets.SetPipState(CommDKP.DKPTable.SeedVerifyIcon, core.OOD)   -- §12.2.11: negative pip
+				CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
+					GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
+					GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
+					GameTooltip:AddLine(L["ONETABLEOOD"].." |cffff0000"..L["OUTOFDATE"].."|r.", 1.0, 1.0, 1.0, false);
 					GameTooltip:AddLine(" ")
-					GameTooltip:AddLine("|cffff0000"..L["CLICKQUERYGUILD"].."|r", 1.0, 1.0, 1.0, true);
-				end
-				GameTooltip:Show()
-			end)
-			CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
-				GameTooltip:Hide()
-			end)
+					GameTooltip:AddLine(L["MISSINGENT"]..":", 0.25, 0.75, 0.90, 1, true);
+					GameTooltip:AddLine(" ")
+					GameTooltip:AddDoubleLine(L["PLAYER"], L["CREATED"],1,1,1,1,1,1)
+					for k,v in pairs(missing) do
+						local classSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true, CommDKP:GetCurrentTeamIndex()), k)
+
+						if classSearch then
+							c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true, CommDKP:GetCurrentTeamIndex())[classSearch[1][1]].class)
+						else
+							c = { hex="ffffffff" }
+						end
+						GameTooltip:AddDoubleLine("|c"..c.hex..k.."|r",v,1,1,1,1,1,1);
+					end
+					if core.IsOfficer then
+						GameTooltip:AddLine(" ")
+						GameTooltip:AddLine("|cffff0000"..L["CLICKQUERYGUILD"].."|r", 1.0, 1.0, 1.0, true);
+					end
+					GameTooltip:Show()
+				end)
+				CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
+					GameTooltip:Hide()
+				end)
+			end
 
 			return false;
 		end
 	elseif core.Initialized then
-		CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
-			GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
-			GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
-			GameTooltip:AddLine(L["CURRNOTINGUILD"], 1.0, 1.0, 1.0, true);
-			GameTooltip:Show()
-		end)
-		CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
-			GameTooltip:Hide()
-		end)
+		if canPaint then
+			CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
+				GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
+				GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
+				GameTooltip:AddLine(L["CURRNOTINGUILD"], 1.0, 1.0, 1.0, true);
+				GameTooltip:Show()
+			end)
+			CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
+				GameTooltip:Hide()
+			end)
+		end
 
 		return false;
 	end
@@ -1433,6 +1444,7 @@ function CommDKP:SetCurrentTeam(index, opts)
 	end
 	-- update price table (data always; PriceTable_Redraw no-ops until Tab 7 exists)
 	CommDKP:RefreshPriceTable(true); -- AD-25 (S7, C-25.5)
+	if CommDKP.ZeroSumBank_OnTeamChanged then CommDKP:ZeroSumBank_OnTeamChanged() end   -- D-38.12 A1 (BR-38.71)
 	-- broadcast Talents and Roles (AD-26.5.1: debounced; also the full-broadcast re-send, BR-18.4(b))
 	if not (type(opts) == "table" and opts.noTalentSend) then CommDKP:QueueTalentSend("team", 1) end
 end

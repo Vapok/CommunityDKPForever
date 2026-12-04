@@ -4,7 +4,13 @@ local CommDKP = core.CommDKP;
 local L = core.L;
 local W = CommDKP.Widgets
 
-local function ZeroSumDistribution()
+local function ZeroSumDistribution(origin)
+	-- D-38.12 A1 (BR-38.72): accept only in the context and Guild Mode team the confirmation was opened in. Fail closed:
+	-- no DKP, history, lifetime total or bank change, and nothing is sent.
+	local PRM = CommDKP.PRM
+	if not (origin and PRM:SameContext(origin.ctx, PRM:GetActiveContext())) then return end
+	-- D-38.12 A1 (AC-38.90): after guild loss there is no team index to read; GateCommit refuses and says why
+	if CommDKP:GuildCommitAllowed() and origin.team ~= CommDKP:GetCurrentTeamIndex() then return end
 	-- AD-40 §7.5: gated at entry, so an archived team or a departed guild is told why before any permission check
 	CommDKP:GateCommit{
 		action = "loot.award",
@@ -81,22 +87,31 @@ local function ZeroSumDistribution()
 end
 
 function CommDKP:ZeroSumBank_Update()
-	core.ZeroSumBank.Boss:SetText(core.DB.bossargs.LastKilledBoss.." in "..core.DB.bossargs.CurrentRaidZone)
-	core.ZeroSumBank.Balance:SetText(core.DB.modes.ZeroSumBank.balance)
+	local zsb = core.ZeroSumBank
+	if not (zsb and zsb.LootFrame) then return end           -- D-38.12 (BR-38.65): never builds or shows the window
+	local bank = core.DB.modes.ZeroSumBank
+	zsb.Boss:SetText(core.DB.bossargs.LastKilledBoss.." in "..core.DB.bossargs.CurrentRaidZone)
+	zsb.Balance:SetText(bank.balance)
 
-	for i=1, #core.DB.modes.ZeroSumBank do
- 		if i==1 then
- 			core.ZeroSumBank.LootFrame.LootList:SetText(core.DB.modes.ZeroSumBank[i].loot.." "..L["FOR"].." "..core.DB.modes.ZeroSumBank[i].cost.." "..L["DKP"].."\n")
- 		else
- 			core.ZeroSumBank.LootFrame.LootList:SetText(core.ZeroSumBank.LootFrame.LootList:GetText()..core.DB.modes.ZeroSumBank[i].loot.." "..L["FOR"].." "..core.DB.modes.ZeroSumBank[i].cost.." "..L["DKP"].."\n")
- 		end
- 	end
+	-- D-38.12 (BR-38.69): rebuild the whole list every time; an empty bank clears the previous context's items
+	local lines = {}
+	for i = 1, #bank do lines[#lines + 1] = bank[i].loot.." "..L["FOR"].." "..bank[i].cost.." "..L["DKP"].."\n" end
+	zsb.LootFrame.LootList:SetText(table.concat(lines))
 
 	-- UX §12.4.5: recompute on every update so the frame also shrinks after Distribute clears the list.
 	-- Loot Banked card = header 22 + body pads 22 + list; window = title 30 + Balance card 122 + gap 8 + card + edge 12.
 	local lf = core.ZeroSumBank.LootFrame
 	lf:SetHeight(math.max(188, lf.LootList:GetStringHeight() + W.CARD_HDR + 22))
 	core.ZeroSumBank:SetHeight(30 + 130 + lf:GetHeight() + 12)   -- -> 360 at rest
+end
+
+-- D-38.12 A1 (BR-38.71 / BR-38.72): the active context or Guild Mode team changed (called by SetCurrentTeam).
+-- Repaints a built bank window (shown or hidden) from the destination, discarding a typed Balance; never builds or
+-- shows it. An open Distribute confirmation belongs to the old context, so it is dismissed.
+function CommDKP:ZeroSumBank_OnTeamChanged()
+	CommDKP:ZeroSumBank_Update()                                  -- G-1 guarded; the UI-suppression wrapper defers it when scoped
+	if core.UISuppressed then return end                           -- scoped work outside the viewed context: nothing was switched for the user
+	if StaticPopup_Hide then StaticPopup_Hide("CONFIRM_ADJUST1") end
 end
 
 function CommDKP:ZeroSumBank_Create()
@@ -159,12 +174,15 @@ function CommDKP:ZeroSumBank_Create()
 	W.StyleButton(f.Distribute, "primary")
 	f.Distribute:SetScript("OnClick", function (self)
 		if core.DB.modes.ZeroSumBank.balance > 0 or tonumber(f.Balance:GetText()) > 0 then
+			-- D-38.12 A1 (BR-38.72): the context and Guild Mode team whose amount the user is confirming
+			local origin = { ctx = CommDKP.PRM:GetActiveContext(),
+				team = CommDKP:GuildCommitAllowed() and CommDKP:GetCurrentTeamIndex() or nil }
 			StaticPopupDialogs["CONFIRM_ADJUST1"] = {
 				text = CommDKP:NameTeamInConfirm(L["DISTRIBUTEALLDKPCONF"], nil, true),
 				button1 = L["YES"],
 				button2 = L["NO"],
 				OnAccept = function()
-					ZeroSumDistribution()
+					ZeroSumDistribution(origin)
 				end,
 				timeout = 0,
 				whileDead = true,

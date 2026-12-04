@@ -45,7 +45,8 @@ local function ZeroSumDistribution(origin)
 				end
 
 				balance = tonumber(core.ZeroSumBank.Balance:GetText())
-				distribution = CommDKP_round(balance / #VerifyTable, core.DB.modes.rounding) + core.DB.modes.Inflation
+				local inflation = tonumber(core.DB.modes.Inflation) or 0     -- D-38.13 (BR-38.75): absent means 0; never written back
+				distribution = CommDKP_round(balance / #VerifyTable, core.DB.modes.rounding) + inflation
 
 				for i=1, #VerifyTable do
 					local name = VerifyTable[i]
@@ -89,6 +90,7 @@ end
 function CommDKP:ZeroSumBank_Update()
 	local zsb = core.ZeroSumBank
 	if not (zsb and zsb.LootFrame) then return end           -- D-38.12 (BR-38.65): never builds or shows the window
+	if zsb.IncludeStandby then zsb.IncludeStandby:SetChecked(core.DB.modes.ZeroSumStandby == true) end   -- D-38.13 (BR-38.76): display only
 	local bank = core.DB.modes.ZeroSumBank
 	zsb.Boss:SetText(core.DB.bossargs.LastKilledBoss.." in "..core.DB.bossargs.CurrentRaidZone)
 	zsb.Balance:SetText(bank.balance)

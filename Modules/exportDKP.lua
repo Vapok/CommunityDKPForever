@@ -379,7 +379,7 @@ function CommDKP:ExportBox_Show(text)
         f.TeamLine:SetPoint("TOPRIGHT", oBody, "TOPRIGHT", -8, -8)
         if f.TeamLine.SetWordWrap then f.TeamLine:SetWordWrap(false) end
         f.TeamLine:Hide()
-        W.BindWindowTeam(f, function() return CommDKP.PRM:GetActiveContext() end, { clickable = true, onPaint = PaintTeamLine,
+        W.BindWindowTeam(f, function() return CommDKP.PRM:GetActiveContext() end, { onPaint = PaintTeamLine,
             onCtxChange = function() if CommDKPExportBoxEditBox then CommDKPExportBoxEditBox:SetText("") end end })   -- MF-7: no stale export
     end
 

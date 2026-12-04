@@ -104,11 +104,20 @@ local function BiddingLocked()
   return false
 end
 
+-- D-38.15 (BR-38.89): a bid belongs to the auction the window shows, not to the viewed context.
+local function SendBidder(msg)
+  local PRM, ctx = CommDKP.PRM, core.BidInterface and core.BidInterface.cdkpCtx
+  if PRM and PRM:IsPRMContext(ctx) then
+    return PRM:WithContext(ctx, CommDKP.Sync.SendData, CommDKP.Sync, "CommDKPBidder", msg)   -- refused ctx: nothing sent
+  end
+  return CommDKP.Sync:SendData("CommDKPBidder", msg)
+end
+
 -- AD-13.5: single send path shared by BidInterface_Create and CurrItem_Set.
 local function CancelBid_OnClick()
   if core.BidInterface and core.BidInterface.Bid then core.BidInterface.Bid:ClearFocus() end
   if BiddingLocked() then return end
-  CommDKP.Sync:SendData("CommDKPBidder", "!bid cancel")
+  SendBidder("!bid cancel")
 end
 
 local function SortBidTable()
@@ -514,7 +523,7 @@ function CommDKP:CurrItem_Set(item, value, icon, value2)
       else
         message = "!bid";
       end
-      CommDKP.Sync:SendData("CommDKPBidder", tostring(message))
+      SendBidder(tostring(message))
       core.BidInterface.Bid:ClearFocus();
     end)
 
@@ -787,7 +796,7 @@ function CommDKP:BidInterface_Create()
   f.Pass:SetScript("OnClick", function()
     if BiddingLocked() then return end
     f.Bid:ClearFocus();
-    CommDKP.Sync:SendData("CommDKPBidder", "pass")
+    SendBidder("pass")
     core.BidInterface:Hide()
   end)
 

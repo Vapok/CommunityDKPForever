@@ -230,8 +230,13 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 
 		-- moved this outside of above if to always display even if manual award
 		CommDKP:SendChat(L["CONGRATS"].." "..winner.." "..L["ON"].." "..loot.." @ "..-cost.." "..L["DKP"], "RAID_WARNING")
-		if core.DB.modes.AnnounceAward then
-			CommDKP:SendChat(L["CONGRATS"].." "..winner.." "..L["ON"].." "..loot.." @ "..-cost.." "..L["DKP"], "GUILD")
+		if core.DB.modes.AnnounceAward then   -- D-38.15 (BR-38.86): never for a team award, whatever AnnounceAward holds
+			local PRM = CommDKP.PRM
+			local owner = (core.AwardConfirm and core.AwardConfirm.cdkpCtx) or PRM:GetExecContext()
+			if not (PRM:IsPRMContext(owner) or PRM:IsPRMContext(PRM:GetExecContext())
+				or (core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx))) then
+				CommDKP:SendGuildChat(L["CONGRATS"].." "..winner.." "..L["ON"].." "..loot.." @ "..-cost.." "..L["DKP"], PRM.GM_CTX)
+			end
 		end
 
 		if core.DB.defaults.AutoAwardLoot then

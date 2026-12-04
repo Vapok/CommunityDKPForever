@@ -32,6 +32,7 @@
     "../Harness/projects/CommunityDKPForever/tests/test_d38_2_team_id.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_d38_3_toggle.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_d38_6_7_ad44.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_hash_bitlib.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_hash_bitlib.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_d38_15_chat_fence.lua"
   ]
 }

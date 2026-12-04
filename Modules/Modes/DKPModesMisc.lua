@@ -10,6 +10,13 @@ local function PlaceCheck(cb, card, col, row)
 	cb:SetPoint("TOPLEFT", card.Body, "TOPLEFT", col == 2 and COL2_X or W.PAD, -12 - (row - 1) * 24)
 end
 
+local STANDBY_TT_TEAM = "After a boss is killed, announce to the raid that players on standby can opt in by whispering you !standby or !standby First Last. Opt in stays open for two minutes. The standby list is cleared after each boss kill, before the announcement."
+
+-- D-38.15 (BR-38.90): read when a control is drawn; never writes stored values.
+local function ViewingTeam()
+	return CommDKP.PRM and CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetActiveContext())
+end
+
 function CommDKP:DKPModes_Misc()
     local f = core.ModesWindow.DKPModesMisc;
 
@@ -159,7 +166,8 @@ function CommDKP:DKPModes_Misc()
 		f.MiscContainer.Standby:SetScript("OnEnter", function(self)
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
 			GameTooltip:SetText(L["STANDBYOPTIN"], 0.25, 0.75, 0.90, 1, true);
-			GameTooltip:AddLine(L["STANDBYOPTINTTDESC"], 1.0, 1.0, 1.0, true);
+			local team = ViewingTeam()
+			GameTooltip:AddLine(team and (L["STANDBYOPTINTTDESC_TEAM"] or STANDBY_TT_TEAM) or L["STANDBYOPTINTTDESC"], 1.0, 1.0, 1.0, true);
 			GameTooltip:AddLine(L["STANDBYOPTINTTWARN"], 1.0, 0, 0, true);
 			GameTooltip:Show();
 		end)
@@ -171,6 +179,7 @@ function CommDKP:DKPModes_Misc()
 		f.MiscContainer.AnnounceAward = W.CreateCheckbox(f.MiscContainer.Body, nil, L["ANNOUNCEAWARD"]);
 		f.MiscContainer.AnnounceAward:SetChecked(core.DB.modes.AnnounceAward)
 		PlaceCheck(f.MiscContainer.AnnounceAward, f.MiscContainer, 2, 1)
+		f.MiscContainer.AnnounceAward:SetShown(not ViewingTeam())   -- hidden for a team; its grid cell stays empty (R-4)
 		f.MiscContainer.AnnounceAward:SetScript("OnClick", function(self)
 			core.DB.modes.AnnounceAward = self:GetChecked();
 			PlaySound(808);
@@ -279,6 +288,7 @@ function CommDKP:DKPModes_Misc()
 		chk(f.AnnounceBidContainer.DeclineLowerBids, m.DeclineLowerBids)
 		chk(f.MiscContainer.Standby, m.StandbyOptIn)
 		chk(f.MiscContainer.AnnounceAward, m.AnnounceAward)
+		f.MiscContainer.AnnounceAward:SetShown(not ViewingTeam())
 		chk(f.MiscContainer.BroadcastBids, m.BroadcastBids)
 		chk(f.MiscContainer.StoreBids, m.StoreBids)
 		chk(f.DKPAwardContainer.OnlineOnly, m.OnlineOnly)

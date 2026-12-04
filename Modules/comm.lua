@@ -324,6 +324,13 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
     return
   end
 
+  -- D-38.15 (BR-38.89): a team auction's traffic never takes the legacy path (whose solo fallback is GUILD).
+  if PRM and (((prefix == "CommDKPCommand" or prefix == "CommDKPBidShare") and core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx))
+      or (prefix == "CommDKPBidder" and core.BidInterface and PRM:IsPRMContext(core.BidInterface.cdkpCtx))) then
+    PRM:Trace("SendData %s refused: team auction outside team routing", tostring(prefix))
+    return
+  end
+
   -- 2.3.0 object being sent with almost everything?
   -- the idea is to envelope the old message into another object and then decode it on receiving end
   -- that way we won't have to do too much diging in the old code

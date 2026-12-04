@@ -8,8 +8,9 @@ local function ZeroSumDistribution(origin)
 	-- D-38.12 A1 (BR-38.72): accept only in the context and Guild Mode team the confirmation was opened in. Fail closed:
 	-- no DKP, history, lifetime total or bank change, and nothing is sent.
 	local PRM = CommDKP.PRM
-	if not (origin and PRM:SameContext(origin.ctx, PRM:GetActiveContext())
-		and origin.team == CommDKP:GetCurrentTeamIndex()) then return end
+	if not (origin and PRM:SameContext(origin.ctx, PRM:GetActiveContext())) then return end
+	-- D-38.12 A1 (AC-38.90): after guild loss there is no team index to read; GateCommit refuses and says why
+	if CommDKP:GuildCommitAllowed() and origin.team ~= CommDKP:GetCurrentTeamIndex() then return end
 	-- AD-40 §7.5: gated at entry, so an archived team or a departed guild is told why before any permission check
 	CommDKP:GateCommit{
 		action = "loot.award",
@@ -174,7 +175,8 @@ function CommDKP:ZeroSumBank_Create()
 	f.Distribute:SetScript("OnClick", function (self)
 		if core.DB.modes.ZeroSumBank.balance > 0 or tonumber(f.Balance:GetText()) > 0 then
 			-- D-38.12 A1 (BR-38.72): the context and Guild Mode team whose amount the user is confirming
-			local origin = { ctx = CommDKP.PRM:GetActiveContext(), team = CommDKP:GetCurrentTeamIndex() }
+			local origin = { ctx = CommDKP.PRM:GetActiveContext(),
+				team = CommDKP:GuildCommitAllowed() and CommDKP:GetCurrentTeamIndex() or nil }
 			StaticPopupDialogs["CONFIRM_ADJUST1"] = {
 				text = CommDKP:NameTeamInConfirm(L["DISTRIBUTEALLDKPCONF"], nil, true),
 				button1 = L["YES"],

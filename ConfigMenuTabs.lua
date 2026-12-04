@@ -122,6 +122,10 @@ function CommDKP:ShowTabPane(frame, id)
 	end
 	sf:SetScrollChild(tab.content);
 	tab.content:Show();
+	if CommDKP.TintPane then                               -- D-38.11: after the refreshes above, so their rows are covered
+		local kit = CommDKP.Widgets
+		CommDKP:TintPane(tab.content, kit and kit.InPRMWindow and kit.InPRMWindow(tab.content) or false)
+	end
 	sf:SetVerticalScroll(0)
 	if sf.UpdateRail then sf:UpdateRail() end
 end
@@ -149,6 +153,7 @@ function CommDKP:SetTabs(frame, numTabs, width, height, ...)
 
 		tab.content = CreateFrame("Frame", nil, frame.ScrollFrame);
 		tab.content:SetSize(width, height);
+		tab.content.cdkpPaneHost = frame.ScrollFrame        -- D-38.11: ancestor link while the pane is swapped out
 		tab.content:Hide();
 
 		tabs[i] = tab

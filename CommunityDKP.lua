@@ -420,6 +420,13 @@ function CommDKP:SetModeChrome(isPRM, opts)
 	if CommDKP.Theme then CommDKP.Theme:Refresh() end        -- overlays + tint (§2.4) follow the new mode
 end
 
+-- D-38.11: tints the kit surfaces of one tab pane. R40-7: a pane that has never been in PRM is untouched.
+function CommDKP:TintPane(pane, isPRM)
+	if not pane or not (isPRM or pane.cdkpTinted) then return end
+	CommDKP:TintKitSurfaces(pane, isPRM)
+	pane.cdkpTinted = isPRM or nil
+end
+
 -- AD-40 §2.4: PRM main-window surfaces (Theme painter: reads `owner` only). f.Bg and f.NineSlice are never written.
 -- R40-7: a window that has never been in PRM gets no paint on any pre-existing region.
 function CommDKP.PaintMainWindow(owner, Theme)
@@ -434,6 +441,10 @@ function CommDKP.PaintMainWindow(owner, Theme)
 		CommDKP:TintKitSurfaces(owner, prm)
 	end
 	owner.cdkpTinted = prm or nil
+	-- D-38.11: both tab hosts' panes by name; a swapped-out scroll child may not be reachable through GetChildren().
+	for _, host in ipairs({ owner.TabMenu or false, owner }) do
+		for _, tab in ipairs(host and host.Tabs or {}) do CommDKP:TintPane(tab.content, prm) end
+	end
 end
 
 -- Pane switch only (no width change): ConfigMenuTabs' shared pane logic on the main TabMenu.

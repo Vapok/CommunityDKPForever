@@ -119,13 +119,66 @@ function W.InPRMWindow(frame)
 	if type(top) ~= "table" then
 		top = frame
 		for _ = 1, 40 do
-			local up = top.GetParent and top:GetParent()
+			local host = rawget(top, "cdkpPaneHost")         -- D-38.11: a swapped-out tab pane may have no parent
+			local up = (type(host) == "table" and host) or (top.GetParent and top:GetParent())
 			if type(up) ~= "table" or up == UIParent then break end
 			top = up
 		end
 		if type(top.cdkpIsPRM) == "boolean" then frame.cdkpTop = top end
 	end
 	return top.cdkpIsPRM == true
+end
+
+-- D-38.11 (AD-38.11.1): kit surfaces repaint on every Theme:Refresh(), whether or not a tree walk reaches them.
+-- fn(frame, isPRM). always = true for painters that state hooks also call; every other surface is left untouched
+-- until it has been in Community Teams (R40-7).
+function W.PaintSurface(f)
+	local fn = rawget(f, "cdkpSurface"); if not fn then return end
+	local prm = W.InPRMWindow(f)
+	if not (prm or f.cdkpSurfPRM or f.cdkpSurfAlways) then return end
+	fn(f, prm)
+	f.cdkpSurfPRM = prm or nil
+end
+
+local function SurfaceRefresh(proxy) W.PaintSurface(proxy.frame) end
+
+-- The painter owner is a per-surface proxy (call sites own Theme:Register(f)). Call after the textures exist.
+function W.Surface(f, fn, always)
+	f.cdkpSurface, f.cdkpSurfAlways = fn, always or nil
+	if CommDKP.Theme and CommDKP.Theme.Register and not f.cdkpSurfProxy then
+		f.cdkpSurfProxy = { frame = f }
+		CommDKP.Theme:Register(f.cdkpSurfProxy, SurfaceRefresh)         -- paints now
+	else
+		W.PaintSurface(f)
+	end
+end
+
+-- The Community Teams kit token for a role when isPRM, else the Guild palette role. Read at paint time.
+local function Tone(role, isPRM)
+	return (isPRM and CommDKP.Theme and CommDKP.Theme:Kit(role, true)) or C(role)
+end
+
+local function Role(f, role) return Tone(role, W.InPRMWindow(f)) end
+
+local function PaintPartFill(part, role, isPRM)
+	if part and part.Fill then part.Fill:SetColorTexture(unpack(Tone(role, isPRM))) end
+end
+
+function W.KitFill(f, tex, role)   -- static kit fill
+	W.Surface(f, function(_, prm) tex:SetColorTexture(unpack(Tone(role, prm))) end)
+end
+
+-- Community Teams table fill behind `host`; hidden in Guild. A dedicated child owns the surface, so it never
+-- collides with a surface `host` itself has. Returns the texture.
+function W.CreateTableWell(host)
+	local tex = host:CreateTexture(nil, "BACKGROUND")
+	tex:SetAllPoints()
+	tex:Hide()
+	W.Surface(CreateFrame("Frame", nil, host), function(_, prm)
+		if prm then tex:SetColorTexture(unpack(Tone("prmBgTable", true))) end
+		tex:SetShown(prm)
+	end)
+	return tex
 end
 
 -- AD-16.4 (d): template probe (moved from Core.lua). Headless (no C_XMLUtil) -> false -> plaque path.
@@ -466,6 +519,12 @@ local function BuildHeaderBand(f, height, titleFont)
 	return h
 end
 
+local function PaintCardSurface(card, isPRM)
+	if card.SetBackdropColor then card:SetBackdropColor(unpack(Tone("bg1", isPRM))) end
+	PaintPartFill(card.Header, "bg2", isPRM)
+	PaintPartFill(card.Footer, "bg2", isPRM)
+end
+
 -- opts = { name?, icon?, note?, page = bool, footer = px?, noHeader = bool }
 function W.CreateCard(parent, title, w, h, opts)
 	opts = opts or {}
@@ -518,7 +577,13 @@ function W.CreateCard(parent, title, w, h, opts)
 		self.Header.Note:ClearAllPoints()
 		self.Header.Note:SetPoint("RIGHT", btn, "LEFT", -W.PAD, 0)
 	end
+	W.Surface(card, PaintCardSurface)
 	return card
+end
+
+local function PaintPageHeaderSurface(p, isPRM)
+	if p.SetBackdropColor then p:SetBackdropColor(unpack(Tone("bg1", isPRM))) end
+	PaintPartFill(p.Band, "bg2", isPRM)
 end
 
 -- Standalone page header panel (TabMenu.Header). .Title (alias .HeaderText kept by the caller), .CollapseBtn.
@@ -532,6 +597,7 @@ function W.CreatePageHeader(parent, title, onCollapse)
 		p.CollapseBtn = W.CreatePillButton(p.Band, COLLAPSE or "Collapse", "left", onCollapse)   -- AD-19.2 (012c) (f)
 		p.CollapseBtn:SetPoint("RIGHT", p.Band, "RIGHT", -4, 0)
 	end
+	W.Surface(p, PaintPageHeaderSurface)
 	return p
 end
 
@@ -554,9 +620,16 @@ function W.ApplyPlaqueEdge(frame)
 	return frame
 end
 
+local function PaintPlaqueSurface(p, isPRM)
+	if p.SetBackdropColor then p:SetBackdropColor(unpack(Tone("bg0", isPRM))) end
+	PaintPartFill(p.Header, "bg2", isPRM)
+end
+
+-- Registered here, never in ApplyPlaqueEdge: dropdown list and picker panels stay Guild-styled (AC-38.69).
 local function NewPlaque(parent, frameType, name)
 	local p = CreateFrame(frameType or "Frame", name, parent or UIParent, "BackdropTemplate")
 	W.ApplyPlaqueEdge(p)
+	W.Surface(p, PaintPlaqueSurface)
 	return p
 end
 
@@ -598,6 +671,7 @@ function W.AddPlaqueHeader(p, title, opts)
 	band.Actions:SetSize(1, W.PLAQUE_HDR)
 	p.Header = band
 	if p.RegisterForDrag then p:RegisterForDrag("LeftButton") end
+	W.PaintSurface(p)                                                    -- the band is added after the plaque painted
 	return band
 end
 
@@ -876,7 +950,7 @@ local function PaintCheck(cb)
 	local on = cb:IsEnabled()
 	local over = on and cb.IsMouseOver and cb:IsMouseOver()
 	local checked = cb.GetChecked and cb:GetChecked() and true or false
-	local fill = checked and (over and W.CHECK_FILL_ON_HOVER or W.CHECK_FILL_ON) or (over and C("bg2") or C("bg0"))
+	local fill = checked and (over and W.CHECK_FILL_ON_HOVER or W.CHECK_FILL_ON) or Role(cb, over and "bg2" or "bg0")
 	cb.cdkpBoxFill:SetColorTexture(unpack(fill))
 	CommDKP:SetPixelBorderColor(cb.cdkpBoxEdges, (checked or over) and C("trim") or C("trimQuiet"))
 	if cb.cdkpCheck then cb.cdkpCheck:SetVertexColor(unpack(W.CHECK_GLYPH)) end
@@ -940,6 +1014,7 @@ function W.StyleCheckButton(cb, label)
 		KeepHooks(cb, { "OnShow" }, UpdateCheckHit)
 		if hooksecurefunc then hooksecurefunc(cb, "SetChecked", PaintCheck) end   -- programmatic toggles repaint (AD-19.2 (c))
 		cb.cdkpStyled = true
+		W.Surface(cb, PaintCheck, true)
 	end
 	if label ~= nil then cb.text:SetText(SafeText(label)) end
 	UpdateCheckHit(cb)
@@ -966,7 +1041,7 @@ local function PaintEdit(eb)
 	if not eb.cdkpEdges then return end
 	local focused = eb.HasFocus and eb:HasFocus()
 	local over = (not focused) and eb.cdkpHover
-	eb.cdkpFill:SetColorTexture(unpack(over and C("bg3") or C("bg1")))
+	eb.cdkpFill:SetColorTexture(unpack(Role(eb, over and "bg3" or "bg1")))
 	CommDKP:SetPixelBorderColor(eb.cdkpEdges, focused and C("trim") or (over and C("trimQuiet")) or C("line"))
 	local ph = eb.cdkpPlaceholder
 	if ph then
@@ -994,6 +1069,7 @@ function W.StyleEditBox(eb, opts)
 		KeepHooks(eb, { "OnEnter" }, function(self) self.cdkpHover = true; PaintEdit(self) end)
 		KeepHooks(eb, { "OnLeave" }, function(self) self.cdkpHover = false; PaintEdit(self) end)
 		eb.cdkpStyled = true
+		W.Surface(eb, PaintEdit, true)
 	end
 	if opts.placeholder ~= nil then
 		if not eb.cdkpPlaceholder then
@@ -1016,6 +1092,7 @@ function W.CreateReadOnlyTextBox(parent, w, h)
 	box.Fill = box:CreateTexture(nil, "BACKGROUND")
 	box.Fill:SetAllPoints(); box.Fill:SetColorTexture(unpack(C("bg0")))
 	box.Edges = CommDKP:CreatePixelBorder(box, C("line"))
+	W.KitFill(box, box.Fill, "bg0")
 	local sf = W.CreateScrollRegion(box, { step = 40 })
 	sf:SetPoint("TOPLEFT", box, "TOPLEFT", 4, -4)
 	sf:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -14, 4)
@@ -1040,6 +1117,11 @@ end
 -------------------------------------
 -- Sliders (§12.2.9)
 -------------------------------------
+local function PaintSliderSurface(s, isPRM)
+	PaintPartFill(s.cdkpTrack, "bg3", isPRM)
+	if s.cdkpThumbInner then s.cdkpThumbInner:SetColorTexture(unpack(Tone("bg4", isPRM))) end
+end
+
 -- Re-skins CommDKPOptionsSliderTemplate instances. Keeps GetValue/SetValue, OnValueChanged (hooks only),
 -- and the .Text / .Low / .High FontStrings (Low/High are hidden, not removed).
 function W.StyleSlider(s)
@@ -1077,6 +1159,7 @@ function W.StyleSlider(s)
 	if s.High and s.High.Hide then s.High:Hide() end
 	if s.Text and s.Text.SetFontObject then s.Text:SetFontObject(W.FONT.label) end
 	s.cdkpStyled = true
+	W.Surface(s, PaintSliderSurface)
 	return s
 end
 
@@ -1110,6 +1193,7 @@ function W.CreateRail(parent, anchorTo)
 	rail.Track = rail:CreateTexture(nil, "BACKGROUND")
 	rail.Track:SetAllPoints(); rail.Track:SetColorTexture(unpack(C("bg0")))
 	rail.Edges = CommDKP:CreatePixelBorder(rail, C("rule"))
+	W.KitFill(rail, rail.Track, "bg0")
 	local thumb = rail:CreateTexture(nil, "OVERLAY")
 	thumb:SetColorTexture(unpack(C("trimQuiet")))
 	thumb:SetSize(4, 18)
@@ -1286,6 +1370,11 @@ end
 -------------------------------------
 -- Table rows, column strip (§12.2.10)
 -------------------------------------
+local function PaintColumnStripSurface(s, isPRM)
+	if isPRM then s.Fill:SetColorTexture(unpack(Tone("prmBgRowAlt", true)))
+	else s.Fill:SetColorTexture(0, 0, 0, 0.18) end
+end
+
 -- name? keeps a legacy global header-frame name (so "$parent..." sort-button names still resolve).
 function W.CreateColumnStrip(parent, h, name)
 	local s = CreateFrame("Frame", name, parent)
@@ -1295,12 +1384,24 @@ function W.CreateColumnStrip(parent, h, name)
 	s.Rule = s:CreateTexture(nil, "BORDER")
 	s.Rule:SetPoint("BOTTOMLEFT"); s.Rule:SetPoint("BOTTOMRIGHT"); SetOnePixel(s.Rule, true)
 	s.Rule:SetColorTexture(unpack(C("line")))
+	W.Surface(s, PaintColumnStripSurface)
 	return s
 end
 
 -- Stripe (odd rows) + hover fill; idempotent. Existing row frames and their scripts are kept (HookScript).
-local function RowHoverOn(self) if self.cdkpHover then self.cdkpHover:Show() end end
-local function RowHoverOff(self) if self.cdkpHover and not self.cdkpSelected then self.cdkpHover:Hide() end end
+-- Same tokens as TableFunctions' PaintRowKit. The hover texture is also the selected fill.
+local function PaintRowSurface(row, isPRM)
+	row.cdkpStripe:SetColorTexture(unpack(Tone(isPRM and "prmBgRowAlt" or "stripe", isPRM)))
+	row.cdkpHover:SetColorTexture(unpack(Tone(isPRM and "prmBgRowHover" or "bg3", isPRM)))
+end
+local function RowHoverOn(self)
+	W.PaintSurface(self)
+	if self.cdkpHover then self.cdkpHover:Show() end
+end
+local function RowHoverOff(self)
+	W.PaintSurface(self)
+	if self.cdkpHover and not self.cdkpSelected then self.cdkpHover:Hide() end
+end
 function W.StyleRow(row, index)
 	if not row then return end
 	if not row.cdkpRowStyled then
@@ -1312,6 +1413,7 @@ function W.StyleRow(row, index)
 		KeepHooks(row, { "OnEnter" }, RowHoverOn)
 		KeepHooks(row, { "OnLeave" }, RowHoverOff)
 		row.cdkpRowStyled = true
+		W.Surface(row, PaintRowSurface)
 	end
 	row.cdkpStripe:SetShown(index ~= nil and (index % 2 == 1) or false)
 	return row
@@ -1330,6 +1432,7 @@ function W.SetRowSelected(row, selected)
 		row.cdkpSelEdges = CommDKP:CreatePixelBorder(row, C("trim"))
 	end
 	row.cdkpSelected = selected and true or false
+	W.PaintSurface(row)
 	for _, t in ipairs(row.cdkpSelEdges) do t:SetShown(row.cdkpSelected) end
 	row.cdkpHover:SetShown(row.cdkpSelected or (row.IsMouseOver and row:IsMouseOver()) or false)
 end
@@ -1466,7 +1569,7 @@ local function PaintDropdown(dd)
 	local on = dd:IsEnabled()
 	local open = (openOwner == dd)
 	local over = on and (open or (dd.IsMouseOver and dd:IsMouseOver()))
-	dd.cdkpFill:SetColorTexture(unpack(over and C("bg3") or C("bg2")))
+	dd.cdkpFill:SetColorTexture(unpack(Role(dd, over and "bg3" or "bg2")))
 	CommDKP:SetPixelBorderColor(dd.cdkpEdges, over and C("trim") or C("line"))
 	dd.Text:SetTextColor(unpack(on and C("text") or C("textDisabled")))
 	dd.Caret:SetVertexColor(unpack(on and C("gold") or C("textDisabled")))
@@ -2243,7 +2346,7 @@ function W.CreateDropdown(parent, opts)
 	KeepHooks(dd, { "OnEnter" }, TruncTip_OnEnter)   -- AD-32.2.3: KeepHooks re-hooks after any later call-site SetScript,
 	KeepHooks(dd, { "OnLeave" }, TruncTip_OnLeave)   -- so this always runs AFTER the call-site tooltip handler
 	KeepHooks(dd, { "OnHide" }, function(self) if openOwner == self then CloseLevels(1) end end)
-	PaintDropdown(dd)
+	W.Surface(dd, PaintDropdown, true)
 	return dd
 end
 

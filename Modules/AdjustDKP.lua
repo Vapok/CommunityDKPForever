@@ -690,6 +690,7 @@ function CommDKP:AdjustDKPTab_Create()
 	    CommDKP.ConfigTab2.RaidTimerContainer.Readout.Fill:SetColorTexture(unpack((core.Palette or core.Palettes.Forever).bg0))
 	    CommDKP.ConfigTab2.RaidTimerContainer.Readout.Edges = CommDKP:CreatePixelBorder(CommDKP.ConfigTab2.RaidTimerContainer.Readout, (core.Palette or core.Palettes.Forever).line)
 	    local well = CommDKP.ConfigTab2.RaidTimerContainer.Readout
+	    W.KitFill(well, well.Fill, "bg0")   -- D-38.11: the readout fill follows the accent
 
 	    -- Raid Timer Output Header
 	    CommDKP.ConfigTab2.RaidTimerContainer.OutputHeader = W.CreateText(well, "label", L["TIMEELAPSED"], "LEFT")

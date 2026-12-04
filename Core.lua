@@ -1078,6 +1078,10 @@ function CommDKP:TintKitSurfaces(root, isPRM)
 	local function Fill(part, role)
 		if part and part.Fill then part.Fill:SetColorTexture(unpack(Theme:Kit(role, isPRM))) end
 	end
+	local W = CommDKP.Widgets
+	local function PaintOwn(f)                                           -- D-38.11: a registered kit surface
+		if W and W.PaintSurface then W.PaintSurface(f) end
+	end
 	local function Walk(parent)
 		if not parent.GetChildren then return end
 		for _, child in ipairs({ parent:GetChildren() }) do
@@ -1090,10 +1094,15 @@ function CommDKP:TintKitSurfaces(root, isPRM)
 					child:SetBackdropColor(unpack(Theme:Kit("bg1", isPRM)))
 					Fill(child.Band, "bg2")
 				end
+				PaintOwn(child)
+				if W and W.PaintButton and rawget(child, "cdkpModeProxy") and (child.cdkpWasPRM or W.InPRMWindow(child)) then
+					W.PaintButton(child)
+				end
 				Walk(child)
 			end
 		end
 	end
+	PaintOwn(root)                                                       -- a bound plaque window owns its own surface
 	Walk(root)
 end
 

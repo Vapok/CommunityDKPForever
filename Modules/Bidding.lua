@@ -1057,8 +1057,11 @@ function CommDKP:BroadcastBidTimer(seconds, title, itemIcon)       -- broadcasts
 end
 
 function CommDKP:BroadcastStopBidTimer()
-  CommDKP.BidTimer:SetScript("OnUpdate", nil)
-  CommDKP.BidTimer:Hide()
+  local timer = CommDKP.BidTimer
+  if timer then                                               -- D-38.12 A1 (BR-38.73): no auction timer was ever created
+    timer:SetScript("OnUpdate", nil)
+    timer:Hide()
+  end
   CommDKP.Sync:SendData("CommDKPCommand", "StopBidTimer")
   -- AD-42 §4.1: the End Bidding toggle, the award and the disenchant paths all end the auction through here
   if not core.BidInProgress then EndAuctionContext() end

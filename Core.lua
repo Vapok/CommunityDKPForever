@@ -1444,6 +1444,7 @@ function CommDKP:SetCurrentTeam(index, opts)
 	end
 	-- update price table (data always; PriceTable_Redraw no-ops until Tab 7 exists)
 	CommDKP:RefreshPriceTable(true); -- AD-25 (S7, C-25.5)
+	if CommDKP.ZeroSumBank_OnTeamChanged then CommDKP:ZeroSumBank_OnTeamChanged() end   -- D-38.12 A1 (BR-38.71)
 	-- broadcast Talents and Roles (AD-26.5.1: debounced; also the full-broadcast re-send, BR-18.4(b))
 	if not (type(opts) == "table" and opts.noTalentSend) then CommDKP:QueueTalentSend("team", 1) end
 end

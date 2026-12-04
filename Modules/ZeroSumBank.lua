@@ -4,7 +4,12 @@ local CommDKP = core.CommDKP;
 local L = core.L;
 local W = CommDKP.Widgets
 
-local function ZeroSumDistribution()
+local function ZeroSumDistribution(origin)
+	-- D-38.12 A1 (BR-38.72): accept only in the context and Guild Mode team the confirmation was opened in. Fail closed:
+	-- no DKP, history, lifetime total or bank change, and nothing is sent.
+	local PRM = CommDKP.PRM
+	if not (origin and PRM:SameContext(origin.ctx, PRM:GetActiveContext())
+		and origin.team == CommDKP:GetCurrentTeamIndex()) then return end
 	-- AD-40 §7.5: gated at entry, so an archived team or a departed guild is told why before any permission check
 	CommDKP:GateCommit{
 		action = "loot.award",
@@ -99,6 +104,15 @@ function CommDKP:ZeroSumBank_Update()
 	core.ZeroSumBank:SetHeight(30 + 130 + lf:GetHeight() + 12)   -- -> 360 at rest
 end
 
+-- D-38.12 A1 (BR-38.71 / BR-38.72): the active context or Guild Mode team changed (called by SetCurrentTeam).
+-- Repaints a built bank window (shown or hidden) from the destination, discarding a typed Balance; never builds or
+-- shows it. An open Distribute confirmation belongs to the old context, so it is dismissed.
+function CommDKP:ZeroSumBank_OnTeamChanged()
+	CommDKP:ZeroSumBank_Update()                                  -- G-1 guarded; the UI-suppression wrapper defers it when scoped
+	if core.UISuppressed then return end                           -- scoped work outside the viewed context: nothing was switched for the user
+	if StaticPopup_Hide then StaticPopup_Hide("CONFIRM_ADJUST1") end
+end
+
 function CommDKP:ZeroSumBank_Create()
 
 	local f;
@@ -159,12 +173,14 @@ function CommDKP:ZeroSumBank_Create()
 	W.StyleButton(f.Distribute, "primary")
 	f.Distribute:SetScript("OnClick", function (self)
 		if core.DB.modes.ZeroSumBank.balance > 0 or tonumber(f.Balance:GetText()) > 0 then
+			-- D-38.12 A1 (BR-38.72): the context and Guild Mode team whose amount the user is confirming
+			local origin = { ctx = CommDKP.PRM:GetActiveContext(), team = CommDKP:GetCurrentTeamIndex() }
 			StaticPopupDialogs["CONFIRM_ADJUST1"] = {
 				text = CommDKP:NameTeamInConfirm(L["DISTRIBUTEALLDKPCONF"], nil, true),
 				button1 = L["YES"],
 				button2 = L["NO"],
 				OnAccept = function()
-					ZeroSumDistribution()
+					ZeroSumDistribution(origin)
 				end,
 				timeout = 0,
 				whileDead = true,

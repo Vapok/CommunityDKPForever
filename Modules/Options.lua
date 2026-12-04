@@ -365,13 +365,13 @@ local function BuildRaidPrefs(card, body)
   Refresh()
 end
 
--- CDKP-036 (AD-42 §6.5, BR-36.7): the clickable context pill in the TabMenu page header, left of the Collapse pill,
+-- CDKP-036 (AD-42 §6.5, BR-36.7): the context pill in the TabMenu page header, left of the Collapse pill,
 -- while this tab is shown. The proxy lets the pill measure the header as a title bar.
 local function CreateTabPill(tab4)
   local menu = CommDKP.UIConfig and CommDKP.UIConfig.TabMenu
   local header = menu and menu.Header
   if not header then return nil end
-  local pill = W.CreateContextPill(header, { clickable = true })
+  local pill = W.CreateContextPill(header)
   local collapse = menu.CollapseBtn
   if collapse then pill:SetPoint("RIGHT", collapse, "LEFT", -6, 0)
   else pill:SetPoint("RIGHT", header, "RIGHT", -34, 0) end

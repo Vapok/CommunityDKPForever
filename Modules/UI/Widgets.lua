@@ -2415,7 +2415,6 @@ local function PaintPill(pill)
 	CommDKP:SetPixelBorderColor(pill.Edges, edge)
 	pill.Text:SetTextColor(unpack(text))
 	pill.Glyph:SetVertexColor(unpack(text))
-	pill.Caret:SetVertexColor(unpack(text))
 end
 
 -- s without its last UTF-8 character
@@ -2463,35 +2462,23 @@ local function PillTooltip(pill)
 			W.StripEscapes(creator or "?"), PillRoleWord(team)), 1, 1, 1, true)
 		GameTooltip:AddLine(Str("PILL_TT_ID", "Team ID: %s"):format(W.StripEscapes(ctx.teamId)), 1, 1, 1, true)
 	end
-	if pill.cdkpClickable and CommDKP.PRM and CommDKP.PRM.uiMode == "PRM" then
-		GameTooltip:AddLine(Str("PILL_TT_PICK", "Click to choose a team."), 1, 1, 1, true)
-	end
 	GameTooltip:Show()
 end
 
-local function PillClick(pill)
-	local PRM = CommDKP.PRM
-	if not (pill.cdkpClickable and PRM and PRM.uiMode == "PRM" and PRM.ContextBar) then return end
-	local main = CommDKP.UIConfig
-	if main and not main:IsShown() then main:SetShown(true) end
-	PRM.ContextBar:OpenPicker()
-end
-
--- A static pill on a title bar must not stop the window being dragged by it.
+-- A pill on a title bar must not stop the window being dragged by it.
 local function PillDrag(pill, script)
 	local win = pill.cdkpWin
 	local handler = win and win.GetScript and win:GetScript(script)
 	if handler then handler(win) end
 end
 
--- opts = { clickable = bool, maxW = 200 }. No global name. Hidden until SetTeam gets a context.
+-- opts = { maxW = 200 }. A read-only label (AD-42 §15). No global name. Hidden until SetTeam gets a context.
 function W.CreateContextPill(parent, opts)
 	opts = opts or {}
 	local pill = CreateFrame("Button", nil, parent)
 	pill:SetHeight(PILL_H)
 	pill.cdkpNoTint = true
 	pill.cdkpWin = parent
-	pill.cdkpClickable = opts.clickable and true or false
 	pill.cdkpMaxW = opts.maxW or PILL_MAX
 	pill.Fill = pill:CreateTexture(nil, "BACKGROUND")
 	pill.Fill:SetAllPoints()
@@ -2502,11 +2489,6 @@ function W.CreateContextPill(parent, opts)
 	pill.Text = W.CreateText(pill, "label", nil, "LEFT")
 	pill.Text:SetPoint("LEFT", pill.Glyph, "RIGHT", 5, 0)
 	if pill.Text.SetWordWrap then pill.Text:SetWordWrap(false) end
-	pill.Caret = pill:CreateTexture(nil, "ARTWORK")
-	pill.Caret:SetSize(12, 12)
-	pill.Caret:SetPoint("RIGHT", pill, "RIGHT", -6, 0)
-	W.SetGlyph(pill.Caret, "chevdown")
-	pill.Caret:Hide()
 
 	-- nil hides the pill
 	function pill:SetTeam(ctx)
@@ -2520,7 +2502,6 @@ function W.CreateContextPill(parent, opts)
 		self.cdkpKind, self.cdkpFormat, self.cdkpName, self.cdkpTeam = kind, fmt, name, team
 		self.cdkpFull = fmt:format(name)
 		W.SetGlyph(self.Glyph, (kind == "guild" and "crest") or (kind == "archived" and "lock") or "banner")
-		self.Caret:SetShown(self.cdkpClickable and kind ~= "guild" and CommDKP.PRM.uiMode == "PRM")
 		PaintPill(self)
 		self:Show()
 		self:Fit(self.cdkpWin)
@@ -2546,7 +2527,7 @@ function W.CreateContextPill(parent, opts)
 			self:SetFrameLevel(level)
 		end
 		local limit = math.min(self.cdkpMaxW, room)
-		local chrome = 6 + 14 + 5 + 8 + (self.Caret:IsShown() and 12 or 0)
+		local chrome = 6 + 14 + 5 + 8
 		local prefix = room >= PILL_NO_PREFIX
 		local name = self.cdkpName
 		local tw = Measure(self.Text, prefix and self.cdkpFull or name)
@@ -2565,8 +2546,7 @@ function W.CreateContextPill(parent, opts)
 	pill:SetScript("OnLeave", function(self)
 		if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
 	end)
-	pill:SetScript("OnClick", PillClick)
-	if pill.RegisterForDrag and not pill.cdkpClickable then
+	if pill.RegisterForDrag then
 		pill:RegisterForDrag("LeftButton")
 		pill:SetScript("OnDragStart", function(self) PillDrag(self, "OnDragStart") end)
 		pill:SetScript("OnDragStop", function(self) PillDrag(self, "OnDragStop") end)
@@ -2666,7 +2646,7 @@ local function WatchBoundWindow(win)
 end
 
 -- AD-42 §6.3: the window names and is tinted by its OWN team, whatever mode the main window is in.
--- opts = { pill = bool (true), pillRow = bool (§6.6), clickable?, maxW?, onPaint(win, ctx)?, onCtxChange(win, old, new)? }
+-- opts = { pill = bool (true), pillRow = bool (§6.6), maxW?, onPaint(win, ctx)?, onCtxChange(win, old, new)? }
 function W.BindWindowTeam(win, resolver, opts)
 	if not win or win.cdkpBinding then return end
 	opts = opts or {}
@@ -2681,8 +2661,7 @@ function W.BindWindowTeam(win, resolver, opts)
 	win.PRMBg:Hide(); win.PRMTitle:Hide()
 	if opts.pill ~= false then
 		local row = opts.pillRow
-		local pill = W.CreateContextPill(win, { clickable = opts.clickable and not row,
-			maxW = opts.maxW or (row and PILL_ROW_MAX) or PILL_MAX })
+		local pill = W.CreateContextPill(win, { maxW = opts.maxW or (row and PILL_ROW_MAX) or PILL_MAX })
 		pill.cdkpRow = row and true or nil
 		if row then
 			pill:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -28)

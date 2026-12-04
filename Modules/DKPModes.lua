@@ -201,7 +201,6 @@ function CommDKP:DKPModesFrame_Create()
 	if f.ScopeNote.SetWordWrap then f.ScopeNote:SetWordWrap(false) end
 	f.ScopeNote:Hide()
 	W.BindWindowTeam(f, function() return CommDKP.PRM:GetActiveContext() end, {
-		clickable = true,
 		onPaint = PaintScopeNote,
 		onCtxChange = function(_, _, new)
 			if f.cdkpEditTeam then RecordLeftTeam(f, f.cdkpEditTeam) end    -- before the boxes are refilled

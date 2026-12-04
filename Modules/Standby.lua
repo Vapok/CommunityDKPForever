@@ -23,6 +23,9 @@ local TEAM_BEGIN = " has been killed. Whisper me !standby (or !standby First Las
 
 local teamOptIn;		-- { ctx } of the open team opt-in; session memory only
 
+-- D-38.15 (AD-42 §16.2 R-1): read by CommDKP:TeamChatOwned.
+function CommDKP:TeamOptInOpen() return teamOptIn ~= nil end
+
 local function InTeamContext()
 	local PRM = CommDKP.PRM
 	return PRM ~= nil and PRM:IsPRMContext(PRM:GetExecContext())
@@ -131,22 +134,25 @@ local function TeamWhisper(text, sender)
 	CommDKP:SendChat(response, "WHISPER", nil, CommDKP:NormalizeName(sender) or sender)
 end
 
+-- D-38.15 (BR-38.88): closes the Guild opt-in. Always run under PRM:RunGM, whatever context is viewed.
+local function GuildClose(bossName)
+	core.StandbyActive = false;  -- deactivates opt in
+	if CommDKP:CheckRaidLeader() then
+		CommDKP:SendGuildChat(L["STANDBYOPTINEND"]..bossName, CommDKP.PRM.GM_CTX) -- only raid leader announces
+		if core.DB.DKPBonus.AutoIncStandby then
+			CommDKP:AutoAward(2, core.DB.DKPBonus.BossKillBonus, core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss)
+		end
+	end
+end
+
 function CommDKP_Standby_Announce(bossName)
 	if InTeamContext() then return TeamAnnounce(bossName) end
 	core.StandbyActive = true; -- activates opt in
 	table.wipe(CommDKP:GetTable(CommDKP_Standby, true));
 	if CommDKP:CheckRaidLeader() then
-		CommDKP:SendChat(bossName..L["STANDBYOPTINBEGIN"], "GUILD") -- only raid leader announces
+		CommDKP:SendGuildChat(bossName..L["STANDBYOPTINBEGIN"], CommDKP.PRM.GM_CTX) -- only raid leader announces
 	end
-	C_Timer.After(120, function ()
-		core.StandbyActive = false;  -- deactivates opt in
-		if CommDKP:CheckRaidLeader() then
-			CommDKP:SendChat(L["STANDBYOPTINEND"]..bossName, "GUILD") -- only raid leader announces
-			if core.DB.DKPBonus.AutoIncStandby then
-				CommDKP:AutoAward(2, core.DB.DKPBonus.BossKillBonus, core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss)
-			end
-		end
-	end)
+	C_Timer.After(120, function() CommDKP.PRM:RunGM(GuildClose, bossName) end)
 end
 
 -- AD-15.4(a): registered once at file scope (was re-registered on every handler call).

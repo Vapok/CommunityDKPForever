@@ -863,6 +863,17 @@ end
 -- CommDKP:SendChat (CDKP-004, AD-3): single entry point for all first-party chat output.
 -- CommDKP:IsMessagingRestricted() is provided by Modules/CommGate.lua (resolved at call time).
 -------------------------------------
+local guildOwned = false   -- D-38.15: true only while CommDKP:SendGuildChat is sending
+
+-- D-38.15 (BR-38.84, AD-42 §16.2 R-1): true when the current chat belongs to a Community Team.
+function CommDKP:TeamChatOwned()
+	local PRM = CommDKP.PRM
+	if not PRM then return false end
+	if PRM:IsPRMContext(PRM:GetExecContext()) then return true end
+	if core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx) then return true end
+	return CommDKP.TeamOptInOpen ~= nil and CommDKP:TeamOptInOpen() == true
+end
+
 -- Channels that need a hardware event outside instances; never queue them.
 local DIRECT_ONLY = { SAY = true, YELL = true, CHANNEL = true }
 
@@ -877,10 +888,18 @@ function CommDKP:SendChat(msg, chatType, languageID, target, prio)
 	if chatType == "RAID" and not IsInRaid() then chatType = "PARTY" end
 	if chatType == "PARTY" and not IsInGroup() then
 		local guildOn = core.DB and core.DB.modes and core.DB.modes.channels and core.DB.modes.channels.guild
-		if requested ~= "PARTY" and IsInGuild() and guildOn then
+		if requested ~= "PARTY" and IsInGuild() and guildOn and not CommDKP:TeamChatOwned() then
 			chatType = "GUILD"
 		else
 			CommDKP:Print(msg); return true                 -- solo: show it locally only
+		end
+	end
+	-- D-38.15 FENCE (BR-38.83/84): a Community Team never writes to Guild or Officer chat. Never rerouted.
+	if chatType == "GUILD" or chatType == "OFFICER" then
+		local PRM = CommDKP.PRM
+		if PRM and (PRM:IsPRMContext(PRM:GetExecContext()) or (not guildOwned and CommDKP:TeamChatOwned())) then
+			PRM:Trace("SendChat: %s refused for a Community Team", chatType)
+			return false
 		end
 	end
 	if chatType == "WHISPER" and target and CommDKP:IsSelf(target) then
@@ -897,6 +916,20 @@ function CommDKP:SendChat(msg, chatType, languageID, target, prio)
 		ChatThrottleLib:SendChatMessage(prio or "NORMAL", "CommDKP", msg, chatType, languageID, target)
 	end
 	return true
+end
+
+-- D-38.15: explicit Guild chat for actions owned by the Guild. ownerCtx must be PRM.GM_CTX; a team exec context always refuses.
+function CommDKP:SendGuildChat(msg, ownerCtx)
+	local PRM = CommDKP.PRM
+	if PRM and (ownerCtx ~= PRM.GM_CTX or PRM:IsPRMContext(PRM:GetExecContext())) then
+		PRM:Trace("SendGuildChat refused")
+		return false
+	end
+	guildOwned = true
+	local ok, res = pcall(CommDKP.SendChat, CommDKP, msg, "GUILD")
+	guildOwned = false
+	if not ok then error(res, 0) end
+	return res
 end
 
 function CommDKP:CreateButton(point, relativeFrame, relativePoint, xOffset, yOffset, text)

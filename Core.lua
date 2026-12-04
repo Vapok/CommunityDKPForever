@@ -487,17 +487,8 @@ core.FactionName = nil;
 core.RepairWorking = false;
 
 function CommDKP:GetCColors(class)
-	if core.CColors then 
-	local c
-		if class then
-		c = core.CColors[class] or core.CColors["UNKNOWN"];
-	else
-		c = core.CColors
-	end
-		return c;
-	else
-		return false;
-	end
+	if not core.CColors then return false end
+	return core.CColors[class or "UNKNOWN"] or core.CColors.UNKNOWN   -- D-38.14: never returns the whole table
 end
 
 -- D-38.14 (BR-38.77): a class is known only if it is one of the client's class tokens (core.classes / API_CLASSES).

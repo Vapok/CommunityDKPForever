@@ -823,9 +823,8 @@ end
 function CommDKP:DKPHistory_Update(reset)
 	CommDKP:SortDKPHistoryTable()
 
-	if not CommDKP.UIConfig:IsShown() then 			-- prevents history update from firing if the DKP window is not opened (eliminate lag). Update run when opened
-		return;
-	end
+	local ui = CommDKP.UIConfig
+	if not (ui and ui:IsShown()) then return end                 -- D-38.12 (BR-38.66): no main window yet; update runs when opened
 	local tab = CommDKP.ConfigTab6
 	if not tab then return end
 

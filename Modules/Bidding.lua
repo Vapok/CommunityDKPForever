@@ -639,11 +639,7 @@ function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
       ResetBiddingBoss()                         -- AD-19.2 (012b): creation seeds the Boss dropdown (BR-12.10.2)
     end
 
-    if core.DB.bidpos then
-       core.BiddingWindow:ClearAllPoints()
-      local a = core.DB.bidpos
-      core.BiddingWindow:SetPoint(a.point, a.relativeTo, a.relativePoint, a.x, a.y)
-    end
+    CommDKP:PlaceSaved(core.BiddingWindow, core.DB.bidpos)   -- AD-42 §17 (D-38.16)
 
     core.BiddingWindow:SetShown(true)
     core.BiddingWindow:SetFrameLevel(10)
@@ -1107,12 +1103,8 @@ function CommDKP:StartBidTimer(seconds, title, itemIcon)
     PlaySound(8959);
   end
 
-  if core.DB.timerpos then
-    local a = core.DB["timerpos"]                    -- retrieves timer's saved position from SavedVariables
-    CommDKP.BidTimer:SetPoint(a.point, a.relativeTo, a.relativePoint, a.x, a.y)
-  else
-    CommDKP.BidTimer:SetPoint("CENTER")                      -- sets to center if no position has been saved
-  end
+  -- AD-42 §17 (D-38.16): saved position on UIParent, else centered
+  CommDKP:PlaceSaved(CommDKP.BidTimer, core.DB.timerpos, { "CENTER", UIParent, "CENTER", 0, 0 })
 
   CommDKP.BidTimer:SetScript("OnUpdate", function(self, elapsed)
     timer = timer + elapsed
@@ -1248,6 +1240,7 @@ function CommDKP:CreateTimer()
     core.DB.timerpos["relativePoint"] = relativePoint;
     core.DB.timerpos["x"] = xOff;
     core.DB.timerpos["y"] = yOff;
+    CommDKP:PlaceSaved(f, core.DB.timerpos);   -- AD-42 §17 (D-38.16): never leave the live frame on the screen root
   end);
 
   f.border = CreateFrame("Frame", nil, f, "BackdropTemplate");
@@ -1649,12 +1642,12 @@ function CommDKP:CreateBidWindow()
   f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 300, -200);
   f:SetScript("OnDragStop", function()
     f:StopMovingOrSizing();
-    local point, relativeTo, relativePoint ,xOff,yOff = f:GetPoint(1)
+    local point, _, relativePoint ,xOff,yOff = f:GetPoint(1)
     if not core.DB.bidpos then
       core.DB.bidpos = {}
     end
     core.DB.bidpos.point = point;
-    core.DB.bidpos.relativeTo = relativeTo;
+    core.DB.bidpos.relativeTo = nil;   -- AD-42 §17 (D-38.16): no frame objects in SavedVariables
     core.DB.bidpos.relativePoint = relativePoint;
     core.DB.bidpos.x = xOff;
     core.DB.bidpos.y = yOff;

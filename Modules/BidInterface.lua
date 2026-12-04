@@ -318,11 +318,7 @@ function CommDKP:BidInterface_Toggle()
   local f = core.BidInterface;
   local mode = core.DB.modes.mode;
 
-  if core.DB.bidintpos then
-    core.BidInterface:ClearAllPoints()
-    local a = core.DB.bidintpos
-    core.BidInterface:SetPoint(a.point, a.relativeTo, a.relativePoint, a.x, a.y)
-  end
+  CommDKP:PlaceSaved(core.BidInterface, core.DB.bidintpos)   -- AD-42 §17 (D-38.16)
 
   if core.BidInterface:IsShown() then core.BidInterface:Hide(); end
   if CommDKP.BidTimer.OpenBid and CommDKP.BidTimer.OpenBid:IsShown() then CommDKP.BidTimer.OpenBid:Hide() end
@@ -579,12 +575,12 @@ function CommDKP:BidInterface_Create()
   f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 700, -200);
   f:SetScript("OnDragStop", function()
     f:StopMovingOrSizing();
-    local point, relativeTo, relativePoint, xOff, yOff = f:GetPoint(1)
+    local point, _, relativePoint, xOff, yOff = f:GetPoint(1)
     if not core.DB.bidintpos then
       core.DB.bidintpos = {}
     end
     core.DB.bidintpos.point = point;
-    core.DB.bidintpos.relativeTo = relativeTo;
+    core.DB.bidintpos.relativeTo = nil;   -- AD-42 §17 (D-38.16): no frame objects in SavedVariables
     core.DB.bidintpos.relativePoint = relativePoint;
     core.DB.bidintpos.x = xOff;
     core.DB.bidintpos.y = yOff;

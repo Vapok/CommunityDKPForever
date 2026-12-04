@@ -950,7 +950,6 @@ core.L = {
   CTEAM_CODE_RAID = "Raiders running the addon are also asked to join when they enter your raid.",
   CTEAM_CODE_CONTACT = "The name after @ is the officer who copied the code.",
   CTEAM_CODE_FIND = "Always find it again on the Manage Team tab.",
-  CTEAM_OPEN_SETTINGS = "Open Team Settings",
   CTEAM_DONE = "Done",
 
   -- Join by Team Code
@@ -987,7 +986,6 @@ core.L = {
   CTEAM_REQ_ADDED = "%s added to %s.",
 
   -- Manage Team tab and Team Code card
-  CTEAM_DKPRULES = "DKP Rules",
   CTEAM_DKPRULES_TT = "Open DKP Modes for this team: DKP mode and rules. Award values and bid defaults are on the Options tab.",
   CTEAM_CODE_NOTE = "always available here",
   CTEAM_CODE_CTRLC = "(Ctrl+C)",

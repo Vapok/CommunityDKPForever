@@ -453,16 +453,16 @@ local function Submit(f)
 	ShowCreated(f, id)
 end
 
-local function OpenTeamSettings(f)
+local function OpenManageTeam(f)
 	local id = f.teamId
 	f:Hide()
 	local ctx = PRM:GetActiveContext()
 	if not (PRM:IsPRMContext(ctx) and ctx.teamId == id) then
-		if not CommDKP:SetUIMode("PRM", { teamId = id, persist = true }) then return end   -- never another team's options
+		if not CommDKP:SetUIMode("PRM", { teamId = id, persist = true }) then return end   -- never another team's page
 	end
 	if CommDKP.UIConfig then
 		CommDKP.UIConfig:Show()
-		CommDKP:SelectSideTab(4, true)                         -- ShowConfigPane(4), expanded and titled
+		CommDKP:SelectSideTab(8, true)                         -- AD-44 §9: Manage Team (ConfigTab8), expanded and titled
 	end
 end
 
@@ -511,7 +511,7 @@ local function BuildDone(f)
 
 	done.Close = W.CreateButton(done, L["CTEAM_DONE"] or "Done", function() f:Hide() end, { width = 90 })
 	done.Close:SetPoint("BOTTOMRIGHT", done, "BOTTOMRIGHT", 0, 0)
-	done.Settings = W.CreateButton(done, L["CTEAM_OPEN_SETTINGS"] or "Open Team Settings", function() OpenTeamSettings(f) end,
+	done.Settings = W.CreateButton(done, L["MANAGETEAM"] or "Manage Team", function() OpenManageTeam(f) end,
 		{ width = 150, tone = "primary" })
 	done.Settings:SetPoint("RIGHT", done.Close, "LEFT", -W.GUT, 0)
 end

@@ -487,6 +487,7 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		self:UnregisterEvent("CHAT_MSG_RAID_LEADER")
 		return
 	end
+	if event == "CHAT_MSG_GUILD" and CommDKP:TeamChatOwned() then return end	-- D-38.15 (BR-38.87): silent; a team never unregisters it
 	if event == "CHAT_MSG_GUILD" and not core.DB.modes.channels.guild and not core.DB.modes.StandbyOptIn then
 		self:UnregisterEvent("CHAT_MSG_GUILD")
 		return

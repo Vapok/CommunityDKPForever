@@ -876,9 +876,11 @@ local function StartBidding()
   if CurrItemForBid then
     local channels = {};
     local channelText = "";
+    -- D-38.15 (BR-38.87): a team auction never invites Guild-chat bids
+    local teamAuction = CommDKP.PRM and core.AuctionCtx and CommDKP.PRM:IsPRMContext(core.AuctionCtx)
 
     if core.DB.modes.channels.raid then table.insert(channels, "/raid") end
-    if core.DB.modes.channels.guild then table.insert(channels, "/guild") end
+    if core.DB.modes.channels.guild and not teamAuction then table.insert(channels, "/guild") end
     if core.DB.modes.channels.whisper then table.insert(channels, "/whisper") end
 
     for i=1, #channels do
@@ -894,6 +896,7 @@ local function StartBidding()
         end
       end
     end
+    if teamAuction and channelText == "" then channelText = L["BIDCHANNEL_ADDON"] or "the CommunityDKP bid window" end
 
     if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
       if core.BiddingWindow.maxBid:GetNumber() ~= 0 then

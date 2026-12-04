@@ -994,9 +994,8 @@ local function CreateRow(parent, id) -- Create 3 buttons for each row in the lis
 end
 
 function CommDKP:DKPTable_Update()
-	if not CommDKP.UIConfig:IsShown() then     -- does not update list if DKP window is closed. Gets done when /dkp is used anyway.
-		return;
-	end
+	local ui = CommDKP.UIConfig
+	if not (ui and ui:IsShown()) then return end                 -- D-38.12 (BR-38.66): no main window yet
 
 	if core.RepairWorking then
 		print("[CommunityDKP] DKP Table Repair Started");

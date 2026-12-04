@@ -81,16 +81,16 @@ local function ZeroSumDistribution()
 end
 
 function CommDKP:ZeroSumBank_Update()
-	core.ZeroSumBank.Boss:SetText(core.DB.bossargs.LastKilledBoss.." in "..core.DB.bossargs.CurrentRaidZone)
-	core.ZeroSumBank.Balance:SetText(core.DB.modes.ZeroSumBank.balance)
+	local zsb = core.ZeroSumBank
+	if not (zsb and zsb.LootFrame) then return end           -- D-38.12 (BR-38.65): never builds or shows the window
+	local bank = core.DB.modes.ZeroSumBank
+	zsb.Boss:SetText(core.DB.bossargs.LastKilledBoss.." in "..core.DB.bossargs.CurrentRaidZone)
+	zsb.Balance:SetText(bank.balance)
 
-	for i=1, #core.DB.modes.ZeroSumBank do
- 		if i==1 then
- 			core.ZeroSumBank.LootFrame.LootList:SetText(core.DB.modes.ZeroSumBank[i].loot.." "..L["FOR"].." "..core.DB.modes.ZeroSumBank[i].cost.." "..L["DKP"].."\n")
- 		else
- 			core.ZeroSumBank.LootFrame.LootList:SetText(core.ZeroSumBank.LootFrame.LootList:GetText()..core.DB.modes.ZeroSumBank[i].loot.." "..L["FOR"].." "..core.DB.modes.ZeroSumBank[i].cost.." "..L["DKP"].."\n")
- 		end
- 	end
+	-- D-38.12 (BR-38.69): rebuild the whole list every time; an empty bank clears the previous context's items
+	local lines = {}
+	for i = 1, #bank do lines[#lines + 1] = bank[i].loot.." "..L["FOR"].." "..bank[i].cost.." "..L["DKP"].."\n" end
+	zsb.LootFrame.LootList:SetText(table.concat(lines))
 
 	-- UX §12.4.5: recompute on every update so the frame also shrinks after Distribute clears the list.
 	-- Loot Banked card = header 22 + body pads 22 + list; window = title 30 + Balance card 122 + gap 8 + card + edge 12.

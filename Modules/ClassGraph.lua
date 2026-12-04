@@ -84,6 +84,7 @@ function CommDKP:ClassGraph()
 end
 
 function CommDKP:ClassGraph_Update()
+	if not (core.ClassGraph and core.ClassGraph.icons) then return end   -- D-38.12: graph not built (tab 1 / failed build)
 	local classCount = {}
 	local perc_height = {}
 	local perc = {}

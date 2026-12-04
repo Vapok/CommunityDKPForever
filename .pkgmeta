@@ -6,5 +6,8 @@ manual-changelog:
 ignore:
   - .github
   - .gitignore
+  - .gitattributes
   - .pkgmeta
+  - addon.harness.json
+  - CLAUDE.md
   - Media/*.png

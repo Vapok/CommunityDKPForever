@@ -1,0 +1,6 @@
+# Repo-only files: keep committed, never ship in `git archive` / GitHub source zips.
+addon.harness.json export-ignore
+CLAUDE.md          export-ignore
+.pkgmeta           export-ignore
+.gitattributes     export-ignore
+.github            export-ignore

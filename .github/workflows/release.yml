@@ -31,7 +31,10 @@ jobs:
             --exclude='.git' \
             --exclude='.github' \
             --exclude='.gitignore' \
+            --exclude='.gitattributes' \
             --exclude='.pkgmeta' \
+            --exclude='addon.harness.json' \
+            --exclude='CLAUDE.md' \
             --exclude='Media/*.png' \
             ./ dist/CommunityDKPForever/
           cd dist

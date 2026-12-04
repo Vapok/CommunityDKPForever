@@ -66,7 +66,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 - Multi-client PRM simulator: `lua5.1 <tests>/sim/run.lua [--scenario <name>] "$PWD"` (see `sim/README.md`). Not in `test_suites`: a full run is very long. Use `lua5.1`; under `luajit` the golden-wire (7a) checks fail.
 
 ## Documentation & Release Notes
-- `package_release.py` excludes `addon.harness.json` and `CLAUDE.md` from the zip. `.github/workflows/release.yml` and `.pkgmeta` do not yet exclude them.
+- Repo-only files (`addon.harness.json`, `CLAUDE.md`, `.pkgmeta`, `.git*`) stay committed but never ship: keep exclusions in `.pkgmeta` (`ignore:`), `.gitattributes` (`export-ignore`), and the `rsync` step of `.github/workflows/release.yml` (`package_release.py` has its own list).
 - Maintain migration notes for MonolithDKP / Classic CommunityDKP -> CommunityDKP Forever.
 - Use full raw GitHub image URLs (`https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/...` with `%20` for spaces and `%28`/`%29` for parentheses) in `README.md`.
 - Keep `../Harness/projects/CommunityDKPForever/releases/CURSEFORGE_DESCRIPTION.html` in sync when `README.md` changes (no `#anchor` links or TOC).

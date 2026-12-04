@@ -1355,6 +1355,7 @@ local function BuildReview(f)
 	form.List:SetPoint("TOPLEFT", form, "TOPLEFT", 0, -66)
 	form.List:SetPoint("BOTTOMRIGHT", form, "BOTTOMRIGHT", -14, W.H + 38)
 	form.List.ScrollChild:SetWidth(Q_LIST_W)
+	W.CreateTableWell(form.List)
 
 	form.Summary = W.CreateText(form, "caption", nil, "LEFT")
 	form.Summary:SetPoint("BOTTOMLEFT", form, "BOTTOMLEFT", 0, W.H + 8)

@@ -511,6 +511,29 @@ function CommDKP_round(number, decimals)
 		return tonumber((("%%.%df"):format(decimals)):format(number))
 end
 
+-- AD-42 §17 (D-38.16): the only way a saved position is applied. Clear, then one point with an explicit UIParent target:
+-- an implicit or nil target mixes anchor families on the 12.1.5 engine and SetPoint throws. A saved relativeTo is
+-- ignored. A missing or malformed pos applies `fallback` (SetPoint args) when given, else leaves the frame alone.
+-- Returns true only when the saved position was applied.
+function CommDKP:PlaceSaved(f, pos, fallback)
+	if type(pos) == "table" and type(pos.point) == "string" and type(pos.x) == "number" and type(pos.y) == "number" then
+		local rp = type(pos.relativePoint) == "string" and pos.relativePoint or pos.point
+		local p, rel, oldRp, x, y = f:GetPoint(1)                 -- kept in case the engine rejects a point name
+		f:ClearAllPoints()
+		if pcall(f.SetPoint, f, pos.point, UIParent, rp, pos.x, pos.y) then
+			return true
+		end
+		if not fallback and p then
+			f:SetPoint(p, rel or UIParent, oldRp, x, y)
+		end
+	end
+	if fallback then
+		f:ClearAllPoints()
+		f:SetPoint(unpack(fallback))
+	end
+	return false
+end
+
 function CommDKP:ResetPosition()
 	core.DB.bidpos = nil;
 	core.DB.timerpos = nil;
@@ -1165,12 +1188,8 @@ function CommDKP:StartTimer(seconds, ...)
 	CommDKP.BidTimer.timerTitle:SetText(...)
 	PlaySound(8959)
 
-	if core.DB.timerpos then
-		local a = core.DB.timerpos                   -- retrieves timer's saved position from SavedVariables
-		CommDKP.BidTimer:SetPoint(a.point, a.relativeTo, a.relativePoint, a.x, a.y)
-	else
-		CommDKP.BidTimer:SetPoint("CENTER")                      -- sets to center if no position has been saved
-	end
+	-- AD-42 §17 (D-38.16): saved position on UIParent, else centered
+	CommDKP:PlaceSaved(CommDKP.BidTimer, core.DB.timerpos, { "CENTER", UIParent, "CENTER", 0, 0 })
 
 	local timer = 0             -- timer starts at 0
 	local timerText;            -- count down when below 1 minute

@@ -70,3 +70,23 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 - Maintain migration notes for MonolithDKP / Classic CommunityDKP -> CommunityDKP Forever.
 - Use full raw GitHub image URLs (`https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/...` with `%20` for spaces and `%28`/`%29` for parentheses) in `README.md`.
 - Keep `../Harness/projects/CommunityDKPForever/releases/CURSEFORGE_DESCRIPTION.html` in sync when `README.md` changes (no `#anchor` links or TOC).
+
+## Release Checklist (Version Sites & Commands)
+**Gate:** no packaging or publishing until Vapok has approved Human Gate 2 (`../Harness/projects/CommunityDKPForever/tickets/INDEX.md`, `specs/gate2_*.md`, or `state.json`) and `doc-editor` has updated `CHANGELOG.md` and `README.md`.
+
+**Version sites (bump together in one pass, same `X.Y.Z` everywhere):**
+1. `CommunityDKPForever.toc`: `## Version: X.Y.Z`
+2. `Core.lua`: `core.MonVersion = "X.Y.Z"`, `core.SemVer = "vX.Y.Z"` (no `-r` suffix), and `core.BuildNumber = X*10000 + Y*100 + Z` (Y, Z <= 99; e.g. 1.1.0 = `10100`).
+3. `Localization/Localization.en.lua`: the release notes `CHANGELOG1`–`CHANGELOG8` (`CHANGELOG1` carries the `vX.Y.Z` title).
+4. `CHANGELOG.md` and `README.md`: new `X.Y.Z` section and "What's New" text. These are written by `doc-editor` in its own commit, not the version-bump commit (for 1.1.0: `c971e47`). Then sync `../Harness/projects/CommunityDKPForever/releases/CURSEFORGE_DESCRIPTION.html`.
+
+Do **not** change the AD-19 `10000` epoch comments and migration checks in `init.lua`, or `v1.0.0` in comments describing the old layout. Verify after the bump: `git grep -n "<old version>" -- ':!Libs' ':!*.md'` should return nothing except those historical comments.
+
+**Commands (in order):**
+1. Pre-release check and local deploy, in one call. NEVER run `lua5.1 run.lua` or `luajit run.lua` directly:
+   `python3 "/home/vapok/Modding/WoW Forever/Harness/tools/run_tests.py" --addon CommunityDKPForever --mode fast --deploy`
+2. Commit on `main`: `[release-manager] Release vX.Y.Z: <summary>`.
+3. Tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`. Published tags are never moved or re-pointed; a fix ships as a new patch version.
+4. Publish (only after Gate 2): `python3 "/home/vapok/Modding/WoW Forever/Harness/tools/package_release.py" --addon CommunityDKPForever --publish-curseforge --publish-github`
+
+Before tagging, confirm `.pkgmeta` ignores `addon.harness.json`, `CLAUDE.md`, and `.gitattributes`; `.gitattributes` marks them `export-ignore`; and any release workflow zip step excludes them.

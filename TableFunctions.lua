@@ -93,8 +93,9 @@ local function DKPTable_OnClick(self)
 	local index, TempSearch;
 	SelectedRow = self.index
 
+	-- AD-43 §15 (D-38.18): close only; toggling reopens another menu without its menuList
 	if L_UIDROPDOWNMENU_OPEN_MENU then
-		LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+		LibDD:CloseDropDownMenus()
 	end
 	
 	if IsShiftKeyDown() then
@@ -607,7 +608,8 @@ local function ApplyPRMMenu(menu, rowIndex)
 	local mayStandby = CommDKP:CanManage("standby.edit", nil, ctx)
 
 	local function SetStandby(names, on)
-		LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+		-- AD-43 §15 (D-38.18): a clicked item has already hidden the list; never toggle
+		LibDD:CloseDropDownMenus()
 		CommDKP.PRM.Roster:SetStandby(teamId, names, on)
 	end
 
@@ -618,7 +620,7 @@ local function ApplyPRMMenu(menu, rowIndex)
 		{ text = L["ROSTER_MENU_STANDBY"] or "Move to standby", notCheckable = true,
 			disabled = not (mayStandby and #active > 0), func = function() SetStandby(active, true) end },
 		{ text = L["ROSTER_MENU_REMOVE"] or "Remove from roster…", notCheckable = true, func = function()
-			LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+			LibDD:CloseDropDownMenus()
 			if PRMTeam() ~= teamId then return end
 			if #core.SelectedData == 0 and clicked then
 				tinsert(core.SelectedData, clicked)
@@ -665,7 +667,7 @@ local function RightClickMenu(self)
 	
 		local teamMenu = { text = teamMenuText, notCheckable = true, disabled = teamDisabled, func = function()
 			CommDKP:CopyProfileToTeam(self.index, teamIndex)
-			LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+			LibDD:CloseDropDownMenus()
 		end }
 		tinsert(manageTeamTables, teamMenu);
 	end
@@ -698,30 +700,30 @@ local function RightClickMenu(self)
 						core.CurSubView = "raid"
 						CommDKP.ConfigTab1.checkBtn[11]:SetChecked(true);
 						CommDKP.ConfigTab1.checkBtn[13]:SetChecked(false);   -- AD-28.2.3 (D-28.3, BR-20.2)
-						LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+						LibDD:CloseDropDownMenus()
 					end },
 					{ text = L["VIEWSTANDBY"], notCheckable = true, func = function()
 						CommDKP:ViewLimited(false, true)
 						core.CurSubView = "standby"
-						LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+						LibDD:CloseDropDownMenus()
 					end },
 					{ text = L["VIEWRAIDSTANDBY"], notCheckable = true, func = function()
 						CommDKP:ViewLimited(true, true)
 						core.CurSubView = "raid and standby"
-						LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+						LibDD:CloseDropDownMenus()
 					end },
 					{ text = L["VIEWCORERAID"], notCheckable = true, func = function()
 						CommDKP:ViewLimited(false, false, true)
 						CommDKP:SortDKPTable(core.currentSort, "reset")
 						core.CurSubView = "core"
-						LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+						LibDD:CloseDropDownMenus()
 					end },
 					{ text = L["VIEWALL"], notCheckable = true, func = function()
 						CommDKP.ConfigTab1.checkBtn[11]:SetChecked(false);
 						CommDKP.ConfigTab1.checkBtn[12]:SetChecked(false);
 						CommDKP.ConfigTab1.checkBtn[13]:SetChecked(false);
 						CommDKP:ViewLimited()
-						LibDD:ToggleDropDownMenu(nil, nil, menuFrame, nil, nil, nil, nil, nil)
+						LibDD:CloseDropDownMenus()
 					end },
 			}
 		}, --6
@@ -734,15 +736,15 @@ local function RightClickMenu(self)
 				menuList = {
 					{ text = L["ADDTOSTANDBY"], notCheckable = true, func = function()
 						EditStandbyList(self.index, "add")
-						LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+						LibDD:CloseDropDownMenus()
 					end },
 					{ text = L["REMOVEFROMSTANDBY"], notCheckable = true, func = function()
 						EditStandbyList(self.index, "remove")
-						LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+						LibDD:CloseDropDownMenus()
 					end },
 					{ text = L["CLEARSTANDBY"], notCheckable = true, disabled = disabled, func = function()
 						EditStandbyList(self.index, "clear")
-						LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+						LibDD:CloseDropDownMenus()
 					end },
 				}
 		}, --10
@@ -791,22 +793,22 @@ local function RightClickMenu(self)
 			menu[10].menuList = {
 				{ text = L["REMOVE"].." "..core.WorkingTable[self.index].player.." "..L["FROMSTANDBYLIST"], notCheckable = true, func = function()
 					EditStandbyList(self.index, "remove")
-					LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+					LibDD:CloseDropDownMenus()
 				end },
 				{ text = L["CLEARSTANDBY"], notCheckable = true, disabled = disabled, func = function()
 					EditStandbyList(self.index, "clear")
-					LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+					LibDD:CloseDropDownMenus()
 				end },
 			}
 		else
 			menu[10].menuList = {
 				{ text = L["ADD"].." "..core.WorkingTable[self.index].player.." "..L["TOSTANDBYLIST"], notCheckable = true, func = function()
 					EditStandbyList(self.index, "add")
-					LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+					LibDD:CloseDropDownMenus()
 				end },
 				{ text = L["CLEARSTANDBY"], notCheckable = true, disabled = disabled, func = function()
 					EditStandbyList(self.index, "clear")
-					LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+					LibDD:CloseDropDownMenus()
 				end },
 			}
 		end
@@ -832,7 +834,7 @@ local function RightClickMenu(self)
 
 		CommDKPFilterChecks(CommDKP.ConfigTab1.checkBtn[10])
 		if L_UIDROPDOWNMENU_OPEN_MENU then
-			LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+			LibDD:CloseDropDownMenus()
 		end
 	end }
 
@@ -843,7 +845,7 @@ local function RightClickMenu(self)
 
 		CommDKPFilterChecks(CommDKP.ConfigTab1.checkBtn[11])
 		if L_UIDROPDOWNMENU_OPEN_MENU then
-			LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+			LibDD:CloseDropDownMenus()
 		end
 	end }
 
@@ -861,7 +863,7 @@ local function RightClickMenu(self)
 
 		CommDKPFilterChecks(CommDKP.ConfigTab1.checkBtn[13])
 		if L_UIDROPDOWNMENU_OPEN_MENU then
-			LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+			LibDD:CloseDropDownMenus()
 		end
 	end }
 
@@ -904,7 +906,7 @@ local function RightClickMenu(self)
 	menu[11].menuList[#menu[11].menuList + 1] = { text = " ", notCheckable = true, disabled = true }
 
 	menu[11].menuList[#menu[11].menuList + 1] = { text = L["CLOSE"], notCheckable = true, func = function()
-		LibDD:ToggleDropDownMenu(nil, nil, menuFrame)
+		LibDD:CloseDropDownMenus()
 	end }
 
 

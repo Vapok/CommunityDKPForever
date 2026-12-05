@@ -1477,15 +1477,16 @@ function CommDKP:BidScrollFrame_Update()
       end
     end
     if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-      if core.DB.modes.CostSelection == "First Bidder" and Bids_Submitted[1] then
+      local costSel = core.DB.modes.CostSelection or "Second Bidder"   -- AD-42 §18 (D-38.17): read-time default, never written back
+      if costSel == "First Bidder" and Bids_Submitted[1] then
         core.BiddingWindow.cost:SetText(Bids_Submitted[1].bid)
-      elseif core.DB.modes.CostSelection == "Second Bidder" then
+      elseif costSel == "Second Bidder" then
         if Bids_Submitted[2] then
           core.BiddingWindow.cost:SetText(Bids_Submitted[2].bid)
         elseif Bids_Submitted[1] then
           core.BiddingWindow.cost:SetText(Bids_Submitted[1].bid)
         end
-      elseif core.DB.modes.CostSelection == "Second Bidder or Min" then
+      elseif costSel == "Second Bidder or Min" then
         if Bids_Submitted[2] then
           core.BiddingWindow.cost:SetText(Bids_Submitted[2].bid)
         else

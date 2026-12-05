@@ -1226,6 +1226,14 @@ core.L = {
 
   -- Community Teams: standby opt-in (suffix after the boss name, sent to raid chat)
   STANDBYOPTINBEGIN_TEAM = " has been killed. Whisper me !standby (or !standby First Last) to be placed on standby. Opt in will expire in 120 seconds.",
+
+  -- Community Teams: Zero Sum Bank outside a raid (D-38.19); ZSB_NORECIPIENTS is also used in Guild Mode
+  ZSB_CONF_ACTIVE = "Distribute DKP to %d active roster players?",
+  ZSB_CONF_ALL = "Distribute DKP to %d roster players (active and standby)?",
+  ZSB_RESULT_TEAM = "Team DKP adjusted by %s among %d players for reason: %s",
+  ZSB_NORECIPIENTS = "No players to distribute to. The Zero Sum bank was not changed.",
+  ZSB_RAIDCHANGED = "Your raid status changed; nothing was distributed. Click Distribute again.",
+  ZSB_DISTRIBUTE_TT_TEAM = "Distribute banked DKP evenly to all raid members, or to the team's active roster when you are not in a raid.",
 }
 
 -- AD-6.5: keep the English table as the fallback for keys other locales don't translate.

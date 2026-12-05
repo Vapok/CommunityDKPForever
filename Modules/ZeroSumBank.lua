@@ -226,7 +226,9 @@ function CommDKP:ZeroSumBank_Create()
 			local isTeam = PRM:IsPRMContext(ctx)
 			local inRaid = IsInRaid() and true or false
 			local text = L["DISTRIBUTEALLDKPCONF"]
-			if inRaid or isTeam then                          -- Guild Mode outside a raid: bd7f888 flow (confirm, then NOTINRAIDPARTY)
+			-- D-38.19 §15.8.1: zero-recipient guard for teams (in or out of a raid) and a guilded raid. Guild Mode outside a raid,
+			-- or after /gquit, goes on to the confirmation; NOTINRAIDPARTY / GateCommit refuse there (AC-38.90, AC-38.143)
+			if isTeam or (inRaid and CommDKP:GuildCommitAllowed()) then
 				local list, credited = ZeroSumRecipients(inRaid)
 				if credited == 0 then
 					CommDKP:Print(L.ZSB_NORECIPIENTS or "No players to distribute to. The Zero Sum bank was not changed.")

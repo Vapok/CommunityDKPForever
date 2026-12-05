@@ -4,6 +4,52 @@ local CommDKP = core.CommDKP;
 local L = core.L;
 local W = CommDKP.Widgets
 
+-- D-38.19 (BR-38.104..108): the names to credit, in order, and how many of them have a roster row (are credited).
+-- In a raid: the bd7f888 list, unchanged (Standby names first when Include Standby is on, then eligible raid members).
+-- Outside a raid (Community Teams only): every current roster row once; standby rows only with Include Standby.
+local function ZeroSumRecipients(inRaid)
+	local list, credited = {}, 0
+	if inRaid then
+		if core.DB.modes.ZeroSumStandby then
+			for i=1, #CommDKP:GetTable(CommDKP_Standby, true) do
+				tinsert(list, CommDKP:GetTable(CommDKP_Standby, true)[i].player)
+			end
+		end		
+
+		for i=1, 40 do
+			local tempName, _rank, _subgroup, _level, _class, _fileName, zone, online = GetRaidRosterInfo(i)
+			local search = CommDKP:Table_Search(list, tempName)
+			local search2 = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), tempName)
+			local OnlineOnly = core.DB.modes.OnlineOnly
+			local limitToZone = core.DB.modes.SameZoneOnly
+			local isSameZone = zone == GetRealZoneText()
+
+			if not search and search2 and (not OnlineOnly or online) and (not limitToZone or isSameZone) then
+				tinsert(list, tempName)
+			end
+		end
+	else
+		local standby = {}
+		if not core.DB.modes.ZeroSumStandby then
+			for _, row in ipairs(CommDKP:GetTable(CommDKP_Standby, true)) do
+				if type(row) == "table" and type(row.player) == "string" then standby[row.player] = true end
+			end
+		end
+		local seen = {}
+		for _, row in ipairs(CommDKP:GetTable(CommDKP_DKPTable, true)) do
+			local name = type(row) == "table" and row.player
+			if type(name) == "string" and not seen[name] and not standby[name] then
+				seen[name] = true
+				list[#list + 1] = name
+			end
+		end
+	end
+	for i = 1, #list do
+		if CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), list[i]) then credited = credited + 1 end
+	end
+	return list, credited
+end
+
 local function ZeroSumDistribution(origin)
 	-- D-38.12 A1 (BR-38.72): accept only in the context and Guild Mode team the confirmation was opened in. Fail closed:
 	-- no DKP, history, lifetime total or bank change, and nothing is sent.
@@ -11,78 +57,77 @@ local function ZeroSumDistribution(origin)
 	if not (origin and PRM:SameContext(origin.ctx, PRM:GetActiveContext())) then return end
 	-- D-38.12 A1 (AC-38.90): after guild loss there is no team index to read; GateCommit refuses and says why
 	if CommDKP:GuildCommitAllowed() and origin.team ~= CommDKP:GetCurrentTeamIndex() then return end
+	local isTeam = PRM:IsPRMContext(origin.ctx)
 	-- AD-40 §7.5: gated at entry, so an archived team or a departed guild is told why before any permission check
 	CommDKP:GateCommit{
 		action = "loot.award",
 		describe = "distribute the Zero Sum bank",
 		commit = function()
-			if IsInRaid() and CommDKP:CanManage("loot.award") then
-				local curTime = time();
-				local distribution, balance;
-				local reason = core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss
-				local players = "";
-				local VerifyTable = {};
-				local curOfficer = CommDKP:GetPlayerName()
-				if not curOfficer then return end  -- AD-10.4
-
-				if core.DB.modes.ZeroSumStandby then
-					for i=1, #CommDKP:GetTable(CommDKP_Standby, true) do
-						tinsert(VerifyTable, CommDKP:GetTable(CommDKP_Standby, true)[i].player)
-					end
-				end		
-
-				for i=1, 40 do
-					local tempName, _rank, _subgroup, _level, _class, _fileName, zone, online = GetRaidRosterInfo(i)
-					local search = CommDKP:Table_Search(VerifyTable, tempName)
-					local search2 = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), tempName)
-					local OnlineOnly = core.DB.modes.OnlineOnly
-					local limitToZone = core.DB.modes.SameZoneOnly
-					local isSameZone = zone == GetRealZoneText()
-
-					if not search and search2 and (not OnlineOnly or online) and (not limitToZone or isSameZone) then
-						tinsert(VerifyTable, tempName)
-					end
+			local inRaid = IsInRaid() and true or false
+			if isTeam then
+				if origin.inRaid ~= inRaid then                 -- BR-38.110: joined / left a raid since the confirmation (fail closed if not captured)
+					CommDKP:Print(L.ZSB_RAIDCHANGED or "Your raid status changed; nothing was distributed. Click Distribute again.")
+					return
 				end
+				if not CommDKP:CanManage("loot.award") then return end   -- AwardGate has already refused with its role line
+			elseif not (inRaid and CommDKP:CanManage("loot.award")) then
+				CommDKP:Print(L["NOTINRAIDPARTY"])                       -- Guild Mode: bd7f888 refusal, unchanged
+				return
+			end
+			local curTime = time();
+			local distribution, balance;
+			local reason = core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss
+			local players = "";
+			local curOfficer = CommDKP:GetPlayerName()
+			if not curOfficer then return end  -- AD-10.4
+			local VerifyTable, credited = ZeroSumRecipients(inRaid)      -- recipients resolved at commit time
+			if credited == 0 then                                         -- BR-38.111: before any arithmetic, write or send
+				CommDKP:Print(L.ZSB_NORECIPIENTS or "No players to distribute to. The Zero Sum bank was not changed.")
+				return
+			end
 
-				balance = tonumber(core.ZeroSumBank.Balance:GetText())
-				local inflation = tonumber(core.DB.modes.Inflation) or 0     -- D-38.13 (BR-38.75): absent means 0; never written back
-				distribution = CommDKP_round(balance / #VerifyTable, core.DB.modes.rounding) + inflation
+			balance = tonumber(core.ZeroSumBank.Balance:GetText())
+			local inflation = tonumber(core.DB.modes.Inflation) or 0     -- D-38.13 (BR-38.75): absent means 0; never written back
+			distribution = CommDKP_round(balance / #VerifyTable, core.DB.modes.rounding) + inflation
 
-				for i=1, #VerifyTable do
-					local name = VerifyTable[i]
-					local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), name)
+			for i=1, #VerifyTable do
+				local name = VerifyTable[i]
+				local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), name)
 
-					if search then
-						CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp + distribution
-						if tonumber(distribution) and tonumber(distribution) > 0 then   -- AD-36.8.1 (BR-28.22, CM-14): DKPDistReceived's rule
-							local row = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]]
-							row.lifetime_gained = (tonumber(row.lifetime_gained) or 0) + distribution
-						end
-						players = players..name..","
+				if search then
+					CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp + distribution
+					if tonumber(distribution) and tonumber(distribution) > 0 then   -- AD-36.8.1 (BR-28.22, CM-14): DKPDistReceived's rule
+						local row = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]]
+						row.lifetime_gained = (tonumber(row.lifetime_gained) or 0) + distribution
 					end
+					players = players..name..","
 				end
-		
-				local newIndex = curOfficer.."-"..curTime
-				tinsert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, {players=players, dkp=distribution, reason=reason, date=curTime, index=newIndex})
-				if CommDKP.ConfigTab6.history then
-					CommDKP:DKPHistory_Update(true)
-				end
+			end
+	
+			local newIndex = curOfficer.."-"..curTime
+			tinsert(CommDKP:GetTable(CommDKP_DKPHistory, true), 1, {players=players, dkp=distribution, reason=reason, date=curTime, index=newIndex})
+			if CommDKP.ConfigTab6.history then
+				CommDKP:DKPHistory_Update(true)
+			end
 
-				CommDKP.Sync:SendData("CommDKPDKPDist", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
+			CommDKP.Sync:SendData("CommDKPDKPDist", CommDKP:GetTable(CommDKP_DKPHistory, true)[1])
+			if isTeam and not inRaid then                                 -- BR-38.113: no "Raid" on the non-raid result line
+				local line = (L.ZSB_RESULT_TEAM or "Team DKP adjusted by %s among %d players for reason: %s"):format(distribution, #VerifyTable, reason)
+				CommDKP.Sync:SendData("CommDKPBCastMsg", line)
+				CommDKP:Print(line)
+			else
 				CommDKP.Sync:SendData("CommDKPBCastMsg", L["RAIDDKPADJUSTBY"].." "..distribution.." "..L["AMONG"].." "..#VerifyTable.." "..L["PLAYERSFORREASON"]..": "..reason)
 				CommDKP:Print("Raid DKP Adjusted by "..distribution.." "..L["AMONG"].." "..#VerifyTable.." "..L["PLAYERSFORREASON"]..": "..reason)
-		
-				table.wipe(VerifyTable)
-				table.wipe(core.DB.modes.ZeroSumBank)
-				core.DB.modes.ZeroSumBank.balance = 0
-				core.ZeroSumBank.LootFrame.LootList:SetText("")
-				CommDKP:DKPTable_Update()
-				CommDKP.Sync:SendData("CommDKPZSumBank", core.DB.modes.ZeroSumBank)
-				CommDKP:ZeroSumBank_Update()
-				core.ZeroSumBank:Hide();
-			else
-				CommDKP:Print(L["NOTINRAIDPARTY"])
 			end
+	
+			table.wipe(VerifyTable)
+			table.wipe(core.DB.modes.ZeroSumBank)
+			core.DB.modes.ZeroSumBank.balance = 0
+			core.ZeroSumBank.LootFrame.LootList:SetText("")
+			CommDKP:DKPTable_Update()
+			CommDKP.Sync:SendData("CommDKPZSumBank", core.DB.modes.ZeroSumBank)
+			CommDKP:ZeroSumBank_Update()
+			core.ZeroSumBank:Hide();
 		end,
 	}
 end
@@ -176,11 +221,27 @@ function CommDKP:ZeroSumBank_Create()
 	W.StyleButton(f.Distribute, "primary")
 	f.Distribute:SetScript("OnClick", function (self)
 		if core.DB.modes.ZeroSumBank.balance > 0 or tonumber(f.Balance:GetText()) > 0 then
-			-- D-38.12 A1 (BR-38.72): the context and Guild Mode team whose amount the user is confirming
-			local origin = { ctx = CommDKP.PRM:GetActiveContext(),
-				team = CommDKP:GuildCommitAllowed() and CommDKP:GetCurrentTeamIndex() or nil }
+			local PRM = CommDKP.PRM
+			local ctx = PRM:GetActiveContext()
+			local isTeam = PRM:IsPRMContext(ctx)
+			local inRaid = IsInRaid() and true or false
+			local text = L["DISTRIBUTEALLDKPCONF"]
+			if inRaid or isTeam then                          -- Guild Mode outside a raid: bd7f888 flow (confirm, then NOTINRAIDPARTY)
+				local list, credited = ZeroSumRecipients(inRaid)
+				if credited == 0 then
+					CommDKP:Print(L.ZSB_NORECIPIENTS or "No players to distribute to. The Zero Sum bank was not changed.")
+					return
+				end
+				if isTeam and not inRaid then
+					text = (core.DB.modes.ZeroSumStandby
+						and (L.ZSB_CONF_ALL or "Distribute DKP to %d roster players (active and standby)?")
+						or (L.ZSB_CONF_ACTIVE or "Distribute DKP to %d active roster players?")):format(#list)
+				end
+			end
+			-- D-38.12 A1 (BR-38.72) + D-38.19 (BR-38.110): the context, Guild Mode team and raid state the user is confirming
+			local origin = { ctx = ctx, team = CommDKP:GuildCommitAllowed() and CommDKP:GetCurrentTeamIndex() or nil, inRaid = inRaid }
 			StaticPopupDialogs["CONFIRM_ADJUST1"] = {
-				text = CommDKP:NameTeamInConfirm(L["DISTRIBUTEALLDKPCONF"], nil, true),
+				text = CommDKP:NameTeamInConfirm(text, nil, true),
 				button1 = L["YES"],
 				button2 = L["NO"],
 				OnAccept = function()
@@ -199,7 +260,11 @@ function CommDKP:ZeroSumBank_Create()
 	f.Distribute:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
 		GameTooltip:SetText(L["DISTRIBUTEDKP"], 0.25, 0.75, 0.90, 1, true);
-		GameTooltip:AddLine(L["DISTRUBUTEBANKED"], 1.0, 1.0, 1.0, true);
+		local desc = L["DISTRUBUTEBANKED"]
+		if CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetActiveContext()) then        -- D-38.19 (BR-38.113)
+			desc = L.ZSB_DISTRIBUTE_TT_TEAM or "Distribute banked DKP evenly to all raid members, or to the team's active roster when you are not in a raid."
+		end
+		GameTooltip:AddLine(desc, 1.0, 1.0, 1.0, true);
 		GameTooltip:Show();
 	end)
 	f.Distribute:SetScript("OnLeave", function(self)

@@ -3,6 +3,45 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-05
+
+Version 1.1.0 adds **Community Teams**, a way to run DKP for any group you put together yourself. Guild Mode works the same as before.
+
+### Highlights
+
+- **Community Teams.** Run DKP for a group that doesn't need to be a guild, such as PUGs, cross-guild alliances or a few friends. Create a team, or join one with a Team Code.
+- **Guild and Community Teams side by side.** Folder-style tabs and a Context Bar let you switch between the two. Each keeps its own roster, DKP and history.
+- **Zero Sum payouts outside raids.** A Community Team can pay its Zero Sum bank out to active roster players when nobody is in a raid.
+
+### What's Included
+
+#### Community Teams
+- Guild Mode and Community Teams folder tabs on the main window, so it's always clear which one you're looking at.
+- A Context Bar with a switcher to move between modes and teams.
+- Create a team, or join one by pasting a Team Code. Team Codes start with `CDKP:`, followed by a string of characters, then `@` and a character name.
+- Team roles: Leader, Co-Leader and Master Looter. The Leader appoints Co-Leaders and Master Looters. If one of your own characters is on the roster, the addon offers to promote it.
+- Leadership transfer from the Leader to a Co-Leader.
+- Rename, leave or dissolve a team. Teams you leave, are removed from, or see dissolved stay on your computer as read-only archives.
+- Changes from an officer whose role was removed, and that arrive after the removal, are held for the Leader to approve or discard.
+- Per-player accent colors. Pick a color for your team windows on the Options tab. It's your own setting and isn't sent to teammates.
+- Team messages use raid, party and whisper channels. Guild and Officer chat are never used.
+
+#### Roster, Bidding and Zero Sum
+- Add Player: type a character's full First Last name to add them to a team's roster, either active or on Standby.
+- Players added by name may show as Unknown class at first. The addon fills in the class automatically once it sees the character.
+- Right-click roster actions: Promote to active, Move to standby and Remove from roster.
+- On a new team with no saved cost setting, Second Bidder cost auto-fill now uses the Second Bidder rule by default. With only one bid, it uses that bid.
+- Zero Sum payouts outside raids go to active roster players. Tick **Include Standby** to include Standby players. The addon refuses to pay out to an empty roster, and if you join or leave a raid while the payout window is open, nothing is paid until you click **Distribute DKP** again.
+
+### Important Notes for 1.1.0
+
+- **Find My Team and offline relay are not in 1.1.** Team discovery (Find My Team) and offline peer relay are not included in v1.1 and are planned for a future update.
+- **Leadership transfer.** Hand over leadership only while the new Leader and all officers are online. New Leaders: immediately afterwards, remove officer roles from any of the previous Leader's other characters. Until every officer has synced these changes, a previous Leader using a modified addon could take the team back.
+- **Sync recovery.** Members who fall out of sync can recover by deleting their local archive of the team and rejoining.
+- **Zero Sum Bank payouts.** Pay out a Community Team's Zero Sum bank from one officer. Two officers paying out the same bank can leave duplicate DKP on the roster.
+
+---
+
 ## [1.0.0] - Initial Release for World of Warcraft: Forever
 
 This is the first release of CommunityDKP Forever, built for **World of Warcraft: Forever** (client `1.60.1`, Interface `16001`).

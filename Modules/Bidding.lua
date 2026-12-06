@@ -142,64 +142,45 @@ local function Roll_OnEvent(self, event, arg1, ...)
 
     for name, roll, low, high in string.gmatch(arg1, pattern) do
       name = BidderName(name)                          -- AD-13.3 / AD-42 §4.2
-      local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), name)
-      local minRoll;
-          local maxRoll;
+      local tbl = CommDKP:GetTable(CommDKP_DKPTable, true)
+      local search = CommDKP:Table_Search(tbl, name)
+      if not search then
+        -- D-39.B: a non-roster roller is refused BEFORE any range maths indexes the roster row
+        CommDKP:SendChat(L["NAMENOTFOUND"], "WHISPER", nil, name)
+        return
+      end
+      local dkp = tbl[search[1][1]].dkp
+      local lo, hi = CommDKP.RollRules.Range(core.DB.modes.rolls, dkp)      -- D-39.D: the one range
+      if tonumber(low) > lo or tonumber(high) > hi then
+        CommDKP:SendChat(L["ROLLDECLINED"].." "..lo.."-"..hi..".", "WHISPER", nil, name)
+        return
+      end
 
-          if core.DB.modes.rolls.UsePerc then
-            if core.DB.modes.rolls.min == 0 or core.DB.modes.rolls.min == 1 then
-              minRoll = 1;
-            else
-              minRoll = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp * (core.DB.modes.rolls.min / 100);
-            end
-            maxRoll = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp * (core.DB.modes.rolls.max / 100) + core.DB.modes.rolls.AddToMax;
-          elseif not core.DB.modes.rolls.UsePerc then
-            minRoll = core.DB.modes.rolls.min;
+      if mode == "Roll Based Bidding" and core.BiddingWindow.cost:GetNumber() > dkp and not core.DB.modes.SubZeroBidding and core.DB.modes.costvalue ~= "Percent" then
+        CommDKP:SendChat(L["ROLLNOTACCEPTED"].." "..dkp.." "..L["DKP"]..".", "WHISPER", nil, name)
+        return
+      end
 
-            if core.DB.modes.rolls.max == 0 then
-              maxRoll = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp + core.DB.modes.rolls.AddToMax;
-            else
-              maxRoll = core.DB.modes.rolls.max + core.DB.modes.rolls.AddToMax;
-            end
-          end
-          if tonumber(minRoll) < 1 then minRoll = 1 end
-          if tonumber(maxRoll) < 1 then maxRoll = 1 end
-          if tonumber(low) > tonumber(minRoll) or tonumber(high) > tonumber(maxRoll) then
-            CommDKP:SendChat(L["ROLLDECLINED"].." "..math.floor(minRoll).."-"..math.floor(maxRoll)..".", "WHISPER", nil, name)
-            return;
-          end
-
-          --math.floor(minRoll).."-"..math.floor(maxRoll)
-
-      if search and mode == "Roll Based Bidding" and core.BiddingWindow.cost:GetNumber() > CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp and not core.DB.modes.SubZeroBidding and core.DB.modes.costvalue ~= "Percent" then
-            CommDKP:SendChat(L["ROLLNOTACCEPTED"].." "..CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp.." "..L["DKP"]..".", "WHISPER", nil, name)
-
-            return;
-            end
-
-      if not CommDKP:Table_Search(Bids_Submitted, name) and search then
-        if core.DB.modes.AnnounceBid and ((Bids_Submitted[1] and Bids_Submitted[1].roll < roll) or not Bids_Submitted[1]) then
+      if not CommDKP:Table_Search(Bids_Submitted, name) then
+        local r = tonumber(roll)                          -- D-39.A: store and compare numbers, never strings
+        if core.DB.modes.AnnounceBid and (not Bids_Submitted[1] or r > CommDKP.RollRules.RollValue(Bids_Submitted[1].roll)) then
           local msgTarget = "RAID";
           if core.DB.modes.AnnounceRaidWarning then
             msgTarget = "RAID_WARNING";
           end
 
           if not core.DB.modes.AnnounceBidName then
-            CommDKP:SendChat(L["NEWHIGHROLL"].." "..roll.." ("..low.."-"..high..")", msgTarget)
+            CommDKP:SendChat(L["NEWHIGHROLL"].." "..r.." ("..low.."-"..high..")", msgTarget)
           else
-            CommDKP:SendChat(L["NEWHIGHROLLER"].." "..name..": "..roll.." ("..low.."-"..high..")", msgTarget)
+            CommDKP:SendChat(L["NEWHIGHROLLER"].." "..name..": "..r.." ("..low.."-"..high..")", msgTarget)
           end
         end
-        table.insert(Bids_Submitted, {player=name, roll=roll, range=" ("..low.."-"..high..")"})
+        table.insert(Bids_Submitted, {player=name, roll=r, range=" ("..low.."-"..high..")"})
         if core.DB.modes.BroadcastBids then
           ShareBids()
         end
       else
-        if not search then
-          CommDKP:SendChat(L["NAMENOTFOUND"], "WHISPER", nil, name)
-        else
-          CommDKP:SendChat(L["ONLYONEROLLWARN"], "WHISPER", nil, name)
-        end
+        CommDKP:SendChat(L["ONLYONEROLLWARN"], "WHISPER", nil, name)
       end
       CommDKP:BidScrollFrame_Update()
     end
@@ -410,19 +391,10 @@ end
 -- The v1.0.0 Roll Based Bidding range text for a balance, from the executing context's roll settings.
 local function RollRangeText(dkp)
   local rolls = core.DB.modes.rolls
-  local minimum, maximum
   local perc = ""
-  if rolls.UsePerc then
-    if rolls.min == 0 then minimum = 1 else minimum = dkp * (rolls.min / 100) end
-    perc = " ("..rolls.min.."% - "..rolls.max.."%)"
-    maximum = dkp * (rolls.max / 100) + rolls.AddToMax
-  else
-    minimum = rolls.min
-    if rolls.max == 0 then maximum = dkp + rolls.AddToMax else maximum = rolls.max + rolls.AddToMax end
-    if maximum < 0 then maximum = 0 end
-    if minimum < 0 then minimum = 0 end
-  end
-  return L["USE"].." /random "..CommDKP_round(minimum, 0).."-"..CommDKP_round(maximum, 0).." "..L["TOBID"].." "..perc.."."
+  if rolls.UsePerc then perc = " ("..rolls.min.."% - "..rolls.max.."%)" end
+  local lo, hi = CommDKP.RollRules.Range(rolls, dkp)   -- D-39.D: the range the capture enforces
+  return L["USE"].." /random "..lo.."-"..hi.." "..L["TOBID"].." "..perc.."."
 end
 
 local function TeamLabel(team)
@@ -519,27 +491,10 @@ function CommDKP:WhisperAvailableDKP(name, cmd)
     end
 
     if core.DB.modes.mode == "Roll Based Bidding" and search then
-      if core.DB.modes.rolls.UsePerc then
-        if core.DB.modes.rolls.min == 0 then
-          minimum = 1;
-        else
-          minimum = CommDKP:GetTable(CommDKP_DKPTable, true, teamIndex)[search[1][1]].dkp * (core.DB.modes.rolls.min / 100);
-        end
-        perc = " ("..core.DB.modes.rolls.min.."% - "..core.DB.modes.rolls.max.."%)";
-        maximum = CommDKP:GetTable(CommDKP_DKPTable, true, teamIndex)[search[1][1]].dkp * (core.DB.modes.rolls.max / 100) + core.DB.modes.rolls.AddToMax;
-      elseif not core.DB.modes.rolls.UsePerc then
-        minimum = core.DB.modes.rolls.min;
-
-        if core.DB.modes.rolls.max == 0 then
-          maximum = CommDKP:GetTable(CommDKP_DKPTable, true, teamIndex)[search[1][1]].dkp + core.DB.modes.rolls.AddToMax;
-        else
-          maximum = core.DB.modes.rolls.max + core.DB.modes.rolls.AddToMax;
-        end
-        if maximum < 0 then maximum = 0 end
-        if minimum < 0 then minimum = 0 end
-      end
-
-      range = range.." "..L["USE"].." /random "..CommDKP_round(minimum, 0).."-"..CommDKP_round(maximum, 0).." "..L["TOBID"].." "..perc..".";
+      local rolls = core.DB.modes.rolls
+      if rolls.UsePerc then perc = " ("..rolls.min.."% - "..rolls.max.."%)" end
+      local lo, hi = CommDKP.RollRules.Range(rolls, CommDKP:GetTable(CommDKP_DKPTable, true, teamIndex)[search[1][1]].dkp)   -- D-39.D
+      range = range.." "..L["USE"].." /random "..lo.."-"..hi.." "..L["TOBID"].." "..perc..".";
     end
 
     if search and playerFound then
@@ -548,7 +503,7 @@ function CommDKP:WhisperAvailableDKP(name, cmd)
       response = "["..team.name.."] "..CommDKP:GetTable(CommDKP_DKPTable, true, teamIndex)[search[1][1]].dkp.." "..L["DKPAVAILABLE"];
       CommDKP:SendChat(response, "WHISPER", nil, name)
       if teamIndex == currentTeam then
-        if name == cmd then
+        if CommDKP:SamePlayer(name, cmd) then      -- AD-45 §2.7
           CommDKP:SendChat(range, "WHISPER", nil, name)
         end
       end
@@ -1382,7 +1337,7 @@ local function SortBidTable()             -- sorts the Loot History Table by dat
       elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
         return a["dkp"] > b["dkp"]
       elseif mode == "Roll Based Bidding" then
-        return a["roll"] > b["roll"]
+        return CommDKP.RollRules.CompareEntries(a, b)   -- D-39.A: numeric
       end
     end)
 end
@@ -1438,30 +1393,10 @@ function CommDKP:BidScrollFrame_Update()
               row.Strings[2]:SetText(entry.bid)
               row.Strings[3]:SetText(CommDKP_round(playerDKP, core.DB.modes.rounding))
             elseif mode == "Roll Based Bidding" then
-              local minRoll;
-              local maxRoll;
-
-              if core.DB.modes.rolls.UsePerc then
-                if core.DB.modes.rolls.min == 0 or core.DB.modes.rolls.min == 1 then
-                  minRoll = 1;
-                else
-                  minRoll = playerDKP * (core.DB.modes.rolls.min / 100);
-                end
-                maxRoll = playerDKP * (core.DB.modes.rolls.max / 100) + core.DB.modes.rolls.AddToMax;
-              elseif not core.DB.modes.rolls.UsePerc then
-                minRoll = core.DB.modes.rolls.min;
-
-                if core.DB.modes.rolls.max == 0 then
-                  maxRoll = playerDKP + core.DB.modes.rolls.AddToMax;
-                else
-                  maxRoll = core.DB.modes.rolls.max + core.DB.modes.rolls.AddToMax;
-                end
-              end
-              if tonumber(minRoll) < 1 then minRoll = 1 end
-              if tonumber(maxRoll) < 1 then maxRoll = 1 end
+              local minRoll, maxRoll = CommDKP.RollRules.Range(core.DB.modes.rolls, playerDKP)   -- D-39.D
 
               row.Strings[2]:SetText(entry.roll..entry.range)
-              row.Strings[3]:SetText(math.floor(minRoll).."-"..math.floor(maxRoll))
+              row.Strings[3]:SetText(minRoll.."-"..maxRoll)
             elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
               row.Strings[3]:SetText(CommDKP_round(entry.dkp, core.DB.modes.rounding))
             end

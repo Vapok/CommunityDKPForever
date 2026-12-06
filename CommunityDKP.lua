@@ -699,17 +699,26 @@ function CommDKP:CreateMenu()
 		LibDD:CloseDropDownMenus()
 	end
 	SortButtons.dkp.t = W.CreateText(SortButtons.dkp, "label", nil, "CENTER")
-	if core.DB.modes.mode == "Roll Based Bidding" then
-		SortButtons.dkp.t:SetPoint("RIGHT", SortButtons.dkp, "RIGHT", -50, 0);
-		SortButtons.dkp.t:SetText(L["TOTALDKP"]);
-
-		SortButtons.dkp.roll = W.CreateText(SortButtons.dkp, "label", nil, "LEFT");
-		SortButtons.dkp.roll:SetPoint("LEFT", SortButtons.dkp, "LEFT", 20, -1);
-		SortButtons.dkp.roll:SetText(L["ROLLRANGE"])
-	else
-		SortButtons.dkp.t:SetPoint("CENTER", SortButtons.dkp, "CENTER", 0, 0);
-		SortButtons.dkp.t:SetText(L["TOTALDKP"]);
+	-- CDKP-039 45G (AD-45 §7.2): the roll label always exists; ApplyRollColumnHeader shows/hides it and repositions .t.
+	SortButtons.dkp.t:SetText(L["TOTALDKP"]);
+	SortButtons.dkp.roll = W.CreateText(SortButtons.dkp, "label", nil, "LEFT");
+	SortButtons.dkp.roll:SetPoint("LEFT", SortButtons.dkp, "LEFT", 20, -1);
+	SortButtons.dkp.roll:SetText(L["ROLLRANGE"])
+	SortButtons.dkp.roll:Hide()   -- AC-34.1 parity with v1.0.0: no extra visible region outside roll capture
+	CommDKP.DKPTable_Headers.SortButtons = SortButtons   -- keep the header buttons reachable
+	function CommDKP:ApplyRollColumnHeader()
+		local dkpBtn = SortButtons.dkp
+		if not (dkpBtn and dkpBtn.t and dkpBtn.roll) then return end
+		dkpBtn.t:ClearAllPoints()
+		if CommDKP.RollRules and CommDKP.RollRules.IsRollCapture(core.DB.modes) then
+			dkpBtn.t:SetPoint("RIGHT", dkpBtn, "RIGHT", -50, 0);
+			dkpBtn.roll:Show()
+		else
+			dkpBtn.t:SetPoint("CENTER", dkpBtn, "CENTER", 0, 0);
+			dkpBtn.roll:Hide()
+		end
 	end
+	CommDKP:ApplyRollColumnHeader()
 	----- Counter below DKP Table
 	-- AD-19.2 (012d) (a) / UX §13.2: every footer element sits on the footer's vertical midline (y = 0).
 	-- Slots: pip x 10 · search x 34-170 · counter centred at x 240 (174-306) · "Team:" label · dropdown x 350-500.

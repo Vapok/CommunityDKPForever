@@ -23,6 +23,10 @@ Version 1.1.0 adds **Community Teams**, a second way to run DKP for any group yo
 
 The [CHANGELOG](CHANGELOG.md) has the full list.
 
+| Community Teams View | Manage Team Tab |
+|---|---|
+| ![Community Teams View](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/mode-tabs-guild-and-community.png) | ![Manage Team Tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/community-manage-team.png) |
+
 ---
 
 ## Features at a Glance

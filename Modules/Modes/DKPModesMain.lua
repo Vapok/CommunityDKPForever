@@ -1118,7 +1118,7 @@ if core.DB.modes.rolls.maxKarma == nil then
     core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
     core.DB.modes.rolls.maxKarma = f.DKPModesMain.RollContainer.maxKarma:GetNumber()
 
-    if (core.DB.modes.rolls.min > core.DB.modes.rolls.max and core.DB.modes.rolls.max ~= 0 and core.DB.modes.rolls.UserPerc == false) or (core.DB.modes.rolls.UsePerc and (core.DB.modes.rolls.min < 0 or core.DB.modes.rolls.max > 100 or core.DB.modes.rolls.min > core.DB.modes.rolls.max)) then
+    if CommDKP.RollsInvalid(core.DB.modes.rolls) then
       StaticPopupDialogs["NOTIFY_ROLLS"] = {
         text = "|CFFFF0000"..L["WARNING"].."|r: "..L["INVALIDROLLRANGE"],
         button1 = L["OK"],

@@ -631,6 +631,28 @@ local function ApplyBidHeaders(f)
   end
 end
 
+-- AD-45 §9.3.3 (D-39.1): idempotent show/hide/re-anchor of the mode-only controls. The widgets are always created
+-- (CreateBidWindow); the live mode decides which are shown. Never touches OnClick, CustomMinBid's checked state, or
+-- the text of minBid / maxBid / cost.
+local function ApplyBidControls(f)
+  if not (f and f.minBid and f.minBidHeader) then return end   -- non-officers get a bare frame (widgets are built under core.IsOfficer)
+  mode = core.DB.modes.mode                                   -- refresh the module upvalue
+  local isMin = CommDKP.RollRules.BidStyle(core.DB.modes) == "min"
+  local ab, ft = f.cdkpAb, f.cdkpFt
+  f.minBidHeader:SetText(isMin and L["MINIMUMBID"] or "")
+  f.minBid:SetShown(isMin)
+  f.maxBidHeader:SetShown(isMin)
+  f.maxBid:SetShown(isMin)
+  if not isMin then f.CustomMaxBid:Hide() end                 -- ToggleBidWindow shows it when an item is loaded
+  f.CustomMinBid:ClearAllPoints()
+  if isMin then
+    f.CustomMinBid:SetParent(ab); f.CustomMinBid:SetPoint("LEFT", f.minBid, "RIGHT", 10, 0)
+  else
+    f.CustomMinBid:SetParent(ft); f.CustomMinBid:SetPoint("LEFT", f.cost, "RIGHT", 10, 0)
+  end
+  f.cost.perc:SetShown(core.DB.modes.costvalue == "Percent")
+end
+
 function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
   local minBid, maxBid, itemID;
 
@@ -648,6 +670,7 @@ function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
     core.BiddingWindow:SetShown(true)
     core.BiddingWindow:SetFrameLevel(10)
     ApplyBidHeaders(core.BiddingWindow)           -- AD-45 §6.6: both the fresh and the reused window
+    ApplyBidControls(core.BiddingWindow)          -- AD-45 §9.3 (D-39.1)
 
     if core.DB.modes.mode == "Zero Sum" then
       core.ZeroSumBank = core.ZeroSumBank or CommDKP:ZeroSumBank_Create()
@@ -963,6 +986,7 @@ function CommDKP:ResetBidToggle()
 end
 
 local function ToggleTimerBtn(self)
+  ApplyBidControls(core.BiddingWindow)             -- AD-45 §9.3.2 case 3 (D-39.1): validate against the live mode's controls
   mode = core.DB.modes.mode;
 
   -- CDKP-003 (AD-1/BR-6): opening or closing an auction is refused, never deferred, during lockdown.
@@ -1729,11 +1753,10 @@ function CommDKP:CreateBidWindow()
     -- Auction card, row 1: Minimum Bid (60, right) + Custom · at x 180: Maximum Bid (60) + Custom (labels above)
     f.minBidHeader = W.CreateText(ab, "label", nil, "LEFT")
     f.minBidHeader:SetPoint("TOPLEFT", ab, "TOPLEFT", W.PAD, -6);
+    f.cdkpAb, f.cdkpFt = ab, ft                          -- AD-45 §9.3.3: ApplyBidControls re-parents against these
 
-    if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-      -- Min Bid
-      f.minBidHeader:SetText(L["MINIMUMBID"])
-
+    do
+      -- Min Bid (AD-45 §9.3 D-39.1: always created; ApplyBidControls shows it in min-bid styles only)
       f.minBid = CreateFrame("EditBox", nil, ab, "BackdropTemplate")
 
       f.minBid:SetPoint("TOPLEFT", ab, "TOPLEFT", W.PAD, -20)
@@ -1759,6 +1782,7 @@ function CommDKP:CreateBidWindow()
         GameTooltip:Hide()
       end)
       W.StyleEditBox(f.minBid, { numeric = true })
+      f.minBid:Hide()
     end
 
     f.CustomMinBid = W.CreateCheckbox(ab, nil, L["CUSTOM"]);
@@ -1776,7 +1800,7 @@ function CommDKP:CreateBidWindow()
     end)
 
     -- Max Bid
-    if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+    do
       f.maxBidHeader = W.CreateText(ab, "label", L["MAXIMUMBID"], "LEFT")
       f.maxBidHeader:SetPoint("TOPLEFT", ab, "TOPLEFT", 180, -6);
 
@@ -1805,8 +1829,12 @@ function CommDKP:CreateBidWindow()
         GameTooltip:Hide()
       end)
       W.StyleEditBox(f.maxBid, { numeric = true })
+      f.maxBidHeader:Hide()
+      f.maxBid:Hide()
+    end
 
     f.CustomMaxBid = W.CreateCheckbox(ab, nil, L["CUSTOM"]);
+    f.CustomMaxBid:SetPoint("LEFT", f.maxBid, "RIGHT", 10, 0);
     f.CustomMaxBid:SetChecked(core.DB.defaults.CustomMaxBid)
     f.CustomMaxBid:Hide();
     f.CustomMaxBid:SetScript("OnEnter", function(self)
@@ -1819,7 +1847,6 @@ function CommDKP:CreateBidWindow()
     f.CustomMaxBid:SetScript("OnLeave", function(self)
       GameTooltip:Hide()
     end)
-  end
     -- Auction card, row 2: Bid Timer label + bidTimer (60) + "Seconds" caption · Start Bidding (primary) · Clear Window
     f.bidTimerHeader = W.CreateText(ab, "label", L["BIDTIMER"], "LEFT")
     f.bidTimerHeader:SetPoint("TOPLEFT", ab, "TOPLEFT", W.PAD, -52);
@@ -2007,18 +2034,10 @@ function CommDKP:CreateBidWindow()
     f.costHeader = W.CreateText(ft, "label", L["ITEMCOST"], "LEFT")
     f.costHeader:SetPoint("LEFT", ft, "LEFT", W.PAD, 0);
 
-    if core.DB.modes.costvalue == "Percent" then
-      f.cost.perc = W.CreateText(f.cost, "caption", "%", "LEFT", "textMuted")
-      f.cost.perc:SetPoint("LEFT", f.cost, "RIGHT", 3, 0);
-    end
-
-    if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-      f.CustomMinBid:SetPoint("LEFT", f.minBid, "RIGHT", 10, 0);
-      f.CustomMaxBid:SetPoint("LEFT", f.maxBid, "RIGHT", 10, 0);
-    elseif mode == "Static Item Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-      f.CustomMinBid:SetParent(ft)                        -- it sits next to the cost box in these modes (as today)
-      f.CustomMinBid:SetPoint("LEFT", f.cost, "RIGHT", 10, 0);
-    end
+    -- AD-45 §9.3 (D-39.1): always created, shown by ApplyBidControls when costvalue == "Percent"
+    f.cost.perc = W.CreateText(f.cost, "caption", "%", "LEFT", "textMuted")
+    f.cost.perc:SetPoint("LEFT", f.cost, "RIGHT", 3, 0);
+    f.cost.perc:Hide()
 
     f.ItemDE = CommDKP:CreateButton("RIGHT", ft, "RIGHT", -W.PAD, 0, "DE");
     f.ItemDE:SetSize(34, W.H)
@@ -2079,6 +2098,19 @@ function CommDKP:CreateBidWindow()
         ClearCursor()
       end
       end)
+  end
+
+  ApplyBidControls(f)                                  -- AD-45 §9.3 (D-39.1): show/anchor the mode-only controls
+
+  -- AD-45 §9.3.2 case 1: an open, idle Bid Window re-applies its controls when the context (team) switches.
+  if not CommDKP.cdkpBidCtxHooked and CommDKP.PRM and CommDKP.PRM.SwitchContext then
+    CommDKP.cdkpBidCtxHooked = true
+    hooksecurefunc(CommDKP.PRM, "SwitchContext", function(self, newCtx, opts)
+      local bw = core.BiddingWindow
+      if bw and bw.minBid and bw:IsShown() and not core.BidInProgress then   -- bw.minBid: officer-built frames only
+        ApplyBidControls(bw); ApplyBidHeaders(bw); CommDKP:BidScrollFrame_Update()
+      end
+    end)
   end
 
   return f;

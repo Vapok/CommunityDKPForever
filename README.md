@@ -13,6 +13,17 @@ Version 1.1.0 adds **Community Teams**, a second way to run DKP for any group yo
 
 ---
 
+## What's New in 1.2.0
+
+- **Zero Sum Roll.** Zero Sum has a new **Roll** bid method. Players roll against their DKP balance, the highest roll wins, and only the winner pays the item's flat DKP value into the Zero Sum bank. Losing rolls cost nothing. It works in Guild Mode and in Community Teams.
+- **Gold tie highlighting.** When the top roll is tied, the Officer Bidding window and the Raider bid window both show it in gold.
+- **Clearer `!bid` replies.** During a roll auction, `!bid` tells the player to use `/random`, and `!bid cancel` explains that rolls cannot be cancelled.
+- **Switch modes without a `/reload`.** Moving between Guild Mode and Community Teams, or between Static, Roll and Minimum Bid, now refreshes the bid windows and the roster `Roll` header cleanly.
+
+Officers who run auctions should update to 1.2.0. Guild officers should also click **Broadcast Settings** after changing Roll or Zero Sum Roll settings. The [CHANGELOG](CHANGELOG.md) has the full list.
+
+---
+
 ## What's New in 1.1.0
 
 - **Community Teams.** Create a team, or join one with a Team Code. Teams don't need a guild, and they never post to Guild chat.

@@ -3,43 +3,34 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.0-beta.2] - 2026-12-06
+## [1.2.0] - 2026-12-06
 
-This is a small follow-up to the Zero Sum Roll beta. It only changes one tooltip, so there is nothing new to set up.
-
-### Fixed
-
-- **Roll Sub Mode tooltip.** The tooltip on the Roll Sub Mode dropdown in DKP Modes now describes what the choices actually do. It used to show the Item Cost Types text (Integer and Percent) by mistake.
-  - **Default** uses the Roll Settings you set below it: Minimum Roll, Maximum Roll, Use Percentage for Rolls and Add to Max Roll.
-  - **Ni Karma** is a legacy preset carried over from classic CommunityDKP. Its `Max Karma to add` value is still saved so older setups keep working, but it does not change how rolls are resolved in this version.
-
----
-
-## [1.2.0-beta.1] - 2026-12-06
-
-This is a beta test release for Zero Sum Roll. It is meant for officers and raiders who want to try roll-based auctions under Zero Sum. Please report anything odd, and include the BugSack text if you get a Lua error.
+Version 1.2.0 adds a roll-based option to Zero Sum, makes ties easier to see, and fixes a few errors when switching modes. Your saved data carries over as it is.
 
 ### Added
 
-- **Zero Sum Roll bid method.** Zero Sum now has a third Bid Method, **Roll**, alongside Static and Minimum Bid. It works in Guild Mode and in Community Teams.
-  - Players roll against their DKP balance, using the Roll Settings you already have: `Min`, `Max = 0` to roll against balance, `%` of DKP, and `Add to Max Roll` for players at zero or below.
-  - The highest eligible roll wins. Only the winner pays, and the cost is the item's preset flat DKP value. That payment goes into the Zero Sum bank.
+- **Zero Sum Roll bid method.** Zero Sum now has a third Bid Method, **Roll**, next to Static and Minimum Bid. It works in Guild Mode and in Community Teams.
+  - Players roll using the Roll Settings you already have: `Minimum Roll`, `Maximum Roll = 0` to roll against balance, `%` of DKP, and `Add to Max Roll` so players at zero or below still get a fair range.
+  - The highest eligible roll wins. Only the winner pays, and the cost is the item's preset flat DKP value. That payment goes into the Zero Sum bank to be paid back out.
   - Losing rolls cost nothing.
-  - If you set a fixed Maximum Roll, DKP Modes shows a short warning, because a fixed maximum ignores DKP balance.
-- **Tied rolls are easy to spot.** When the top roll is tied, both the Officer Bidding window and the Raider bid window highlight it in gold. The auctioneer also gets a one-time chat line about the tie, so nobody has to guess who is in it. Only the auctioneer sees that line.
+  - If you set a fixed Maximum Roll, DKP Modes shows a short caption reminding you that a fixed maximum ignores DKP balance.
+- **Tied rolls are easy to spot.** When the top roll is tied, the Officer Bidding window and the Raider bid window both highlight it in gold. The auctioneer also gets a one-time chat line about the tie. Only the auctioneer sees that line.
 - **Better `!bid` replies during a roll auction.**
   - Whispering `!bid` during a roll auction gets a reply telling the player to use `/random`.
   - Whispering `!bid cancel` gets a reply explaining that rolls cannot be cancelled.
 
 ### Fixed
 
-- **Switching modes without a `/reload`.** Moving between Guild Mode and Community Teams, or between Static, Roll and Minimum Bid, now refreshes the Officer Bid Window cleanly. That covers the `Min Bid`, `Max Bid` and `Custom` checkboxes and the `%` label. The Raider Bid Window headers and `Max Bid` controls update too, and so does the roster `Roll` header. None of these throw Lua errors any more.
+- **Switching modes without a `/reload`.** Moving between Guild Mode and Community Teams, or between Static, Roll and Minimum Bid, now refreshes the Officer Bid Window cleanly. That covers the `Min Bid`, `Max Bid` and `Custom` checkboxes and the `%` label. The Raider Bid Window headers and `Max Bid` controls update too, and so does the roster `Roll` header. None of these throw Lua errors anymore.
+- **Roll Sub Mode tooltip.** The tooltip on the Roll Sub Mode dropdown in DKP Modes now describes what the choices actually do. It used to show the Item Cost Types text by mistake.
+  - **Default** uses the Roll Settings you set below it: Minimum Roll, Maximum Roll, Use Percentage for Rolls and Add to Max Roll.
+  - **Ni Karma** is a legacy preset carried over from classic CommunityDKP. Its `Max Karma to add` value is still saved so older setups keep working, but it does not change how rolls are resolved in this version.
 
-### Beta Notes
+### Upgrade and Mixed-Version Notes
 
-- **Every officer who runs auctions needs `v1.2.0-beta.1`.** An officer still on `v1.1.x` will run Zero Sum Roll as plain Static Zero Sum, which does not do what you expect.
+- **Every officer who runs auctions needs v1.2.0.** An officer still on v1.1.x will run Zero Sum Roll as plain Static Zero Sum, which does not do what you expect.
 - **Guild officers: click Broadcast Settings after you change Roll or Zero Sum Roll settings.** That sends the new settings to everyone online in the guild.
-- **Raiders on `v1.1.x` can still join in** by typing `/random`. They will not see the new windows, but nothing will throw an error.
+- **Raiders on v1.1.x can still join in** by typing `/random`. They won't see the new windows, but nothing will throw an error.
 
 ---
 

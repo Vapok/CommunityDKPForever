@@ -995,9 +995,16 @@ local function CreateRow(parent, id) -- Create 3 buttons for each row in the lis
 		return f
 end
 
+local lastRollHeader   -- CDKP-039 45G: last IsRollCapture state applied to the roster header
 function CommDKP:DKPTable_Update()
 	local ui = CommDKP.UIConfig
 	if not (ui and ui:IsShown()) then return end                 -- D-38.12 (BR-38.66): no main window yet
+
+	local rollNow = CommDKP.RollRules.IsRollCapture(core.DB.modes) and true or false
+	if rollNow ~= lastRollHeader and CommDKP.ApplyRollColumnHeader then
+		lastRollHeader = rollNow
+		CommDKP:ApplyRollColumnHeader()
+	end
 
 	if core.RepairWorking then
 		print("[CommunityDKP] DKP Table Repair Started");

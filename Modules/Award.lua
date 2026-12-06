@@ -114,10 +114,11 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 			for i=1, #Bids_Submitted do
 				if Bids_Submitted[i].bid then
 					BidsEntry[Bids_Submitted[i].player] = Bids_Submitted[i].bid;
+				elseif Bids_Submitted[i].roll then
+					-- AD-45 §3.3.2: test .roll before .dkp (Zero Sum Roll entries carry both)
+					BidsEntry[Bids_Submitted[i].player] = Bids_Submitted[i].roll..Bids_Submitted[i].range;
 				elseif Bids_Submitted[i].dkp then
 					BidsEntry[Bids_Submitted[i].player] = Bids_Submitted[i].dkp;
-				elseif Bids_Submitted[i].roll then
-					BidsEntry[Bids_Submitted[i].player] = Bids_Submitted[i].roll..Bids_Submitted[i].range;
 				end
 			end
 			if Bids_Submitted[1] then
@@ -126,15 +127,15 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 					for k,v in pairs(BidsEntry) do
 						table.insert(CommDKP:GetTable(CommDKP_Loot, true)[1].bids, {bidder=k, bid=v});
 					end
-				elseif Bids_Submitted[1].dkp then
-					tinsert(CommDKP:GetTable(CommDKP_Loot, true), 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, dkp={ }})
-					for k,v in pairs(BidsEntry) do
-						table.insert(CommDKP:GetTable(CommDKP_Loot, true)[1].dkp, {bidder=k, dkp=v});
-					end
 				elseif Bids_Submitted[1].roll then
 					tinsert(CommDKP:GetTable(CommDKP_Loot, true), 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, rolls={ }})
 					for k,v in pairs(BidsEntry) do
 						table.insert(CommDKP:GetTable(CommDKP_Loot, true)[1].rolls, {bidder=k, roll=v});
+					end
+				elseif Bids_Submitted[1].dkp then
+					tinsert(CommDKP:GetTable(CommDKP_Loot, true), 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, dkp={ }})
+					for k,v in pairs(BidsEntry) do
+						table.insert(CommDKP:GetTable(CommDKP_Loot, true)[1].dkp, {bidder=k, dkp=v});
 					end
 				end
 			else

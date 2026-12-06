@@ -292,6 +292,59 @@ function CommDKP_BidInterface_Update()
     FauxScrollFrame_Update(core.BidInterface.bidTable, numOptions, numrows, height, nil, nil, nil, nil, nil, nil, true) -- alwaysShowScrollBar= true to stop frame from hiding
 end
 
+-- AD-45 §6.4 / CDKP-039 F-1: raider bid-window column headers follow the *current* auction (roll vs static/min).
+-- Called from BidInterface_Toggle and from CurrItem_Set right after the "#R" marker is updated.
+local function ApplyRaiderHeaders(f)
+  local mode = core.DB.modes.mode;
+  if not (f and f.headerButtons) then return end
+  if not core.DB.modes.BroadcastBids or (core.BiddingWindow and core.BiddingWindow:IsShown()) then return end
+  for k, v in pairs(f.headerButtons) do
+    v:SetHighlightTexture("Interface\\BUTTONS\\BlueGrad64_faded.blp");
+    if k == "player" then
+      if AuctionIsRoll() or mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+        v:SetSize((width/2)-1, height)
+        v:Show()
+      elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
+        v:SetSize((width*0.75)-1, height)
+        v:Show()
+      end
+    else
+      if AuctionIsRoll() or mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+        v:SetSize((width/4)-1, height)
+        v:Show();
+      elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
+        if k == "bid" then
+          v:Hide()
+        else
+          v:SetSize((width/4)-1, height)
+          v:Show();
+        end
+      end
+    end
+  end
+
+  if AuctionIsRoll() then
+    f.headerButtons.bid.t:SetText(L["PLAYERROLL"])
+    f.headerButtons.bid.t:Show()
+  elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+    f.headerButtons.bid.t:SetText(L["BID"]);
+    f.headerButtons.bid.t:Show();
+  elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
+    f.headerButtons.bid.t:Hide(); 
+  end
+
+  if AuctionIsRoll() then
+    f.headerButtons.dkp.t:SetText(L["EXPECTEDROLL"])
+    f.headerButtons.dkp.t:Show();
+  elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+    f.headerButtons.dkp.t:SetText(L["TOTALDKP"]);
+    f.headerButtons.dkp.t:Show();
+  elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
+    f.headerButtons.dkp.t:SetText(L["DKP"]);
+    f.headerButtons.dkp.t:Show()
+  end
+end
+
 function CommDKP:BidInterface_Toggle()
   core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()
   local f = core.BidInterface;
@@ -304,51 +357,7 @@ function CommDKP:BidInterface_Toggle()
   if core.DB.modes.BroadcastBids and not (core.BiddingWindow and core.BiddingWindow:IsShown()) then
     core.BidInterface:SetHeight(BIDINT_HEIGHT(false));
     core.BidInterface.bidTable:Show();
-    for k, v in pairs(f.headerButtons) do
-      v:SetHighlightTexture("Interface\\BUTTONS\\BlueGrad64_faded.blp");
-      if k == "player" then
-        if AuctionIsRoll() or mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-          v:SetSize((width/2)-1, height)
-          v:Show()
-        elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-          v:SetSize((width*0.75)-1, height)
-          v:Show()
-        end
-      else
-        if AuctionIsRoll() or mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-          v:SetSize((width/4)-1, height)
-          v:Show();
-        elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-          if k == "bid" then
-            v:Hide()
-          else
-            v:SetSize((width/4)-1, height)
-            v:Show();
-          end
-        end
-      end
-    end
-
-    if AuctionIsRoll() then
-      f.headerButtons.bid.t:SetText(L["PLAYERROLL"])
-      f.headerButtons.bid.t:Show()
-    elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-      f.headerButtons.bid.t:SetText(L["BID"]);
-      f.headerButtons.bid.t:Show();
-    elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-      f.headerButtons.bid.t:Hide(); 
-    end
-
-    if AuctionIsRoll() then
-      f.headerButtons.dkp.t:SetText(L["EXPECTEDROLL"])
-      f.headerButtons.dkp.t:Show();
-    elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-      f.headerButtons.dkp.t:SetText(L["TOTALDKP"]);
-      f.headerButtons.dkp.t:Show();
-    elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-      f.headerButtons.dkp.t:SetText(L["DKP"]);
-      f.headerButtons.dkp.t:Show()
-    end
+    ApplyRaiderHeaders(f)
   end
 
   if core.DB.modes.BroadcastBids then
@@ -460,6 +469,7 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag)
   
   core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()
   core.BidInterface.cdkpRoll = (rollFlag == "R") or nil   -- AD-45 §6.4: every BidInfo resets the marker
+  ApplyRaiderHeaders(core.BidInterface)                   -- CDKP-039 F-1: headers follow the new marker immediately
   UpdateBidderWindow()
 
   if not strfind(value, "%%") and not strfind(value, "DKP") then

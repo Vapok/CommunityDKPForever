@@ -96,3 +96,21 @@ Do **not** change the AD-19 `10000` epoch comments and migration checks in `init
 4. Publish (only after Gate 2): `python3 "/home/vapok/Modding/WoW Forever/Harness/tools/package_release.py" --addon CommunityDKPForever --publish-curseforge --publish-github`
 
 Before tagging, confirm `.pkgmeta` ignores `addon.harness.json`, `CLAUDE.md`, and `.gitattributes`; `.gitattributes` marks them `export-ignore`; and any release workflow zip step excludes them.
+
+### Pre-Release (Alpha / Beta) Versioning & Publishing
+**SemVer format:** `X.Y.Z-alpha.N` or `X.Y.Z-beta.N`, with `N` in `1..9` and no leading zeros. No other tags are accepted (`rc` is rejected). The pre-release string applies to the version sites above: `.toc` `## Version: 1.2.0-beta.1`, `core.MonVersion = "1.2.0-beta.1"`, `core.SemVer = "v1.2.0-beta.1"`, and the `CHANGELOG1` title.
+
+**`core.BuildNumber`** (integer; `base = X*10000 + Y*100 + Z`):
+- Final `X.Y.Z`: `base` (e.g. `1.2.0` → `10200`).
+- `X.Y.Z-beta.N`: `base - (10 - N)` (e.g. `1.2.0-beta.1` → `10191`, `beta.2` → `10192`, `beta.9` → `10199`).
+- `X.Y.Z-alpha.N`: `base - (20 - N)` (e.g. `1.2.0-alpha.1` → `10181`, `alpha.9` → `10189`).
+- Ordering: `alpha.1..9` < `beta.1..9` < final. `BuildNumber` must stay `>= 10000` (AD-19 epoch).
+- **Overlap guard:** pre-releases of `X.Y.Z` borrow builds `base-19 .. base-1`, which are the builds of `X.(Y-1).81 .. 99`. Never ship a patch `X.(Y-1).Z` with `Z >= 81` while a pre-release of the next minor is live.
+
+**`CHANGELOG.md` headings:** pre-releases use the exact heading `## [X.Y.Z-beta.N]`. For the final `X.Y.Z` release, place `## [X.Y.Z]` **above** any beta headings for that version (or fold/remove the beta sections). `package_release.py`'s `extract_changelog_notes` takes the first heading that starts with the version and does not stop at the `-` suffix, so a `## [X.Y.Z-beta.N]` heading placed above `## [X.Y.Z]` would supply the final release notes.
+
+**Publishing:** pass `--release-type beta` (or `alpha`; default `release`):
+`python3 "/home/vapok/Modding/WoW Forever/Harness/tools/package_release.py" --addon CommunityDKPForever --release-type beta --publish-curseforge --publish-github`
+Human Gate 2 applies to every pre-release publish, not only final releases.
+
+**Iterations:** never move a published tag. Each pre-release iteration (`beta.1` → `beta.2`) gets a new commit, a new tag (`git tag vX.Y.Z-beta.N`), and a new `BuildNumber`.

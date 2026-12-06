@@ -197,15 +197,21 @@ local function UpdateBidderWindow()
 		core.BidInterface.Bid:Hide();
 		core.BidInterface.CancelBid:Hide();
 		core.BidInterface.Pass:Hide();
+		core.BidInterface.MaxBidHeader:Hide();
+		core.BidInterface.MaxBid:Hide();
 	elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
 		core.BidInterface.MinBidHeader:SetText(L["MINIMUMBID"]..":")
 		core.BidInterface.SubmitBid:SetText(L["SUBMITBID"])
 		core.BidInterface.Bid:Show();
 		core.BidInterface.CancelBid:Show();
 		core.BidInterface.Pass:Show();
+		core.BidInterface.MaxBidHeader:Show();
+		core.BidInterface.MaxBid:Show();
 	else
 		core.BidInterface.MinBidHeader:SetText(L["ITEMCOST"]..":")
 		core.BidInterface.SubmitBid:SetText(L["SUBMITBID"])
+		core.BidInterface.MaxBidHeader:Hide();
+		core.BidInterface.MaxBid:Hide();
 		core.BidInterface.Bid:Hide();
 		core.BidInterface.CancelBid:Show();
 		core.BidInterface.Pass:Show();
@@ -478,7 +484,7 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag)
     core.BidInterface.MinBid:SetText(value);
   end
   
-  if core.BidInterface.MaxBid then
+  if core.BidInterface.MaxBid and CommDKP.RollRules.BidStyle(core.DB.modes) == "min" and value2 then
     if not strfind(value2, "%%") and not strfind(value2, "DKP") then
       if value2 == "MAX" then
         local dkpValue = 0;
@@ -566,7 +572,6 @@ function CommDKP:BidInterface_Create()
   -- Your Bid card + Bids card (only while bid broadcasting is on, as today), all anchored to f.Content (BR-9.4.4).
   local f, content = CommDKP:CreateForeverWindow("CommDKP_BidderWindow", 400, BIDINT_HEIGHT(false),
         L["SUBMITBID"], { group = "bidding" })   -- AD-13.5; Q9 short title
-  local mode = core.DB.modes.mode;
   f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 700, -200);
   f:SetScript("OnDragStop", function()
     f:StopMovingOrSizing();
@@ -651,13 +656,14 @@ function CommDKP:BidInterface_Create()
   f.MinBid = W.CreateText(yb, "body", nil, "LEFT")
   f.MinBid:SetPoint("LEFT", f.MinBidHeader, "RIGHT", 6, 0);
 
-  if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-    f.MaxBidHeader = W.CreateText(yb, "label", L["MAXIMUMBID"]..":", "LEFT")
-    f.MaxBidHeader:SetPoint("LEFT", yb, "TOPLEFT", 180, -14);
+  -- D-39.1 (AD-45 §9.3.3): always created, shown only by UpdateBidderWindow in "min" style.
+  f.MaxBidHeader = W.CreateText(yb, "label", L["MAXIMUMBID"]..":", "LEFT")
+  f.MaxBidHeader:SetPoint("LEFT", yb, "TOPLEFT", 180, -14);
+  f.MaxBidHeader:Hide()
 
-    f.MaxBid = W.CreateText(yb, "body", nil, "LEFT")
-    f.MaxBid:SetPoint("LEFT", f.MaxBidHeader, "RIGHT", 6, 0);
-  end
+  f.MaxBid = W.CreateText(yb, "body", nil, "LEFT")
+  f.MaxBid:SetPoint("LEFT", f.MaxBidHeader, "RIGHT", 6, 0);
+  f.MaxBid:Hide()
 
   -- Action row 1: Bid label + the always-boxed Bid input (76, right-aligned) + +1 / +5 / HALF / MAX (52 each, 6 gap)
   f.BidHeader = W.CreateText(yb, "label", L["BID"], "LEFT")
@@ -701,7 +707,7 @@ function CommDKP:BidInterface_Create()
   f.BidMax:SetScript("OnClick", function()
     local behavior = core.DB.modes.MaxBehavior
     local itemValue = 0
-    if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+    if CommDKP.RollRules.BidStyle(core.DB.modes) == "min" then
       local value, text = strsplit(" ", f.MaxBid:GetText())
       itemValue = tonumber(value)
     else
@@ -737,7 +743,7 @@ function CommDKP:BidInterface_Create()
   f.BidHalf:SetScript("OnClick", function()
     local behavior = core.DB.modes.MaxBehavior
     local itemValue = 0
-    if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+    if CommDKP.RollRules.BidStyle(core.DB.modes) == "min" then
       local value, text = strsplit(" ", f.MaxBid:GetText())
       itemValue = tonumber(value)
     else
@@ -849,7 +855,6 @@ function CommDKP:BidInterface_Create()
   -- Header Buttons
   ---------------------------------------
   f.headerButtons = {}
-  mode = core.DB.modes.mode;
 
   W.CreateTableWell(bc)   -- D-38.11: Community Teams table fill; a body texture, so the strip and rows draw above it
   f.BidTable_Headers = W.CreateColumnStrip(bc, 20, "CommDKPBidderTableHeaders")

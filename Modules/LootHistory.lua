@@ -702,7 +702,7 @@ local function Row_OnEnter(self)
 		elseif entry.rolls then
 			tooltip:AddLine(L["ROLLS"]..":", 0.25, 0.75, 0.90)
 			table.sort(entry.rolls, function(a, b)
-				return a["roll"] > b["roll"]
+				return CommDKP.RollRules.RollValue(a.roll) > CommDKP.RollRules.RollValue(b.roll)   -- D-39.A
 			end)
 			path = entry.rolls
 		end

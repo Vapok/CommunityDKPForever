@@ -852,8 +852,8 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
         "OnEnter", 
           function(self)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
-            GameTooltip:SetText(L["ITEMCOSTTYPES"], 0.25, 0.75, 0.90, 1, true);
-            GameTooltip:AddLine(L["ITEMCOSTTYPESTTDESC"], 1.0, 1.0, 1.0, true);
+            GameTooltip:SetText(L["ROLLSUBMODE"], 0.25, 0.75, 0.90, 1, true);
+            GameTooltip:AddLine(L["ROLLSUBMODETTDESC"], 1.0, 1.0, 1.0, true);
             GameTooltip:Show();
           end
         )

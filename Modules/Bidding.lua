@@ -635,7 +635,7 @@ end
 -- (CreateBidWindow); the live mode decides which are shown. Never touches OnClick, CustomMinBid's checked state, or
 -- the text of minBid / maxBid / cost.
 local function ApplyBidControls(f)
-  if not f then return end
+  if not (f and f.minBid and f.minBidHeader) then return end   -- non-officers get a bare frame (widgets are built under core.IsOfficer)
   mode = core.DB.modes.mode                                   -- refresh the module upvalue
   local isMin = CommDKP.RollRules.BidStyle(core.DB.modes) == "min"
   local ab, ft = f.cdkpAb, f.cdkpFt
@@ -2107,7 +2107,7 @@ function CommDKP:CreateBidWindow()
     CommDKP.cdkpBidCtxHooked = true
     hooksecurefunc(CommDKP.PRM, "SwitchContext", function(self, newCtx, opts)
       local bw = core.BiddingWindow
-      if bw and bw:IsShown() and not core.BidInProgress then
+      if bw and bw.minBid and bw:IsShown() and not core.BidInProgress then   -- bw.minBid: officer-built frames only
         ApplyBidControls(bw); ApplyBidHeaders(bw); CommDKP:BidScrollFrame_Update()
       end
     end)

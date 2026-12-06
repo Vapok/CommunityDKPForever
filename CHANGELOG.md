@@ -3,6 +3,34 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0-beta.1] - 2026-12-06
+
+This is a beta test release for Zero Sum Roll. It is meant for officers and raiders who want to try roll-based auctions under Zero Sum. Please report anything odd, and include the BugSack text if you get a Lua error.
+
+### Added
+
+- **Zero Sum Roll bid method.** Zero Sum now has a third Bid Method, **Roll**, alongside Static and Minimum Bid. It works in Guild Mode and in Community Teams.
+  - Players roll against their DKP balance, using the Roll Settings you already have: `Min`, `Max = 0` to roll against balance, `%` of DKP, and `Add to Max Roll` for players at zero or below.
+  - The highest eligible roll wins. Only the winner pays, and the cost is the item's preset flat DKP value. That payment goes into the Zero Sum bank.
+  - Losing rolls cost nothing.
+  - If you set a fixed Maximum Roll, DKP Modes shows a short warning, because a fixed maximum ignores DKP balance.
+- **Tied rolls are easy to spot.** When the top roll is tied, both the Officer Bidding window and the Raider bid window highlight it in gold. The auctioneer also gets a one-time chat line about the tie, so nobody has to guess who is in it. Only the auctioneer sees that line.
+- **Better `!bid` replies during a roll auction.**
+  - Whispering `!bid` during a roll auction gets a reply telling the player to use `/random`.
+  - Whispering `!bid cancel` gets a reply explaining that rolls cannot be cancelled.
+
+### Fixed
+
+- **Switching modes without a `/reload`.** Moving between Guild Mode and Community Teams, or between Static, Roll and Minimum Bid, now refreshes the Officer Bid Window cleanly. That covers the `Min Bid`, `Max Bid` and `Custom` checkboxes and the `%` label. The Raider Bid Window headers and `Max Bid` controls update too, and so does the roster `Roll` header. None of these throw Lua errors any more.
+
+### Beta Notes
+
+- **Every officer who runs auctions needs `v1.2.0-beta.1`.** An officer still on `v1.1.x` will run Zero Sum Roll as plain Static Zero Sum, which does not do what you expect.
+- **Guild officers: click Broadcast Settings after you change Roll or Zero Sum Roll settings.** That sends the new settings to everyone online in the guild.
+- **Raiders on `v1.1.x` can still join in** by typing `/random`. They will not see the new windows, but nothing will throw an error.
+
+---
+
 ## [1.1.1] - 2026-12-06
 
 Version 1.1.1 is a bug-fix update for Roll Based Bidding. There are no new features and no changes to your saved data. Your existing settings and history carry over as they are.

@@ -8,6 +8,7 @@ local LibDD = LibStub:GetLibrary("LibUIDropDownMenu-4.0");
 local DD = CommDKP.DD                     -- AD-19.2 (012b): kit selector protocol for the Boss dropdown
 
 local Bids_Submitted = {};
+local lastTie = nil   -- AD-45 §6.5: "top:n" of the tie last announced to the auctioneer; reset in ClearBidWindow
 local upper = string.upper
 local width, height, numrows = 352, 18, 13   -- §12.4.3 Bids card: 13 x 18 px rows (352 wide + the rail lane)
 -- AD-22.8.3 (CDKP-015d, BR-084.3/084.4): Bids-table secondary text (rank, row number) = palette textMuted at
@@ -147,6 +148,11 @@ local function Roll_OnEvent(self, event, arg1, ...)
       if not search then
         -- D-39.B: a non-roster roller is refused BEFORE any range maths indexes the roster row
         CommDKP:SendChat(L["NAMENOTFOUND"], "WHISPER", nil, name)
+        -- AD-45 §6.1 / Q-45.4: a team auction also asks the officers about the unlisted roller
+        local prm = CommDKP.PRM
+        if core.AuctionCtx and core.AuctionCtx.teamId and prm and prm.Raid and prm.Raid.NoteNotOnRoster then
+          prm.Raid:NoteNotOnRoster(core.AuctionCtx.teamId, name)
+        end
         return
       end
       local dkp = tbl[search[1][1]].dkp
@@ -156,7 +162,7 @@ local function Roll_OnEvent(self, event, arg1, ...)
         return
       end
 
-      if mode == "Roll Based Bidding" and core.BiddingWindow.cost:GetNumber() > dkp and not core.DB.modes.SubZeroBidding and core.DB.modes.costvalue ~= "Percent" then
+      if core.DB.modes.mode == "Roll Based Bidding" and core.BiddingWindow.cost:GetNumber() > dkp and not core.DB.modes.SubZeroBidding and core.DB.modes.costvalue ~= "Percent" then
         CommDKP:SendChat(L["ROLLNOTACCEPTED"].." "..dkp.." "..L["DKP"]..".", "WHISPER", nil, name)
         return
       end
@@ -175,7 +181,9 @@ local function Roll_OnEvent(self, event, arg1, ...)
             CommDKP:SendChat(L["NEWHIGHROLLER"].." "..name..": "..r.." ("..low.."-"..high..")", msgTarget)
           end
         end
-        table.insert(Bids_Submitted, {player=name, roll=r, range=" ("..low.."-"..high..")"})
+        local entry = {player=name, roll=r, range=" ("..low.."-"..high..")"}
+        if CommDKP.RollRules.IsZeroSumRoll(core.DB.modes) then entry.dkp = dkp end   -- AD-45 §3.3.1
+        table.insert(Bids_Submitted, entry)
         if core.DB.modes.BroadcastBids then
           ShareBids()
         end
@@ -225,6 +233,24 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
 
   if string.find(text, "!bid") == 1 and CommDKP:CanManage("bid.run") then
     if core.BidInProgress then
+      -- AD-45 §6.2 (Q-45.6): in a roll auction !bid never inserts or charges; it replies with the roll range
+      local R = CommDKP.RollRules
+      if R.IsRollCapture(core.DB.modes) then
+        local reply
+        if BidCmd(text) == "cancel" then
+          reply = L["ROLLNOCANCEL"]
+        else
+          local d = tonumber(CommDKP:GetPlayerDKP(name))
+          if not d then
+            reply = L["INVALIDPLAYER"]
+          else
+            local lo, hi = R.Range(core.DB.modes.rolls, d)
+            reply = (L["ROLLUSERANDOM"]):format(lo, hi)
+          end
+        end
+        CommDKP:SendChat(reply, "WHISPER", nil, name)
+        return
+      end
       cmd = BidCmd(text)
       if (mode == "Static Item Values" and cmd ~= "cancel") or (mode == "Zero Sum" and cmd ~= "cancel" and core.DB.modes.ZeroSumBidType == "Static") then
         cmd = nil;
@@ -455,7 +481,7 @@ local function WhisperTeamDKP(PRM, name, cmd)
   end
   reply((L.PRMDKP_HAS or "CommunityDKP: %s has %s DKP in %s."):format(
     W.StripEscapes(row.player), tostring(CommDKP_round(row.dkp, core.DB.modes.rounding)), TeamLabel(team)))
-  if own and core.DB.modes.mode == "Roll Based Bidding" then
+  if own and CommDKP.RollRules.IsRollCapture(core.DB.modes) then
     reply("CommunityDKP: "..RollRangeText(row.dkp))
   end
   for _, other in ipairs(OtherTeamBalances(PRM, ctx.teamId, target, own)) do
@@ -490,7 +516,7 @@ function CommDKP:WhisperAvailableDKP(name, cmd)
       playerFound = true;
     end
 
-    if core.DB.modes.mode == "Roll Based Bidding" and search then
+    if CommDKP.RollRules.IsRollCapture(core.DB.modes) and search then
       local rolls = core.DB.modes.rolls
       if rolls.UsePerc then perc = " ("..rolls.min.."% - "..rolls.max.."%)" end
       local lo, hi = CommDKP.RollRules.Range(rolls, CommDKP:GetTable(CommDKP_DKPTable, true, teamIndex)[search[1][1]].dkp)   -- D-39.D
@@ -582,6 +608,29 @@ function CommDKP:GetMaxBid(itemLink)
   return CommDKP:GetItemLocBid(core.DB.MaxBidBySlot, itemLink)
 end
 
+-- AD-45 §6.6: header widths and labels follow the style of the current mode (roll / min / static). Re-run on every
+-- window open so a switch between Static, Roll Based Bidding and Zero Sum Roll needs no reload.
+local function ApplyBidHeaders(f)
+  local hb = f and f.BidHeaderButtons
+  if not hb then return end
+  local style = CommDKP.RollRules.BidStyle(core.DB.modes)
+  local wide = (style == "static")
+  hb.player:SetSize(wide and ((width*0.75)-1) or ((width/2)-1), height)
+  hb.bid:SetSize(wide and 0 or ((width/4)-1), height)   -- hidden but still the dkp header's anchor: no width
+  hb.dkp:SetSize((width/4)-1, height)
+  hb.bid:SetShown(not wide)
+  if hb.bid.t then
+    hb.bid.t:SetShown(not wide)
+    if style == "min" then hb.bid.t:SetText(L["BID"])
+    elseif style == "roll" then hb.bid.t:SetText(L["PLAYERROLL"]) end
+  end
+  if hb.dkp.t then
+    if style == "min" then hb.dkp.t:SetText(L["TOTALDKP"])
+    elseif style == "roll" then hb.dkp.t:SetText(L["EXPECTEDROLL"])
+    else hb.dkp.t:SetText(L["DKP"]) end
+  end
+end
+
 function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
   local minBid, maxBid, itemID;
 
@@ -598,6 +647,7 @@ function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
 
     core.BiddingWindow:SetShown(true)
     core.BiddingWindow:SetFrameLevel(10)
+    ApplyBidHeaders(core.BiddingWindow)           -- AD-45 §6.6: both the fresh and the reused window
 
     if core.DB.modes.mode == "Zero Sum" then
       core.ZeroSumBank = core.ZeroSumBank or CommDKP:ZeroSumBank_Create()
@@ -808,10 +858,11 @@ local function StartBidding()
   else
     if core.DB.modes.costvalue == "Percent" then perc = "%" else perc = " DKP" end;
     CommDKP:BroadcastBidTimer(core.BiddingWindow.bidTimer:GetText(), core.BiddingWindow.item:GetText().." Cost: "..core.BiddingWindow.cost:GetNumber()..perc, CurrItemIcon)
-    CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.cost:GetText()..perc.."#"..CurrItemIcon.."#0")
+    local isRoll = CommDKP.RollRules.IsRollCapture(core.DB.modes)   -- AD-45 §3.3.4: "#R" marks a roll auction
+    CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.cost:GetText()..perc.."#"..CurrItemIcon.."#0"..(isRoll and "#R" or ""))
     CommDKP:BidInterface_Toggle()
     
-    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.cost:GetText()..perc, CurrItemIcon, 0)
+    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.cost:GetText()..perc, CurrItemIcon, 0, isRoll and "R" or nil)
   end
 
   if core.BidInterface then                    -- AD-42 §4.1 (36F): my own Bid Interface shows this auction's team
@@ -819,7 +870,7 @@ local function StartBidding()
     W.RepaintWindowTeam(core.BidInterface)
   end
 
-  if mode == "Roll Based Bidding" then
+  if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
     events:RegisterEvent("CHAT_MSG_SYSTEM")
     events:SetScript("OnEvent", Roll_OnEvent);
   end
@@ -849,7 +900,10 @@ local function StartBidding()
     end
     if teamAuction and channelText == "" then channelText = L["BIDCHANNEL_ADDON"] or "the CommunityDKP bid window" end
 
-    if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+    if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
+      CommDKP:SendChat(L["ROLLFOR"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.cost:GetText()..perc..")", "RAID_WARNING")
+      CommDKP:SendChat(L["TOBIDROLLRANGE"].." "..channelText.." "..L["WITH"].." !dkp", "RAID_WARNING")
+    elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
       if core.BiddingWindow.maxBid:GetNumber() ~= 0 then
         CommDKP:SendChat(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.minBid:GetText().." "..L["DKPMINBID"].." "..core.BiddingWindow.maxBid:GetText().." "..L["DKPMAXBID"]..")", "RAID_WARNING")
       else
@@ -859,9 +913,6 @@ local function StartBidding()
     elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
       CommDKP:SendChat(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.cost:GetText()..perc..")", "RAID_WARNING")
       CommDKP:SendChat(L["TOBIDUSE"].." "..channelText.." "..L["TOSEND"].." !bid. "..L["OR"].." !bid cancel "..L["TOWITHDRAWBID"], "RAID_WARNING")
-    elseif mode == "Roll Based Bidding" then
-      CommDKP:SendChat(L["ROLLFOR"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.cost:GetText()..perc..")", "RAID_WARNING")
-      CommDKP:SendChat(L["TOBIDROLLRANGE"].." "..channelText.." "..L["WITH"].." !dkp", "RAID_WARNING")
     end
   end
 end
@@ -949,6 +1000,7 @@ function CommDKP:ClearBidWindow()
   CurrItemIcon = "";
   Bids_Submitted = {}
   SelectedBidder = {}
+  lastTie = nil
   if core.DB.modes.BroadcastBids then
     ShareBids(true)
   end
@@ -1332,12 +1384,12 @@ end
 local function SortBidTable()             -- sorts the Loot History Table by date
   mode = core.DB.modes.mode;
   table.sort(Bids_Submitted, function(a, b)
-      if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+      if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
+        return CommDKP.RollRules.CompareEntries(a, b)   -- D-39.A: numeric
+      elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
         return a["bid"] > b["bid"]
       elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
         return a["dkp"] > b["dkp"]
-      elseif mode == "Roll Based Bidding" then
-        return CommDKP.RollRules.CompareEntries(a, b)   -- D-39.A: numeric
       end
     end)
 end
@@ -1354,6 +1406,26 @@ function CommDKP:BidScrollFrame_Update()
     end
 
     SortBidTable()
+    -- AD-45 §6.5: tie for the highest roll -> gold roll cells + a one-line notice to the auctioneer only
+    local R = CommDKP.RollRules
+    local isRoll = R.IsRollCapture(core.DB.modes)
+    local tieTop, tieN
+    if isRoll then
+      tieTop, tieN = R.TopTie(Bids_Submitted)
+      if tieN and tieN >= 2 then
+        local key = tieTop..":"..tieN
+        if key ~= lastTie then
+          lastTie = key
+          local names = {}
+          for _, e in ipairs(Bids_Submitted) do
+            if e.roll ~= nil and R.RollValue(e.roll) == tieTop then names[#names + 1] = e.player end
+          end
+          CommDKP:Print((L["ROLLTIE"]):format(tieTop, table.concat(names, ", ")))
+        end
+      else
+        lastTie = nil
+      end
+    end
     local muted = MutedHex() -- AD-22.8.3: read once per refresh (BR-084.3)
     -- AD-24.3.3 (BR-17.5): remember which bidder row (if any) owns an open tooltip BEFORE the rows are hidden/repainted.
     local tipRow
@@ -1389,14 +1461,18 @@ function CommDKP:BidScrollFrame_Update()
             row.Strings[1]:SetText(entry.player.." "..muted.."("..rank..")|r")
             row.Strings[1]:SetTextColor(c.r, c.g, c.b, 1)
             row.Strings[1].rowCounter:SetText(index)
-            if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
+            row.Strings[2]:SetTextColor(1, 1, 1, 1)
+            if isRoll then
+              local minRoll, maxRoll = R.Range(core.DB.modes.rolls, playerDKP)   -- D-39.D
+              row.Strings[2]:SetText(tostring(entry.roll or "")..(entry.range or ""))
+              row.Strings[3]:SetText(minRoll.."-"..maxRoll)
+              if tieN and tieN >= 2 and entry.roll ~= nil and R.RollValue(entry.roll) == tieTop then
+                local g = core.Palette and core.Palette.gold
+                if g then row.Strings[2]:SetTextColor(g[1], g[2], g[3], g[4] or 1) end
+              end
+            elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
               row.Strings[2]:SetText(entry.bid)
               row.Strings[3]:SetText(CommDKP_round(playerDKP, core.DB.modes.rounding))
-            elseif mode == "Roll Based Bidding" then
-              local minRoll, maxRoll = CommDKP.RollRules.Range(core.DB.modes.rolls, playerDKP)   -- D-39.D
-
-              row.Strings[2]:SetText(entry.roll..entry.range)
-              row.Strings[3]:SetText(minRoll.."-"..maxRoll)
             elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
               row.Strings[3]:SetText(CommDKP_round(entry.dkp, core.DB.modes.rounding))
             end
@@ -1887,26 +1963,8 @@ function CommDKP:CreateBidWindow()
     headerButtons.bid:SetPoint("LEFT", headerButtons.player, "RIGHT", 0, 0)
     headerButtons.dkp:SetPoint("LEFT", headerButtons.bid, "RIGHT", 0, 0)
 
-    for k, v in pairs(headerButtons) do
+    for _, v in pairs(headerButtons) do
       v:SetHighlightTexture("Interface\\BUTTONS\\BlueGrad64_faded.blp");
-      if k == "player" then
-        if mode == "Minimum Bid Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-          v:SetSize((width/2)-1, height)
-        elseif mode == "Static Item Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-          v:SetSize((width*0.75)-1, height)
-        end
-      else
-        if mode == "Minimum Bid Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-          v:SetSize((width/4)-1, height)
-        elseif mode == "Static Item Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-          if k == "bid" then
-            v:Hide()
-          else
-            v:SetSize((width/4)-1, height)
-          end
-        end
-
-      end
     end
 
     headerButtons.player.t = W.CreateText(headerButtons.player, "label", L["PLAYER"], "LEFT")
@@ -1915,24 +1973,11 @@ function CommDKP:CreateBidWindow()
     headerButtons.bid.t = W.CreateText(headerButtons.bid, "label", nil, "CENTER")
     headerButtons.bid.t:SetPoint("CENTER", headerButtons.bid, "CENTER", 0, 0);
 
-    if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-      headerButtons.bid.t:SetText(L["BID"]);
-    elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-      headerButtons.bid.t:Hide();
-    elseif mode == "Roll Based Bidding" then
-      headerButtons.bid.t:SetText(L["PLAYERROLL"])
-    end
-
     headerButtons.dkp.t = W.CreateText(headerButtons.dkp, "label", nil, "CENTER")
     headerButtons.dkp.t:SetPoint("CENTER", headerButtons.dkp, "CENTER", 0, 0);
 
-    if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-      headerButtons.dkp.t:SetText(L["TOTALDKP"]);
-    elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-      headerButtons.dkp.t:SetText(L["DKP"]);
-    elseif mode == "Roll Based Bidding" then
-      headerButtons.dkp.t:SetText(L["EXPECTEDROLL"])
-    end
+    f.BidHeaderButtons = headerButtons
+    ApplyBidHeaders(f)                                 -- AD-45 §6.6
 
       ------------------------------------
       --  AWARD ITEM (Bids card footer: 38 px bg2 band, 1 px line rule)

@@ -3,6 +3,18 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0-beta.2] - 2026-12-06
+
+This is a small follow-up to the Zero Sum Roll beta. It only changes one tooltip, so there is nothing new to set up.
+
+### Fixed
+
+- **Roll Sub Mode tooltip.** The tooltip on the Roll Sub Mode dropdown in DKP Modes now describes what the choices actually do. It used to show the Item Cost Types text (Integer and Percent) by mistake.
+  - **Default** uses the Roll Settings you set below it: Minimum Roll, Maximum Roll, Use Percentage for Rolls and Add to Max Roll.
+  - **Ni Karma** is a legacy preset carried over from classic CommunityDKP. Its `Max Karma to add` value is still saved so older setups keep working, but it does not change how rolls are resolved in this version.
+
+---
+
 ## [1.2.0-beta.1] - 2026-12-06
 
 This is a beta test release for Zero Sum Roll. It is meant for officers and raiders who want to try roll-based auctions under Zero Sum. Please report anything odd, and include the BugSack text if you get a Lua error.

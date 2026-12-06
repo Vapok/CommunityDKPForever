@@ -3,7 +3,7 @@
 ## Title: |cff9900ffCommunity|r |cff595959DKP|r |cffffd100Forever|r
 ## Author: Vapok-BloodsailBuccaneers
 ## Notes: Feature-rich DKP Management Tool
-## Version: 1.1.0
+## Version: 1.1.1
 ## IconTexture: Interface\AddOns\CommunityDKPForever\Media\Textures\cdkp-medallion
 ## X-Curse-Project-ID: 1832318
 ## DefaultState: enabled

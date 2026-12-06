@@ -39,6 +39,7 @@ Modules/Sync.lua
 Modules/comm.lua
 Modules/CommGate.lua
 Modules/Standby.lua
+Modules/RollRules.lua
 Modules/Bidding.lua
 CommunityDKP.lua
 Modules/PRM/GuildState.lua

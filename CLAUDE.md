@@ -10,6 +10,12 @@ Addon-specific domain rules and architecture invariants for **CommunityDKP Forev
 - **In-Game Self-Test**: `/dkp test` (or `/commdkp test`; there is no `/cdkp`). Guild-Leader-only, not listed in `/dkp help` (`Modules/SelfTest.lua`).
 - **Icon Texture**: `Interface\AddOns\CommunityDKPForever\Media\Textures\cdkp-medallion`
 
+## Tickets & Specs Locations
+- **Open work**: new tickets go in `../Harness/projects/CommunityDKPForever/tickets/backlog.md` (ticket index: `../Harness/projects/CommunityDKPForever/tickets/INDEX.md`).
+- **Shipped tickets**: `../Harness/projects/CommunityDKPForever/tickets/archive/v1_0_0_backlog.md` and `../Harness/projects/CommunityDKPForever/tickets/archive/v1_1_0_backlog.md` (the full pre-split snapshot is `../Harness/projects/CommunityDKPForever/tickets/archive/INDEX_v1_1_0_snapshot.md`).
+- **Active specs**: `../Harness/projects/CommunityDKPForever/specs/` (index: `../Harness/projects/CommunityDKPForever/specs/INDEX.md`).
+- **Shipped specs**: `../Harness/projects/CommunityDKPForever/specs/archive/v1_0_0/` and `../Harness/projects/CommunityDKPForever/specs/archive/v1_1_0/`.
+
 ## Module Map
 Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, and the order matters (see each file header). Libraries load via `embeds.xml`.
 
@@ -55,15 +61,15 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 - Permissions go through `CommDKP:CanManage(action, who, ctx)` (`Roles.lua`); every DKP commit goes through `CommDKP:GateCommit` (`Gate.lua`).
 - Wire prefixes are only `CDKPF-Ctl`, `CDKPF-Op`, `CDKPF-Sync`, `CDKPF-Raid` (`Wire.PREFIXES`).
 - `PRM.SwitchContext` (`Context.lua`) is wrapped by `Raid.lua`, and `CommDKP:SetUIMode` (`ContextBar.lua`) by `TeamTab.lua`: check both when changing either.
-- Design specs: `../Harness/projects/CommunityDKPForever/specs/` (`INDEX.md`, `ad37`..`ad44`).
+- Design specs: `../Harness/projects/CommunityDKPForever/specs/archive/v1_1_0/` (`ad37_cdkp031_prm_foundations.md` through `ad44_cdkp038_manage_tab_dkp_rules.md`; index: `../Harness/projects/CommunityDKPForever/specs/INDEX.md`).
 - Keep PRM code strictly isolated from legacy GM wire protocols:
   - Never reference legacy GM comm prefixes (`CommDKP*` / `CDKP*` outside `CDKPF-*`, `CDKP_PRM_*` popups, and `CommDKP_Team*` dialog frame names) inside `Modules/PRM/`.
   - Never call `SendAddonMessage*` directly inside `Modules/PRM/`; route all sends through `CommGate` / `Sync`.
 
 ## QA & Tests
-- Static QA: `python3 ../Harness/tools/wow_qa.py --addon CommunityDKPForever` (addon rules: `tests/qa_rules.py`). It does not run the Lua suites.
+- Static QA: `python3 ../Harness/tools/wow_qa.py --addon CommunityDKPForever` (addon rules: `../Harness/projects/CommunityDKPForever/tests/qa_rules.py`). It does not run the Lua suites.
 - Headless suites live in `../Harness/projects/CommunityDKPForever/tests/`: the files listed in `addon.harness.json` `test_suites` (`lua5.1 <suite> "$PWD"`).
-- Multi-client PRM simulator: `lua5.1 <tests>/sim/run.lua [--scenario <name>] "$PWD"` (see `sim/README.md`). Not in `test_suites`: a full run is very long. Use `lua5.1`; under `luajit` the golden-wire (7a) checks fail.
+- Multi-client PRM simulator: `lua5.1 ../Harness/projects/CommunityDKPForever/tests/sim/run.lua [--scenario <name>] "$PWD"` (see `../Harness/projects/CommunityDKPForever/tests/sim/README.md`). Not in `test_suites`: a full run is very long. Use `lua5.1`; under `luajit` the golden-wire (7a) checks fail.
 
 ## Documentation & Release Notes
 - Repo-only files (`addon.harness.json`, `CLAUDE.md`, `.pkgmeta`, `.git*`) stay committed but never ship: keep exclusions in `.pkgmeta` (`ignore:`), `.gitattributes` (`export-ignore`), and the `rsync` step of `.github/workflows/release.yml` (`package_release.py` has its own list).
@@ -72,7 +78,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 - Keep `../Harness/projects/CommunityDKPForever/releases/CURSEFORGE_DESCRIPTION.html` in sync when `README.md` changes (no `#anchor` links or TOC).
 
 ## Release Checklist (Version Sites & Commands)
-**Gate:** no packaging or publishing until Vapok has approved Human Gate 2 (`../Harness/projects/CommunityDKPForever/tickets/INDEX.md`, `specs/gate2_*.md`, or `state.json`) and `doc-editor` has updated `CHANGELOG.md` and `README.md`.
+**Gate:** no packaging or publishing until Vapok has approved Human Gate 2 (`../Harness/projects/CommunityDKPForever/tickets/INDEX.md`, `../Harness/projects/CommunityDKPForever/specs/archive/v1_1_0/gate2_v1_1_checklist.md`, or `../Harness/projects/CommunityDKPForever/state.json`) and `doc-editor` has updated `CHANGELOG.md` and `README.md`.
 
 **Version sites (bump together in one pass, same `X.Y.Z` everywhere):**
 1. `CommunityDKPForever.toc`: `## Version: X.Y.Z`

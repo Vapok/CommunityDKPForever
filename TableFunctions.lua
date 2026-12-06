@@ -973,6 +973,7 @@ local function CreateRow(parent, id) -- Create 3 buttons for each row in the lis
 				-- D-39.E: always created, so a mode switch without /reload cannot hit a nil index
 				f.DKPInfo[i].rollrange = W.CreateText(f, "caption", nil, "CENTER", "textMuted");
 				f.DKPInfo[i].rollrange:SetPoint("CENTER", 115, 0);
+				f.DKPInfo[i].rollrange:Hide()  -- D-40.1: hidden until a roll mode is active (AC-34.1 parity with v1.0.0)
 
 				f.DKPInfo[i].adjustedArrow = f:CreateTexture(nil, "OVERLAY", nil, -8);
 				f.DKPInfo[i].adjustedArrow:SetPoint("RIGHT", f, "RIGHT", -10, 0);
@@ -1104,11 +1105,14 @@ function CommDKP:DKPTable_Update()
 			end        
 			row.DKPInfo[3].adjusted:SetText("("..CommDKP_round(CheckAdjusted, core.DB.modes.rounding)..")");
 
+			local rr = row.DKPInfo[3].rollrange
 			if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
 				local lo, hi = CommDKP.RollRules.Range(core.DB.modes.rolls, core.WorkingTable[index].dkp)   -- D-39.D/E
-				row.DKPInfo[3].rollrange:SetText("("..lo.."-"..hi..")")
-			elseif row.DKPInfo[3].rollrange then
-				row.DKPInfo[3].rollrange:SetText("")
+				rr:SetText("("..lo.."-"..hi..")")
+				rr:Show()  -- D-40.1
+			else
+				rr:SetText("")
+				rr:Hide()  -- D-40.1
 			end
 
 			local a = CommDKP:Table_Search(core.SelectedData, core.WorkingTable[index].player);  -- searches selectedData for the player name indexed.
@@ -1152,7 +1156,7 @@ function CommDKP:DKPTable_Update()
 		CommDKP.DKPTable.Rows[1].DKPInfo[3]:SetText("")
 		CommDKP.DKPTable.Rows[1].DKPInfo[3].adjusted:SetText("")
 		CommDKP.DKPTable.Rows[1].DKPInfo[3].adjustedArrow:SetTexture(nil)
-		if CommDKP.DKPTable.Rows[1].DKPInfo[3].rollrange then CommDKP.DKPTable.Rows[1].DKPInfo[3].rollrange:SetText("") end
+		local rr = CommDKP.DKPTable.Rows[1].DKPInfo[3].rollrange; if rr then rr:SetText(""); rr:Hide() end
 		CommDKP.DKPTable.Rows[1]:SetScript("OnEnter", nil)
 		CommDKP.DKPTable.Rows[1]:SetScript("OnMouseDown", function()
 			CommDKP_RestoreFilterOptions() 		-- restores filter selections to default on click.

@@ -128,36 +128,17 @@ local function SortBidTable()
       elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
         return a["dkp"] > b["dkp"]
       elseif mode == "Roll Based Bidding" then
-        return a["roll"] > b["roll"]
+        return CommDKP.RollRules.CompareEntries(a, b)
       end
     end)
 end
 
+-- D-39.C/D: returns lo, hi from the shared RollRules.Range, or nil when the player is not on the roster.
 local function RollMinMax_Get()
-  local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), CommDKP:GetPlayerName())
-  local minRoll;
-  local maxRoll;
-
-  if core.DB.modes.rolls.UsePerc then
-    if core.DB.modes.rolls.min == 0 or core.DB.modes.rolls.min == 1 then
-      minRoll = 1;
-    else
-      minRoll = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp * (core.DB.modes.rolls.min / 100);
-    end
-    maxRoll = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp * (core.DB.modes.rolls.max / 100) + core.DB.modes.rolls.AddToMax;
-  elseif not core.DB.modes.rolls.UsePerc then
-    minRoll = core.DB.modes.rolls.min;
-
-    if core.DB.modes.rolls.max == 0 then
-      maxRoll = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp + core.DB.modes.rolls.AddToMax;
-    else
-      maxRoll = core.DB.modes.rolls.max + core.DB.modes.rolls.AddToMax;
-    end
-  end
-  if tonumber(minRoll) < 1 then minRoll = 1 end
-  if tonumber(maxRoll) < 1 then maxRoll = 1 end
-
-  return minRoll, maxRoll;
+  local tbl = CommDKP:GetTable(CommDKP_DKPTable, true)
+  local search = CommDKP:Table_Search(tbl, CommDKP:GetPlayerName())
+  if not search or not search[1] or not tbl[search[1][1]] then return nil end
+  return CommDKP.RollRules.Range(core.DB.modes.rolls, tbl[search[1][1]].dkp)
 end
 
 local function UpdateBidderWindow()
@@ -279,30 +260,10 @@ function CommDKP_BidInterface_Update()
               row.Strings[2]:SetText(entry.bid)
               row.Strings[3]:SetText(CommDKP_round(playerDKP, core.DB.modes.rounding))
             elseif mode == "Roll Based Bidding" then
-              local minRoll;
-              local maxRoll;
-
-              if core.DB.modes.rolls.UsePerc then
-                if core.DB.modes.rolls.min == 0 or core.DB.modes.rolls.min == 1 then
-                  minRoll = 1;
-                else
-                  minRoll = playerDKP * (core.DB.modes.rolls.min / 100);
-                end
-                maxRoll = playerDKP * (core.DB.modes.rolls.max / 100) + core.DB.modes.rolls.AddToMax;
-              elseif not core.DB.modes.rolls.UsePerc then
-                minRoll = core.DB.modes.rolls.min;
-
-                if core.DB.modes.rolls.max == 0 then
-                  maxRoll = playerDKP + core.DB.modes.rolls.AddToMax;
-                else
-                  maxRoll = core.DB.modes.rolls.max + core.DB.modes.rolls.AddToMax;
-                end
-              end
-              if tonumber(minRoll) < 1 then minRoll = 1 end
-              if tonumber(maxRoll) < 1 then maxRoll = 1 end
+              local minRoll, maxRoll = CommDKP.RollRules.Range(core.DB.modes.rolls, playerDKP)
 
               row.Strings[2]:SetText(entry.roll..entry.range)
-              row.Strings[3]:SetText(math.floor(minRoll).."-"..math.floor(maxRoll))
+              row.Strings[3]:SetText(minRoll.."-"..maxRoll)
             elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
               row.Strings[3]:SetText(CommDKP_round(entry.dkp, core.DB.modes.rounding))
             end
@@ -527,6 +488,10 @@ function CommDKP:CurrItem_Set(item, value, icon, value2)
   elseif core.DB.modes.mode == "Roll Based Bidding" then
     core.BidInterface.SubmitBid:SetScript("OnClick", function()
       local min, max = RollMinMax_Get()
+      if not min then
+        print(L["NAMENOTFOUND"])   -- D-39.C: not on the roster; never call RandomRoll
+        return
+      end
 
       RandomRoll(min, max);
     end)

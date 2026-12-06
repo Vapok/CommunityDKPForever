@@ -17,9 +17,12 @@ local function ReadRollBoxes(f, rolls)
 end
 
 local function RollsInvalid(rolls)
-	return (rolls.min > rolls.max and rolls.max ~= 0 and rolls.UserPerc == false)
-		or (rolls.UsePerc and (rolls.min < 0 or rolls.max > 100 or rolls.min > rolls.max))
+	if rolls.UsePerc then
+		return rolls.min < 0 or rolls.max > 100 or rolls.min > rolls.max
+	end
+	return rolls.min > rolls.max and rolls.max ~= 0
 end
+CommDKP.RollsInvalid = RollsInvalid
 
 -- AD-44 §5.4: the window is moving off teamId while open. Its roll boxes still show that team, so they are written
 -- back there before the record. A switch cannot be refused here, so invalid roll bounds give way to the recorded ones.
@@ -29,7 +32,7 @@ local function RecordLeftTeam(f, teamId)
 	if not (ctx and CommDKP:CanManage("settings.edit", nil, ctx)) then return end
 	PRM:WithContext(ctx, function()
 		local rolls = core.DB.modes.rolls
-		local typed = { UsePerc = rolls.UsePerc, UserPerc = rolls.UserPerc }
+		local typed = { UsePerc = rolls.UsePerc }
 		ReadRollBoxes(f, typed)
 		if not RollsInvalid(typed) then
 			ReadRollBoxes(f, rolls)

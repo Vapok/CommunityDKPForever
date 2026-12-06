@@ -970,10 +970,9 @@ local function CreateRow(parent, id) -- Create 3 buttons for each row in the lis
 				f.DKPInfo[i].adjusted = W.CreateText(f, "caption", nil, "LEFT", "textMuted");
 				f.DKPInfo[i].adjusted:SetPoint("LEFT", f.DKPInfo[3], "RIGHT", 3, 0);
 
-				if core.DB.modes.mode == "Roll Based Bidding" then
-					f.DKPInfo[i].rollrange = W.CreateText(f, "caption", nil, "CENTER", "textMuted");
-					f.DKPInfo[i].rollrange:SetPoint("CENTER", 115, 0);
-				end
+				-- D-39.E: always created, so a mode switch without /reload cannot hit a nil index
+				f.DKPInfo[i].rollrange = W.CreateText(f, "caption", nil, "CENTER", "textMuted");
+				f.DKPInfo[i].rollrange:SetPoint("CENTER", 115, 0);
 
 				f.DKPInfo[i].adjustedArrow = f:CreateTexture(nil, "OVERLAY", nil, -8);
 				f.DKPInfo[i].adjustedArrow:SetPoint("RIGHT", f, "RIGHT", -10, 0);
@@ -1105,34 +1104,9 @@ function CommDKP:DKPTable_Update()
 			end        
 			row.DKPInfo[3].adjusted:SetText("("..CommDKP_round(CheckAdjusted, core.DB.modes.rounding)..")");
 
-			if core.DB.modes.mode == "Roll Based Bidding" then
-				local minimum;
-				local maximum;
-
-				if core.DB.modes.rolls.UsePerc then
-					if core.DB.modes.rolls.min == 0 or core.DB.modes.rolls.min == 1 then
-							minimum = 1;
-					else
-						minimum = core.WorkingTable[index].dkp * (core.DB.modes.rolls.min / 100);
-					end
-					maximum = core.WorkingTable[index].dkp * (core.DB.modes.rolls.max / 100) + core.DB.modes.rolls.AddToMax;
-				elseif not core.DB.modes.rolls.UsePerc then
-					minimum = core.DB.modes.rolls.min;
-
-					if core.DB.modes.rolls.max == 0 then
-						maximum = core.WorkingTable[index].dkp + core.DB.modes.rolls.AddToMax;
-					else
-						maximum = core.DB.modes.rolls.max + core.DB.modes.rolls.AddToMax;
-					end
-				end
-				if maximum < 1 then maximum = 1 end
-				if minimum < 1 then minimum = 1 end        
-
-				if minimum > maximum then
-					row.DKPInfo[3].rollrange:SetText("(0-0)")
-				else
-					row.DKPInfo[3].rollrange:SetText("("..math.floor(minimum).."-"..math.floor(maximum)..")")
-				end
+			if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
+				local lo, hi = CommDKP.RollRules.Range(core.DB.modes.rolls, core.WorkingTable[index].dkp)   -- D-39.D/E
+				row.DKPInfo[3].rollrange:SetText("("..lo.."-"..hi..")")
 			elseif row.DKPInfo[3].rollrange then
 				row.DKPInfo[3].rollrange:SetText("")
 			end

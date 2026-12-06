@@ -3,6 +3,23 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-06
+
+Version 1.1.1 is a bug-fix update for Roll Based Bidding. There are no new features and no changes to your saved data. Your existing settings and history carry over as they are.
+
+### Fixed
+
+- **Roll numbers sort correctly.** Rolls are now compared as numbers, not text. Before, a `9` could sort above a `45` or a `100`. The Officer Bidding window, the Raider Bid window, the "new highest roll" chat message and the Loot History roll tooltip all use the right order now.
+- **Only a real new high roll gets announced.** The "new highest roll" message fires only when a roll beats the current top roll.
+- **No errors for players who aren't on the roster.** If someone who isn't on the active DKP roster uses `/random` or clicks **Roll** under percentage-based or balance-based settings (`Max Roll = 0`), they get a clean "name not found" notice. The Lua error is gone.
+- **One roll range everywhere.** The `!dkp` reply, the roll range shown on the roster, the bid windows and the range enforced on `/random` now all come from the same calculation. What the addon tells a player is the range they actually roll in.
+- **Roll range shows up when you switch modes.** Switching into or out of Roll Based Bidding no longer throws a Lua error on the roster roll-range column. You don't need a `/reload` anymore.
+- **Roll Settings validation works.** A fixed range where the minimum is higher than the maximum is now rejected when you Save or Broadcast. A maximum of `0` still means "roll against balance" and stays valid.
+
+> **Heads up for officers:** If you saved a fixed roll range with a minimum above the maximum in 1.1.0, the addon will ask you to fix it the next time you close DKP Modes or click Broadcast Settings. Your saved range keeps working until then, but the addon will not save or broadcast it in its invalid form.
+
+---
+
 ## [1.1.0] - 2026-12-05
 
 Version 1.1.0 adds **Community Teams**, a way to run DKP for any group you put together yourself. Guild Mode works the same as before.

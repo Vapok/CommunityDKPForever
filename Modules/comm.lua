@@ -1166,7 +1166,7 @@ end
 
 
 function CommDKP:CommandReceived(commObject, sender)
-  local command, arg1, arg2, arg3, arg4 = strsplit("#", commObject.Data);
+  local command, arg1, arg2, arg3, arg4, arg5 = strsplit("#", commObject.Data);
   if not CommDKP:IsSelf(sender) then
     if command == "StartTimer" then
       CommDKP:StartTimer(arg1, arg2)
@@ -1201,7 +1201,7 @@ function CommDKP:CommandReceived(commObject, sender)
         CommDKP:BidInterface_Toggle()
       end
 
-      CommDKP:CurrItem_Set(arg1, arg2, arg3, arg4)  -- populates bid window
+      CommDKP:CurrItem_Set(arg1, arg2, arg3, arg4, arg5)  -- populates bid window (arg5 = optional "R" roll marker, AD-45 §3.3.4)
     end
   end
 end
@@ -1784,7 +1784,9 @@ end
 ----------
 
 function CommDKP:DKPModesReceived(commObject)
-  if (core.DB.modes.mode ~= commObject.Data[1].mode) or (core.DB.modes.MaxBehavior ~= commObject.Data[1].MaxBehavior) then
+  local RR = CommDKP.RollRules
+  if (core.DB.modes.mode ~= commObject.Data[1].mode) or (core.DB.modes.MaxBehavior ~= commObject.Data[1].MaxBehavior)
+     or (RR and RR.BidStyle(core.DB.modes) ~= RR.BidStyle(commObject.Data[1])) then   -- AD-45 §3.3.3 (D-39.E)
     CommDKP:Print(L["RECOMMENDRELOAD"])
   end
   core.DB.modes = commObject.Data[1]

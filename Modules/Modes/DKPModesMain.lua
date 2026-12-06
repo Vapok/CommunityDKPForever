@@ -175,7 +175,8 @@ function CommDKP:DKPModes_Main()
       f.DKPModesMain.ModeDescription:SetText(ZeroSumDescription)
       f.DKPModesMain.SubZeroBidding:Hide()
       f.DKPModesMain.AllowNegativeBidders:Hide()
-      f.DKPModesMain.RollContainer:Hide()
+      f.DKPModesMain.RollContainer:SetShown(CommDKP.RollRules.IsRollCapture(core.DB.modes))   -- AD-45 §7.1
+      if f.DKPModesMain.RefreshRollNote then f.DKPModesMain.RefreshRollNote() end
       f.DKPModesMain.ItemCostHeader:Hide();
       DD:UIDropDownMenu_SetText(f.DKPModesMain.ItemCostDropDown, "Integer")
       f.DKPModesMain.ItemCostDropDown:Hide();
@@ -201,6 +202,7 @@ function CommDKP:DKPModes_Main()
         f.DKPModesMain.AllowNegativeBidders:Show()
       end
     end
+    if f.DKPModesMain.RefreshRollNote then f.DKPModesMain.RefreshRollNote() end   -- AD-45 §5.3 (hidden outside Zero Sum Roll)
     if f.DKPModesMain.LayoutModesMain then f.DKPModesMain.LayoutModesMain() end   -- AD-21.2 (BR-14.1.3)
 
     if CurMode == "Minimum Bid Values" then
@@ -546,23 +548,37 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
     
   local BidType = DD:UIDropDownMenu_CreateInfo()
     BidType.func = self.SetValue
-    BidType.text, BidType.arg1, BidType.checked, BidType.isNotRadio = L["STATIC"], "Static", "Static" == core.DB.modes.ZeroSumBidType, false
+    local isRollZS = CommDKP.RollRules.IsZeroSumRoll(core.DB.modes)
+    BidType.text, BidType.arg1, BidType.checked, BidType.isNotRadio = L["STATIC"], "Static", ("Static" == core.DB.modes.ZeroSumBidType and not isRollZS), false
     DD:UIDropDownMenu_AddButton(BidType)
     BidType.text, BidType.arg1, BidType.checked, BidType.isNotRadio = L["MINIMUMBID"], "Minimum Bid", "Minimum Bid" == core.DB.modes.ZeroSumBidType, false
+    DD:UIDropDownMenu_AddButton(BidType)
+    BidType.text, BidType.arg1, BidType.checked, BidType.isNotRadio = L["ROLL"], "Roll", isRollZS, false
     DD:UIDropDownMenu_AddButton(BidType)
   end)
 
   f.DKPModesMain.ZeroSumType:SetPoint("TOPLEFT", bidBody, "TOPLEFT", COL2, -22)
   DD:UIDropDownMenu_SetWidth(f.DKPModesMain.ZeroSumType, FIELD_W)
-  DD:UIDropDownMenu_SetText(f.DKPModesMain.ZeroSumType, core.DB.modes.ZeroSumBidType)
+  DD:UIDropDownMenu_SetText(f.DKPModesMain.ZeroSumType,
+    CommDKP.RollRules.IsZeroSumRoll(core.DB.modes) and L["ROLL"]
+    or (core.DB.modes.ZeroSumBidType == "Minimum Bid" and L["MINIMUMBID"] or L["STATIC"]))
 
   -- Dropdown Menu Function
   function f.DKPModesMain.ZeroSumType:SetValue(newValue)
-    core.DB.modes.ZeroSumBidType = newValue;
+    -- AD-45 §3.2: Roll is stored as Static + ZeroSumRoll = true; the key is true or absent, never false.
+    local isRoll = (newValue == "Roll")
+    if isRoll then
+      core.DB.modes.ZeroSumBidType = "Static"
+      core.DB.modes.ZeroSumRoll = true
+      newValue = "Static"
+    else
+      core.DB.modes.ZeroSumBidType = newValue
+      core.DB.modes.ZeroSumRoll = nil
+    end
     if newValue == "Static" then
       f.DKPModesMain.CostSelection:Hide();
       f.DKPModesMain.CostSelectionHeader:Hide();
-      newValue = L["STATIC"]
+      newValue = isRoll and L["ROLL"] or L["STATIC"]
       f.DKPModesMain.SubZeroBidding:Hide()
       f.DKPModesMain.AllowNegativeBidders:Hide()
       f.DKPModesMain.MaxBidBehaviorDropDown:Hide();
@@ -578,7 +594,11 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
       f.DKPModesMain.MaxBidBehaviorHeader:Show();
     end
 
+    f.DKPModesMain.RollContainer:SetShown(isRoll)
+    if f.DKPModesMain.RefreshRollNote then f.DKPModesMain.RefreshRollNote() end
     DD:UIDropDownMenu_SetText(f.DKPModesMain.ZeroSumType, newValue)
+    local relayout = f.DKPModesMain.LayoutModesMain
+    if relayout then relayout() end
     DD:CloseDropDownMenus()
   end
 
@@ -599,6 +619,19 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
     f.DKPModesMain.ZeroSumType:Hide()
     f.DKPModesMain.ZeroSumTypeHeader:Hide();
   end
+
+  -- AD-45 §5.3 / §7.1: fixed-range caption under Zero Sum Roll when the range does not follow the balance.
+  f.DKPModesMain.RollRangeNote = W.CreateText(bidBody, "caption", L["ROLLRANGEFIXEDNOTE"], "LEFT", "textMuted")
+  f.DKPModesMain.RollRangeNote:SetPoint("TOPLEFT", bidBody, "TOPLEFT", COL1, -106)
+  f.DKPModesMain.RollRangeNote:SetWidth(CARD_W - 6 - 2 * W.PAD)
+  f.DKPModesMain.RollRangeNote:SetWordWrap(true)
+  if f.DKPModesMain.RollRangeNote.SetMaxLines then f.DKPModesMain.RollRangeNote:SetMaxLines(2) end
+  -- Read-only visibility refresh (never writes core.DB.modes).
+  function f.DKPModesMain.RefreshRollNote()
+    local R, m = CommDKP.RollRules, core.DB.modes or {}
+    f.DKPModesMain.RollRangeNote:SetShown(R.IsZeroSumRoll(m) and not R.IsBalanceBased(m.rolls))
+  end
+  f.DKPModesMain.RefreshRollNote()
 
   -- Item Cost Value DROPDOWN box 
   f.DKPModesMain.ItemCostDropDown = DD:Create_UIDropDownMenu("CommDKPModeSelectDropDown", costBody);
@@ -750,7 +783,7 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
     f.DKPModesMain.RollContainer:SetPoint("TOPLEFT", f.DKPModesMain.BidCard, "BOTTOMLEFT", 0, -8)
     local rollBody = f.DKPModesMain.RollContainer.Body
     f.DKPModesMain.RollContainer:Hide();
-    if core.DB.modes.mode == "Roll Based Bidding" then
+    if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
       f.DKPModesMain.RollContainer:Show()
     end
 
@@ -1184,6 +1217,17 @@ if core.DB.modes.rolls.maxKarma == nil then
       sf:UpdateRail()
     end
   end
+  -- AD-45 §7.1: roll boxes / UsePerc change the caption's visibility (the existing handlers write the DB first).
+  do
+    local rcn = f.DKPModesMain.RollContainer
+    local function refreshNote() f.DKPModesMain.RefreshRollNote() end
+    for _, box in ipairs({ rcn.rollMin, rcn.rollMax, rcn.AddMax }) do
+      for _, ev in ipairs({ "OnEnterPressed", "OnTabPressed", "OnEscapePressed" }) do
+        if box.HookScript then box:HookScript(ev, refreshNote) end
+      end
+    end
+    if rcn.UsePerc and rcn.UsePerc.HookScript then rcn.UsePerc:HookScript("OnClick", refreshNote) end
+  end
   f.DKPModesMain.LayoutModesMain = LayoutModesMain               -- exposed for H116 and the Gate 2 probe
   LayoutModesMain()
   f.DKPModesMain:HookScript("OnShow", LayoutModesMain)
@@ -1220,7 +1264,8 @@ if core.DB.modes.rolls.maxKarma == nil then
     local mb = m.MaxBehavior
     DD:UIDropDownMenu_SetText(p.MaxBidBehaviorDropDown, (mb == "Max DKP" and L["MAXBIDBEHAVIORMAXDKP"])
       or (mb == "Max Item Value" and L["MAXBIDBEHAVIORMAXITEMVALUE"]) or L["MAXBIDBEHAVIORMIN"])
-    DD:UIDropDownMenu_SetText(p.ZeroSumType, zs == "Static" and L["STATIC"] or L["MINIMUMBID"])
+    DD:UIDropDownMenu_SetText(p.ZeroSumType, CommDKP.RollRules.IsZeroSumRoll(m) and L["ROLL"]
+      or (zs == "Static" and L["STATIC"] or L["MINIMUMBID"]))
     DD:UIDropDownMenu_SetText(p.ChannelsDropDown, L["OPENCHANNELS"])  -- multi-select: checks read core.DB at open
     txt(p.AntiSnipe, m.AntiSnipe)
     p.SubZeroBidding:SetChecked(m.SubZeroBidding == true)
@@ -1243,7 +1288,8 @@ if core.DB.modes.rolls.maxKarma == nil then
     local szHidden = cv == "Percent" or zsStatic
     vis(p.SubZeroBidding, not szHidden)
     vis(p.AllowNegativeBidders, not (szHidden or m.SubZeroBidding == false))
-    vis(rc, isRoll)
+    vis(rc, CommDKP.RollRules.IsRollCapture(m))                      -- AD-45 §7.1
+    if p.RefreshRollNote then p.RefreshRollNote() end
     local karma = m.RollMode == "Ni Karma"
     vis(rc.UsePerc, not karma); vis(rc.UsePerc.text, not karma); vis(rc.AddMax, not karma); vis(rc.AddMax.Header, not karma)
     vis(rc.maxKarma, karma); vis(rc.maxKarma.Header, karma)

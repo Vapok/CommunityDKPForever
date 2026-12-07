@@ -171,9 +171,13 @@ function CommDKP:ApplyOptionsContext()
   end
 
   for _, control in ipairs({ tab4.AwardCard, tab4.DefaultMinBids, tab4.BroadcastMinBids, tab4.bidTimerSlider,
-    tab4.bidTimerHeader, tab4.bidTimer, tab4.ModesButton, tab4.AutoAwardLootCheckbox, tab4.SuppressTells,
+    tab4.bidTimerHeader, tab4.bidTimer, tab4.AutoAwardLootCheckbox, tab4.SuppressTells,
     tab4.DecreaseDisenchantCheckbox }) do
     control:SetShown(edit)
+  end
+  if tab4.ModesButton then                      -- CDKP-045 (AD-49 §3.3): always visible; disabled + tooltip for non-officers
+    tab4.ModesButton:SetEnabled(edit and true or false)
+    W.PaintButton(tab4.ModesButton)
   end
   tab4.DefaultMaxBids:SetShown(showMax)
   tab4.BroadcastMaxBids:SetShown(showMax)
@@ -435,6 +439,35 @@ function CommDKP:Options()
     return tab4.GeneralCard.Body
   end
 
+  -- CDKP-045 (AD-49 §3): "Shared rules vs Only-you options" explainer, first card of the stack, visible to everyone.
+  -- It is not in ApplyOptionsContext's SetShown(edit) list. ModesButton is re-parented into its header further down.
+  local rulesBody
+  tab4.RulesBanner, rulesBody = NextCard("rules", L.OPTIONS_RULES_TITLE, 90)
+  do
+    local textW = OPT_CARD_W - 2 * W.PAD
+    local function Row(kind, text, prev)
+      local badge = SD.CreateBadge(tab4.RulesBanner, kind)
+      badge:SetParent(rulesBody)
+      badge:ClearAllPoints()
+      if prev then badge:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, -8) else badge:SetPoint("TOPLEFT", rulesBody, "TOPLEFT", W.PAD, -8) end
+      local fs = W.CreateText(rulesBody, "caption", text, "LEFT")
+      fs:SetPoint("LEFT", badge, "RIGHT", 8, 0)
+      fs:SetWidth(textW - badge:GetWidth() - 8)
+      fs:SetWordWrap(true)
+      local h = math.max(16, (fs.GetStringHeight and fs:GetStringHeight()) or 16)
+      return badge, fs, h
+    end
+    local b1, _, h1 = Row("shared", L.OPTIONS_RULES_SHARED)
+    local b2, _, h2 = Row("personal", L.OPTIONS_RULES_PERSONAL, b1)
+    b1.cdkpRowH, b2.cdkpRowH = h1, h2
+    local extra = math.max(0, h1 - 16) + math.max(0, h2 - 16)
+    local rulesH = math.min(112, math.max(90, 26 + 8 + 16 + 8 + 16 + 10 + extra))
+    tab4.RulesBanner:SetHeight(rulesH)
+    stack[#stack].h = rulesH
+    stackY = stackY + (rulesH - 90)
+    tab4.RulesBadges = { b1, b2 }
+  end
+
   -- AD-20.3.1 (CDKP-013b, BR-13.3.1): the Actions card is created first so it sits at the pane top (y = 0).
   -- Its buttons are created further down and re-parented into it by ActionSlot(), so creation order is irrelevant.
   local actBody
@@ -507,13 +540,24 @@ function CommDKP:Options()
 
     -- Modes Button
     CommDKP.ConfigTab4.ModesButton = self:CreateButton("TOPRIGHT", CommDKP.ConfigTab4, "TOPRIGHT", -40, -20, L["DKPMODES"]);
-    CommDKP.ConfigTab4.ModesButton:SetSize(OPT_BTN_W, W.H)
-    CommDKP.ConfigTab4.ModesButton:SetScript("OnClick", function()
+    local mb = CommDKP.ConfigTab4.ModesButton
+    mb:SetParent(tab4.RulesBanner.Header)                                   -- CDKP-045 (AD-49 §3.3): the banner's button
+    mb:ClearAllPoints()
+    mb:SetPoint("RIGHT", tab4.RulesBanner.Header, "RIGHT", -8, 0)
+    mb:SetSize(156, W.H)
+    mb:SetText(L.OPTIONS_OPEN_MODES)
+    W.StyleButton(mb, "normal")
+    mb:SetScript("OnClick", function()
       if not CommDKP:CanManage("settings.edit") then return end            -- AD-20.2.5 (PM-13.3): click-time officer gate
-      CommDKP:ToggleDKPModesWindow()
+      CommDKP.LootStrip.OpenModes()                                        -- INV-49.2: focus-or-open, one window
     end);
-    CommDKP.ConfigTab4.ModesButton:SetScript("OnEnter", function(self)
+    mb:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      if not CommDKP:CanManage("settings.edit") then                       -- AD-49 §3.3: disabled button explains itself
+        GameTooltip:SetText(L.LOOTRULES_OFFICERS_ONLY, 0.73, 0.65, 0.54, 1, true)
+        GameTooltip:Show()
+        return
+      end
       GameTooltip:SetText(L["DKPMODES"], 0.25, 0.75, 0.90, 1, true)
       GameTooltip:AddLine(L["DKPMODESTTDESC2"], 1.0, 1.0, 1.0, true);
       if not (CommDKP.PRM and CommDKP.PRM.routing) then                    -- AD-44 §1.4 #4: Guild Mode only
@@ -521,7 +565,7 @@ function CommDKP:Options()
       end
       GameTooltip:Show()
     end)
-    CommDKP.ConfigTab4.ModesButton:SetScript("OnLeave", function()
+    mb:SetScript("OnLeave", function()
     GameTooltip:Hide()
     end)
     CommDKP.ConfigTab4.default[1]:SetText(core.DB.DKPBonus.OnTimeBonus)
@@ -1398,7 +1442,6 @@ function CommDKP:Options()
     end)
 
   -- Actions card (created at the top of the pane, AD-20.3.1): 3 equal buttons; Save lives in the sticky footer (AD-47 §5.4)
-  ActionSlot(CommDKP.ConfigTab4.ModesButton, 1)
 
   -- Chatframe Selection 
   CommDKP.ConfigTab4.ChatFrame = DD:Create_UIDropDownMenu("CommDKPChatFrameSelectDropDown", GenBody());
@@ -1435,7 +1478,7 @@ function CommDKP:Options()
   -- Position Bid Timer Button
   CommDKP.ConfigTab4.moveTimer = self:CreateButton("BOTTOMRIGHT", CommDKP.ConfigTab4, "BOTTOMRIGHT", -50, 30, L["MOVEBIDTIMER"]);
   CommDKP.ConfigTab4.moveTimer:ClearAllPoints();
-  ActionSlot(CommDKP.ConfigTab4.moveTimer, 2)
+  ActionSlot(CommDKP.ConfigTab4.moveTimer, 1)
 
   CommDKP.ConfigTab4.moveTimer:SetScript("OnClick", function()
     if moveTimerToggle == 0 then

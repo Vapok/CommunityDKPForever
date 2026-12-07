@@ -38,6 +38,7 @@
     "../Harness/projects/CommunityDKPForever/tests/test_d38_17_18_cost_menu.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp039_rollrules.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_version_check_lib.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp042_looting_staging.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp042_looting_staging.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp041_guild_journal.lua"
   ]
 }

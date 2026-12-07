@@ -357,6 +357,8 @@ function J.Validate(op)
 end
 
 -- Chain id "<me>#<4hex>"; created on first author and persisted in store.me.
+-- No shared PRNG draw here (7a determinism): the suffix is the first 4 hex chars of a SHA-256 of clock entropy.
+local chainSeed = 0
 function J:Chain()
 	local st = self:Get()
 	if not st then return nil end
@@ -365,8 +367,10 @@ function J:Chain()
 	if type(st.me) ~= "table" then st.me = {} end
 	local m = st.me
 	if m.a ~= me or type(m.c) ~= "string" or m.c:sub(1, #me + 1) ~= me .. "#" then
+		chainSeed = chainSeed + 1
+		local h = CommDKP.PRM.Hash.H32_SHA(me .. "|" .. tostring(GetTime()) .. "|" .. tostring(time()) .. "|" .. chainSeed)
 		m.a = me
-		m.c = me .. "#" .. string.format("%04x", math.random(0, 65535))
+		m.c = me .. "#" .. h:sub(1, 4)
 	end
 	return m.c
 end
@@ -412,7 +416,8 @@ function J:Author(k, t, x)
 	if not ok then return nil, why end
 	local Engine = GS.Engine
 	if Engine and Engine.Encode then
-		local enc = Engine:Encode({ v = 1, g = gk, k = "OP", d = { op = op } })
+		local env = Engine.BuildEnvelope and Engine:BuildEnvelope("OP", { op = op }) or { v = 1, g = gk, k = "OP", d = { op = op } }
+		local enc = env and Engine:Encode(env)
 		if type(enc) == "string" and #enc > MAX_OP then return nil, "size" end
 	end
 	if type(st.log[c]) ~= "table" then st.log[c] = {} end
@@ -442,7 +447,7 @@ end
 function J:MarkIndex(team, index)
 	local st = self:Get()
 	if not (st and not J.readOnly) then return end
-	st.applied.i[tostring(team) .. SEP .. tostring(index)] = true
+	st.applied.i[tostring(team) .. SEP .. tostring(index)] = st.lamport
 end
 
 -- Lexicographic (L, c, s) compare against the stored winner of group.
@@ -502,4 +507,169 @@ function J:LocalDigest()
 		end
 		return J.Digest(gk, rowsByTeam)
 	end)()
+end
+
+
+------------------------------------------------
+-- Chunk 46H (AD-46 §11.8-11.9): Put, HeldVV, Diverged, AdoptBase, Prune
+------------------------------------------------
+local function Now() return (GetServerTime and GetServerTime()) or time() end
+
+-- Stores a received op (deep copy). state = "verified" | "quarantine". Returns false when the op is not stored
+-- (already pruned below the floor, or it conflicts with the op held at the same (c, s)).
+function J:Put(op, state)
+	local st = self:Get()
+	if not (st and not J.readOnly and type(op) == "table" and type(op.c) == "string" and type(op.s) == "number") then return false end
+	local fl = st.floor[op.c]
+	if type(fl) == "table" and type(fl.s) == "number" and op.s <= fl.s then return false end
+	if type(st.log[op.c]) ~= "table" then st.log[op.c] = {} end
+	local key = op.c .. SEP .. op.s
+	local have = st.log[op.c][op.s]
+	if type(have) == "table" then
+		if have.h ~= op.h then return false end
+		if state ~= "quarantine" then st.q[key] = nil end
+		return true
+	end
+	st.log[op.c][op.s] = Copy(op)
+	if state == "quarantine" then st.q[key] = Now() else st.q[key] = nil end
+	return true
+end
+
+-- Contiguous held (verified plus quarantined) per chain: { [c] = { s, h } }.
+function J:HeldVV()
+	local st = Peek(self)
+	local out = {}
+	if not (st and type(st.log) == "table") then return out end
+	for c, ch in pairs(st.log) do
+		if type(ch) == "table" then
+			local ve = type(st.vv) == "table" and st.vv[c]
+			local top = type(ve) == "table" and type(ve.s) == "number" and ve.s or 0
+			while type(ch[top + 1]) == "table" do top = top + 1 end
+			if top > 0 and type(ch[top]) == "table" then out[c] = { s = top, h = ch[top].h } end
+		end
+	end
+	return out
+end
+
+function J:SetDiverged(why, by)
+	local st = self:Get()
+	if not (st and not J.readOnly) or st.div ~= nil then return end
+	st.div = { at = Now(), why = why, by = by }
+end
+
+function J:ClearDiverged()
+	local st = Peek(self)
+	if st and not J.readOnly and st.div ~= nil then st.div = nil end
+end
+
+local function Newer(e1, L1, c1, e2, L2, c2)
+	if e1 ~= e2 then return e1 > e2 end
+	if L1 ~= L2 then return L1 > L2 end
+	return c1 > c2
+end
+
+-- Adopts a verified BASE op when (e, L, c) beats the adopted one. Returns true when adopted.
+function J:AdoptBase(op)
+	local st = self:Get()
+	if not (st and not J.readOnly and type(op) == "table" and op.k == "BASE" and type(op.x) == "table") then return false end
+	local d = op.x.d
+	if type(d) ~= "table" or type(d.e) ~= "number" or d.e < 0 or d.e ~= floor(d.e) or d.e > MAX_EPOCH then return false end
+	local b = st.base
+	if type(b) == "table" and not Newer(d.e, op.L, op.c, b.e, b.L, b.c) then return false end
+	st.base = { e = d.e, c = op.c, s = op.s, h = op.h, L = op.L, at = Now(), vv = Copy(d.vv), dg = Copy(d.dg) }
+	if d.e > st.epoch then
+		st.prevEpochAt = Now()
+		st.epoch = d.e
+	end
+	self:Prune()
+	return true
+end
+
+-- Retention and compaction (§11.8). Targets are chosen up front; removal runs PRUNE_SLICE ops per frame.
+function J:Prune()
+	local st = self:Get()
+	if not (st and not J.readOnly) or J.pruning then return end
+	local C = GS.Engine and GS.Engine.C or {}
+	local keepQ, keepPrev = C.QUARANTINE_KEEP or 1209600, C.PREV_EPOCH_KEEP or 1209600
+	local maxOps, pruneTo, slice = C.MAX_LOG_OPS or 5000, C.PRUNE_TO or 4000, C.PRUNE_SLICE or 200
+	local now = Now()
+	local targets, del = {}, {}
+	local function add(c, s, verified)
+		local key = c .. SEP .. s
+		if del[key] then return end
+		del[key] = true
+		targets[#targets + 1] = { c = c, s = s, verified = verified }
+	end
+	for key, at in pairs(st.q) do                      -- quarantined ops older than 14 days
+		if type(at) == "number" and now - at > keepQ then
+			local c, s = tostring(key):match("^(.-)" .. SEP .. "(%d+)$")
+			if c then add(c, tonumber(s), false) end
+		end
+	end
+	local ver = {}                                     -- verified (contiguous, not quarantined) ops still held
+	for c, ch in pairs(st.log) do
+		local ve = st.vv[c]
+		local top = type(ve) == "table" and type(ve.s) == "number" and ve.s or 0
+		if type(ch) == "table" then
+			for s, op in pairs(ch) do
+				if type(s) == "number" and s <= top and type(op) == "table" and st.q[c .. SEP .. s] == nil then ver[#ver + 1] = op end
+			end
+		end
+	end
+	table.sort(ver, function(a, b)
+		if a.L ~= b.L then return a.L < b.L end
+		if a.c ~= b.c then return a.c < b.c end
+		return a.s < b.s
+	end)
+	if st.prevEpochAt and now - st.prevEpochAt > keepPrev then
+		local stop = {}
+		for _, op in ipairs(ver) do                    -- chain prefix only: stop at the first current-epoch op
+			if not stop[op.c] then
+				if type(op.e) == "number" and op.e < st.epoch then add(op.c, op.s, true) else stop[op.c] = true end
+			end
+		end
+	end
+	local remain = {}
+	for _, op in ipairs(ver) do
+		if not del[op.c .. SEP .. op.s] then remain[#remain + 1] = op end
+	end
+	if #remain > maxOps then
+		for i = 1, #remain - pruneTo do add(remain[i].c, remain[i].s, true) end
+	end
+	local function Finish()
+		J.pruning = false
+		for key in pairs(st.applied.o) do              -- at or below the floor is implied applied
+			local c, s = tostring(key):match("^(.-)" .. SEP .. "(%d+)$")
+			local fl = c and st.floor[c]
+			if fl and tonumber(s) <= fl.s then st.applied.o[key] = nil end
+		end
+		local n, list = 0, {}
+		for key, v in pairs(st.applied.i) do n = n + 1; list[#list + 1] = { key = key, L = type(v) == "number" and v or 0 } end
+		if n > 6000 then
+			table.sort(list, function(a, b) return a.L < b.L end)
+			for i = 1, n - 6000 do st.applied.i[list[i].key] = nil end
+		end
+	end
+	if #targets == 0 then Finish(); return end
+	J.pruning = true
+	local i = 1
+	local function Step()
+		local last = math.min(i + slice - 1, #targets)
+		for n = i, last do
+			local t = targets[n]
+			local ch = st.log[t.c]
+			local op = type(ch) == "table" and ch[t.s]
+			if type(op) == "table" then
+				if t.verified then
+					local fl = st.floor[t.c]
+					if type(fl) ~= "table" or t.s > fl.s then st.floor[t.c] = { s = t.s, h = op.h } end
+				end
+				ch[t.s] = nil
+			end
+			st.q[t.c .. SEP .. t.s] = nil
+		end
+		i = last + 1
+		if i <= #targets then C_Timer.After(0, Step) else Finish() end
+	end
+	Step()
 end

@@ -246,40 +246,11 @@ local function Sig(vv)
 	return CommDKP.PRM.Hash.H32_SHA(table.concat(keys, ","))
 end
 
--- Contiguous held (verified plus quarantined) per chain.
-local function HeldVV()
-	local j = J()
-	if j.HeldVV then return j:HeldVV() end
-	local st = j:Get()
-	local out = {}
-	if not st then return out end
-	for c, ch in pairs(st.log) do
-		local ve = st.vv[c]
-		local top = type(ve) == "table" and ve.s or 0
-		while type(ch[top + 1]) == "table" do top = top + 1 end
-		if top > 0 and type(ch[top]) == "table" then out[c] = { s = top, h = ch[top].h } end
-	end
-	return out
-end
+local function HeldVV() return J():HeldVV() end
 
--- Journal:Put / :SetDiverged land with later Journal work; this keeps the store contract meanwhile.
-local function Put(op, state)
-	local j = J()
-	if j.Put then j:Put(op, state) end
-	local st = j:Get()
-	if not st then return end
-	if type(st.log[op.c]) ~= "table" then st.log[op.c] = {} end
-	st.log[op.c][op.s] = op
-	local key = op.c .. SEP .. op.s
-	if state == "quarantine" then st.q[key] = st.q[key] or Now() else st.q[key] = nil end
-end
+local function Put(op, state) return J():Put(op, state) end
 
-local function SetDiverged(why, by)
-	local j = J()
-	if j.SetDiverged then return j:SetDiverged(why, by) end
-	local st = j:Get()
-	if st and not st.div then st.div = { why = why, by = by, at = Now() } end
-end
+local function SetDiverged(why, by) return J():SetDiverged(why, by) end
 
 E.served = E.served or {}
 E.overheardNeed = E.overheardNeed or {}
@@ -344,16 +315,24 @@ function E:ScheduleHead(reason)
 end
 
 -- 14.7 CP: officers only, CP_DELAY after the last authored op, at most every CP_INTERVAL.
+-- A CP that cannot go out (lockdown, combat digest) re-arms itself, bounded by cpTries.
 function E:ScheduleCP()
 	if self.cpTimer then return end
 	self.cpTimer = true
-	After(C.CP_DELAY, function()
+	local delay = C.CP_DELAY
+	if self.lastCPAt then delay = math.max(delay, C.CP_INTERVAL - (GetTime() - self.lastCPAt)) end
+	After(delay, function()
 		E.cpTimer = nil
 		local j = J()
-		if not (IsMeOfficer() and j:Ready()) then return end
-		if E.lastCPAt and GetTime() - E.lastCPAt < C.CP_INTERVAL then return end
-		local ok = E:Send("CP", { vv = j:VV(), dg = j:LocalDigest(), e = j:Get().epoch }, "BULK")
-		if ok then E.lastCPAt = GetTime() end
+		if not (IsMeOfficer() and j:Ready()) then E.cpTries = 0; return end
+		local dg = not CommDKP:IsMessagingRestricted() and j:LocalDigest() or nil
+		local ok = dg ~= nil and E:Send("CP", { vv = j:VV(), dg = dg, e = j:Get().epoch }, "BULK")
+		if ok then
+			E.lastCPAt, E.cpTries = GetTime(), 0
+		else
+			E.cpTries = (E.cpTries or 0) + 1
+			if E.cpTries <= 20 then E:ScheduleCP() else E.cpTries = 0 end
+		end
 	end)
 end
 
@@ -683,9 +662,10 @@ local function Ingest(list, sender)
 						end
 					end
 				end
-				Put(op, verdict)
-				j:Observe(op.L)
-				if verdict == "verified" then addVerified(op) end
+				if Put(op, verdict) ~= false then
+					j:Observe(op.L)
+					if verdict == "verified" then addVerified(op) end
+				end
 			end
 		end
 	end
@@ -779,7 +759,7 @@ end
 E.H.CP = function(self, d, sender)
 	if type(d) ~= "table" or not Tr():IsOfficer(sender) then return end
 	local A = GS.Adapter
-	if A and A.ScheduleDigestCheck then A:ScheduleDigestCheck(CleanVV(d.vv), d.dg, sender) end     -- §11.9 (46H)
+	if A and A.ScheduleDigestCheck then A:ScheduleDigestCheck(CleanVV(d.vv), d.dg, sender, d.e) end     -- §11.9 (46H)
 end
 
 ------------------------------------------------
@@ -832,6 +812,13 @@ if CreateFrame and not E.frame then
 			E.started = true
 			After(C.HEAD_LOGIN_DELAY, function() E:AnnounceHead("login") end)
 			After(C.HEAD_INTERVAL_OFFICER, OfficerTick)
+			After(60, function() if J():Ready() then J():Prune() end end)
+			local me = CommDKP.PRM.Store.CanonicalName(CommDKP:GetPlayerName()) or ""      -- hash jitter: no shared PRNG draw (7a)
+			local jitter = (tonumber(CommDKP.PRM.Hash.H32_SHA(me .. "|boot|" .. tostring(GetTime())), 16) or 0) % (C.BOOTSTRAP_JITTER + 1)
+			After(C.BOOTSTRAP_WAIT + jitter, function()
+				local A = GS.Adapter
+				if A and A.Bootstrap then A:Bootstrap() end
+			end)
 		else
 			Reannounce()
 		end

@@ -133,20 +133,6 @@ end
 ------------------------------------------------
 -- §13.2 author side (dual-write)
 ------------------------------------------------
--- Creates this officer's chain id from clock entropy so the first dual-write does not consume the shared
--- math.random stream (it would shift every later jitter draw in the legacy path, e.g. the seed-reply send order).
--- J:Chain keeps the id as long as store.me matches the current player.
-local function EnsureChain()
-	local J = GS.Journal
-	local st = J:Get()
-	local me = CommDKP.PRM and CommDKP.PRM.Store.CanonicalName(CommDKP:GetPlayerName())
-	if not (st and type(me) == "string" and me ~= "") then return end
-	local m = st.me
-	if type(m) == "table" and m.a == me and type(m.c) == "string" and m.c:sub(1, #me + 1) == me .. "#" then return end
-	local ticks = math.floor((GetTime() or 0) * 1000) + (GetServerTime and GetServerTime() or time())
-	st.me = { a = me, c = me .. "#" .. string.format("%04x", ticks % 65536) }
-end
-
 function A:OnLegacySend(prefix, data, target, targetTeam)
 	local PRM = CommDKP.PRM
 	if PRM and PRM.routing then return end
@@ -174,7 +160,6 @@ function A:OnLegacySend(prefix, data, target, targetTeam)
 		x.d = nil
 	end
 	local t = (k == "TEAMS") and "*" or ((k == "ROSTER_ADD") and tt or ct)
-	EnsureChain()
 	local op, why = J:Author(k, t, x)
 	if not op then
 		local L = core.L
@@ -290,7 +275,7 @@ local function FilterPrices(op)
 				local gid = ItemId(group, team, v, k)
 				if gid and J:LWWBeats(gid, op) then
 					out[k] = v
-					groups[#groups + 1] = gid
+					groups[#groups + 1] = { gid, v }
 					kept = kept + 1
 				end
 			end
@@ -323,8 +308,9 @@ local function ApplyOne(op)
 	J:Observe(op.L)
 	local k = op.k == "IMPORT" and op.x.ik or op.k
 	if op.k == "BASE" then
-		if J.AdoptBase then J:AdoptBase(op) end
+		local adopted = J.AdoptBase and J:AdoptBase(op)
 		J:MarkApplied(op)
+		if adopted then A:CheckBase(op) end
 		return
 	end
 	local key, info = A:DedupeKey(k, op.x)
@@ -363,7 +349,7 @@ local function ApplyOne(op)
 		if kept == 0 or type(handler) ~= "function" then J:MarkApplied(op); return end
 		local slots = core.DB and core.DB[g == "max" and "MaxBidBySlot" or "MinBidBySlot"]
 		obj.Data = { Copy(slots) or {}, obj.Data }
-		for _, gid in ipairs(groups) do lwwSet[#lwwSet + 1] = { gid, nil } end
+		for _, g2 in ipairs(groups) do lwwSet[#lwwSet + 1] = { g2[1], g2[2] } end     -- per-item value: PriceChanges sees it unchanged
 		extra = true
 	elseif k == "PRICE" then
 		local link = type(obj.Data) == "table" and obj.Data.link
@@ -515,7 +501,6 @@ function A:RecordPrices(g, list, ct)
 
 	local function Flush()
 		if d and count > 0 then
-			EnsureChain()
 			local op, why = J:Author("PRICES", ct, { g = g, d = d, ct = ct, tt = ct })
 			if not op then
 				RecordedFail("PRICES", why)
@@ -579,7 +564,6 @@ function A:RecordSettingsDiff(ev)
 			end
 			local e = st and st.lww and st.lww[g]
 			if not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
-				EnsureChain()
 				local k = g == "modes" and "SET_MODES" or (g == "min" and "SET_MIN" or "SET_MAX")
 				local op, why = J:Author(k, "*", { d = cur, ct = ct, tt = ct })
 				if not op then
@@ -600,6 +584,158 @@ function A:RecordSettingsDiff(ev)
 	end
 	if n > 0 and E and E.ScheduleHead then E:ScheduleHead("authored") end
 	return true, n
+end
+
+------------------------------------------------
+-- 46H: BASE epochs (§11.8, §13.7), bootstrap, digest checks (§11.9)
+------------------------------------------------
+local function IsHex16(v)
+	return type(v) == "string" and #v == 16 and v:match("^[0-9a-f]+$") ~= nil
+end
+
+local function AfterGM(sec, fn) C_Timer.After(sec, GS.GM(fn)) end
+
+-- Authors BASE{ e }; on "size" retries with the lower half of the chains dropped from the reference.
+local function AuthorBase(e, vv, dg)
+	local J = GS.Journal
+	local op, why
+	for _ = 1, 6 do
+		op, why = J:Author("BASE", "*", { d = { e = e, vv = vv, dg = dg } })
+		if op or why ~= "size" then break end
+		local names = {}
+		for c in pairs(vv) do names[#names + 1] = c end
+		if #names <= 1 then break end
+		table.sort(names, function(a, b) return vv[a].s < vv[b].s end)
+		for i = 1, math.ceil(#names / 2) do vv[names[i]] = nil end
+	end
+	return op, why
+end
+
+-- One pending timer; a newer call replaces it.
+function A:ScheduleBase(reason, delay)
+	local token = (self.baseToken or 0) + 1
+	self.baseToken = token
+	AfterGM(delay or 0, function() A:FireBase(token, reason, 0) end)
+end
+
+function A:FireBase(token, reason, tries)
+	if token ~= self.baseToken then return end
+	local J, E = GS.Journal, GS.Engine
+	local PRM = CommDKP.PRM
+	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready()) or (PRM and PRM.routing) then return end
+	local st = J:Get()
+	local dg = J:LocalDigest()
+	if dg == nil then                                  -- combat: the digest is deferred
+		if tries < 20 then AfterGM(15, function() A:FireBase(token, reason, tries + 1) end) end
+		return
+	end
+	local op, why = AuthorBase(st.epoch + 1, J:VV(), dg)
+	if not op then RecordedFail("BASE", why); return end
+	if E and E.BroadcastOp then E:BroadcastOp(op) end
+	if J:AdoptBase(op) then self:CheckBase(op) end
+	if E and E.ScheduleHead then E:ScheduleHead("authored") end
+end
+
+-- §11.8 rule 1: an officer at epoch 0 that heard no HEAD with e >= 1 publishes the settings, then BASE{ e = 1 }.
+function A:Bootstrap()
+	local J, E = GS.Journal, GS.Engine
+	local PRM = CommDKP.PRM
+	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready()) or (PRM and PRM.routing) then return end
+	local st = J:Get()
+	if st.epoch ~= 0 or st.base ~= nil or self.bootstrapped then return end
+	for _, a in pairs(st.attest) do
+		if type(a) == "table" and type(a.e) == "number" and a.e >= 1 then return end
+	end
+	for _, h in pairs(E and E.hints or {}) do
+		if type(h.e) == "number" and h.e >= 1 then return end
+	end
+	self.bootstrapped = true
+	local ct = tostring(CommDKP:GetCurrentTeamIndex())
+	self:RecordSettingsDiff{ scope = "guild", source = "bootstrap", tables = { modes = true, min = true, max = true } }
+	local teams = CommDKP:GetTable(CommDKP_DB, false).teams
+	if type(teams) == "table" then
+		local op, why = J:Author("TEAMS", "*", { tl = Copy(teams), ct = ct, tt = ct })
+		if op then
+			J:SetLWW("teams", op, op.x.tl)
+			self:MarkKey(op)
+			if E and E.BroadcastOp then E:BroadcastOp(op) end
+		else
+			RecordedFail("TEAMS", why)
+		end
+	end
+	for _, g in ipairs({ "min", "max" }) do
+		-- same { team, items } shape as BuildBidBroadcastData, without its GetGuildTeamList(true) write of team.index
+		local list = {}
+		for _, tm in ipairs(CommDKP:GetGuildTeamList()) do
+			local idx = tostring(tm[1])
+			list[#list + 1] = { idx, CommDKP:GetTable(g == "max" and CommDKP_MaxBids or CommDKP_MinBids, true, idx) }
+		end
+		self:RecordPrices(g, list, ct)
+	end
+	self:ScheduleBase("bootstrap", 1)
+end
+
+-- Reference check for an adopted BASE: its own (c, s) is not part of x.d.vv.
+function A:CheckBase(op)
+	local d = type(op.x) == "table" and op.x.d
+	if type(d) ~= "table" then return end
+	self:ScheduleDigestCheck(d.vv, d.dg, op.a, d.e, op)
+end
+
+-- ref = { [c] = { s, h|nil } }, dg = { [team] = hex }. Runs when the local vv equals ref and no bulk legacy
+-- stream is active; retried every 15 s (max 20); dropped once the local vv moves past ref.
+function A:ScheduleDigestCheck(ref, dg, by, e, base)
+	if type(ref) ~= "table" or type(dg) ~= "table" then return end
+	local clean, cleanVV = {}, {}
+	for team, hex in pairs(dg) do
+		if type(team) == "string" and #team <= 8 and IsHex16(hex) then clean[team] = hex end
+	end
+	for c, v in pairs(ref) do
+		if type(c) == "string" and type(v) == "table" and type(v.s) == "number" then
+			cleanVV[c] = { s = v.s, h = IsHex16(v.h) and v.h or nil }
+		end
+	end
+	if next(clean) == nil then return end
+	local token = (self.checkToken or 0) + 1
+	self.checkToken = token                            -- the newest reference replaces older ones
+	local tries = 0
+	local Run
+	local function Retry()
+		tries = tries + 1
+		if tries <= 20 then AfterGM(15, Run) end
+	end
+	Run = function()
+		if token ~= A.checkToken then return end
+		local J = GS.Journal
+		local st = J:Get()
+		if not (st and J:Ready()) then return end
+		if e ~= nil and e ~= st.epoch then return end  -- a different epoch's reference
+		local cur = J:VV()
+		local behind = false
+		for c, r in pairs(cleanVV) do
+			local have = cur[c] and cur[c].s or 0
+			local adj = base ~= nil and c == base.c and cur[c] ~= nil and cur[c].s == base.s
+			if adj then have = base.s - 1 end
+			if have > r.s then return end              -- moved past: the next CP covers it
+			if have < r.s then
+				behind = true
+			elseif not adj and r.h and cur[c] and cur[c].h ~= r.h then
+				J:SetDiverged("fork", by)
+				return
+			end
+		end
+		if behind or (A.lastBulkAt > 0 and GetTime() - A.lastBulkAt < (C().BULK_QUIET or 30)) then return Retry() end
+		local mine = J:LocalDigest()
+		if mine == nil then return Retry() end         -- combat
+		for team, hex in pairs(clean) do
+			if mine[team] ~= hex then
+				J:SetDiverged(base and "base" or "cp", by)
+				return
+			end
+		end
+		J:ClearDiverged()
+	end
+	AfterGM(2, Run)
 end
 
 if CommDKP.RegisterSettingsCommitListener and not A.listener then

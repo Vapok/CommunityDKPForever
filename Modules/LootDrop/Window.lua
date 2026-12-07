@@ -21,7 +21,8 @@ local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
 ------------------------------------------------
 local ROW_H, ROW_PITCH, SEC_H, SEC_PITCH = 44, 46, 20, 22
 local SEC_GAP = 4
-local HEADER_H, FOOTER_H, SIDE = 34, 36, 8
+local TITLE_BAND, SUB_H = 30, 18
+local HEADER_H, FOOTER_H, SIDE = TITLE_BAND + SUB_H + 4, 36, 8   -- 52
 local MAX_VISIBLE_ROWS = 8
 local MAX_BODY_H = MAX_VISIBLE_ROWS * ROW_PITCH + 2 * (SEC_PITCH + SEC_GAP)
 local BTN_RIGHT, OPEN_W, SKIP_W, BTN_H, BTN_GAP = 8, 96, 48, 22, 6
@@ -42,7 +43,19 @@ local FALLBACK_PAL = {
 	rule = { 0.30, 0.24, 0.18, 1 }, textMuted = { 0.75, 0.68, 0.55, 1 }, textDisabled = { 0.49, 0.44, 0.35, 1 }, gold = { 1, 0.82, 0, 1 },
 	text = { 0.95, 0.90, 0.81, 1 },
 }
+local f                       -- CommDKPLootWindow
+-- G2-8: Community Teams surfaces (Guild path unchanged); state colours and item qualities never change.
+local TEAM_TOKEN = {
+	bg0 = "prmBgWindow", bg1 = "prmBgCard", bg2 = "prmBgBand", bg3 = "prmBgHover", bg4 = "prmBgPressed",
+	trim = "prmHi", trimQuiet = "prm", line = "prmActive", rule = "prmActive", gold = "prmHi",
+}
 local function P(role)
+	local tok = TEAM_TOKEN[role]
+	local Theme = CommDKP.Theme
+	if tok and f ~= nil and f.cdkpIsPRM == true and Theme and Theme.Color then
+		local r, g, b, a = Theme:Color(tok)
+		if r then return { r, g, b, a or 1 } end
+	end
 	local pal = core.Palette
 	return (pal and pal[role]) or FALLBACK_PAL[role] or { 1, 1, 1, 1 }
 end
@@ -77,7 +90,7 @@ end
 ------------------------------------------------
 -- Frame build (lazy)
 ------------------------------------------------
-local f                       -- CommDKPLootWindow
+local fills = {}              -- static Fill textures, repainted by Win:ApplyTheme
 local secPool, rowPool = {}, {}
 local secUsed, rowUsed = 0, 0
 local rowW = LD.ROW_W or 434
@@ -85,6 +98,8 @@ local rowW = LD.ROW_W or 434
 local function Fill(parent, layer, role)
 	local t = parent:CreateTexture(nil, layer or "BACKGROUND")
 	t:SetColorTexture(unpack(P(role)))
+	t.cdkpRole = role
+	fills[#fills + 1] = t
 	return t
 end
 
@@ -242,28 +257,25 @@ local function Build()
 		end
 		Win:Tick()                                                  -- an auto-close that waited for the drag fires now
 	end)
-	local host = CreateFrame("Frame", nil, frame)          -- G2-7: child frame so it draws ABOVE NineSlice / TitleContainer
-	host:SetAllPoints(frame)
-	host:EnableMouse(false)
+	if W.BindWindowTeam then                                -- G2-8 / G2-9: team tint + context pill (before hooks; CloseButton is the kit X)
+		W.BindWindowTeam(frame, function() local PRM = CommDKP.PRM; return PRM and PRM:GetActiveContext() or nil end,
+			{ onPaint = function() Win:ApplyTheme() end })
+	end
+
+	local sub = CreateFrame("Frame", nil, frame)             -- G2-9: Master Looter bar below the title bar
+	sub:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE, -TITLE_BAND)
+	sub:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -SIDE, -TITLE_BAND)
+	sub:SetHeight(SUB_H); sub:EnableMouse(false)
 	local lvl = frame:GetFrameLevel()
-	local ns, tc = frame.NineSlice, frame.TitleContainer
-	if ns and ns.GetFrameLevel then lvl = math.max(lvl, ns:GetFrameLevel()) end
-	if tc and tc.GetFrameLevel then lvl = math.max(lvl, tc:GetFrameLevel()) end
-	host:SetFrameLevel(lvl + 5)
-	frame.SubtitleHost = host
-	frame.Subtitle = host:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	for _, r in ipairs({ frame.NineSlice, frame.TitleContainer }) do if r and r.GetFrameLevel then lvl = math.max(lvl, r:GetFrameLevel()) end end
+	sub:SetFrameLevel(lvl + 2)
+	sub.Fill = Fill(sub, "BACKGROUND", "bg2"); sub.Fill:SetAllPoints()
+	sub.Rule = Fill(sub, "BORDER", "line"); sub.Rule:SetPoint("BOTTOMLEFT"); sub.Rule:SetPoint("BOTTOMRIGHT"); sub.Rule:SetHeight(1)
+	frame.SubHeader = sub
+	frame.Subtitle = sub:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	frame.Subtitle:SetPoint("LEFT", sub, "LEFT", 8, 0); frame.Subtitle:SetPoint("RIGHT", sub, "RIGHT", -8, 0)
+	frame.Subtitle:SetJustifyH("LEFT"); frame.Subtitle:SetWordWrap(false); frame.Subtitle:SetMaxLines(1)
 	frame.Subtitle:SetTextColor(unpack(P("textMuted")))
-	frame.Subtitle:SetJustifyH("LEFT")
-	if frame.Subtitle.SetWordWrap then frame.Subtitle:SetWordWrap(false) end   -- single line; overflow truncates with "..."
-	if frame.Subtitle.SetMaxLines then frame.Subtitle:SetMaxLines(1) end
-	local title = frame.TitleLabel
-	local titleW = (title and title.GetStringWidth and title:GetStringWidth()) or 0
-	if titleW < 60 then titleW = 78 end                   -- unmeasured / tiny -> "Loot Drops" fallback
-	if titleW > 120 then titleW = 120 end                 -- never trust a stretched measure
-	frame.Subtitle:SetPoint("LEFT", frame, "TOPLEFT", 16 + titleW + 12, -9)   -- fixed offset, not TitleLabel-relative
-	local xBtn = frame.closeBtn                           -- the kit X; frame.CloseButton is re-pointed to the footer button later
-	if xBtn then frame.Subtitle:SetPoint("RIGHT", xBtn, "LEFT", -6, 0)
-	else frame.Subtitle:SetPoint("RIGHT", frame, "TOPRIGHT", -36, -9) end
 
 	frame.Body = W.CreateScrollRegion(frame, { step = ROW_PITCH })
 	frame.Body:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE, -HEADER_H)
@@ -284,16 +296,19 @@ local function Build()
 	foot.Rule:SetPoint("TOPLEFT"); foot.Rule:SetPoint("TOPRIGHT"); foot.Rule:SetHeight(1)
 	foot.Caption = foot:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	foot.Caption:SetPoint("LEFT", foot, "LEFT", 12, 0); foot.Caption:SetJustifyH("LEFT")
-	frame.CloseButton = W.CreateButton(foot, Str("CLOSE", "Close"), function() Win:Hide() end, { tone = "normal", width = 74 })
-	frame.CloseButton:SetHeight(BTN_H); frame.CloseButton:SetPoint("RIGHT", foot, "RIGHT", -12, 0)
+	frame.FooterClose = W.CreateButton(foot, Str("CLOSE", "Close"), function() Win:Hide() end, { tone = "normal", width = 74 })
+	frame.FooterClose:SetHeight(BTN_H); frame.FooterClose:SetPoint("RIGHT", foot, "RIGHT", -12, 0)
 	frame.AutoBar = Fill(foot, "OVERLAY", "trim")
 	frame.AutoBar:SetPoint("TOPLEFT", foot, "TOPLEFT", 0, 0); frame.AutoBar:SetHeight(2); frame.AutoBar:SetWidth(1); frame.AutoBar:Hide()
 
 	frame:HookScript("OnShow", function(self) if self.dirty then Win:Refresh() end end)
-	frame:HookScript("OnHide", function(self)                       -- Close / CloseX / Esc: hide only, the session survives (G1-b)
+	frame:HookScript("OnHide", function(self)                       -- single choke point: Close / X / Esc / auto-close (G2-10)
 		self.closeAt = nil
 		self.isDragging = false
 		self:SetScript("OnUpdate", nil)
+		if self:IsShown() then return end                           -- hidden parent (Alt-Z): not a user close, keep the session
+		local s = LD.session
+		if s then Model.ClearResolved(s) end                        -- fully resolved -> cleared; any unresolved row keeps it (G1-b)
 	end)
 
 	local info = CreateFrame("Frame")                               -- GET_ITEM_INFO_RECEIVED: one repaint while any row lacks data
@@ -399,6 +414,7 @@ local function PaintSection(sf, sec)
 	local name = CommDKP.Widgets.StripEscapes(sec.name or "")
 	sf.Name:SetText(name)
 	sf.Name:SetWidth(max(40, rowW - 110))
+	sf.Name:SetTextColor(unpack(P("gold")))                       -- G2-8: follows the Guild/Team palette on every paint
 	local done, total = Model.Counts(sec)
 	sf.Count:SetText(Str("LOOTWIN_RESOLVED_N"):format(done, total))
 	sf:Show()
@@ -454,7 +470,7 @@ local function PaintFooter(s)
 	end
 	if f.closeTone ~= (armed and "primary" or "normal") then
 		f.closeTone = armed and "primary" or "normal"
-		CommDKP.Widgets.StyleButton(f.CloseButton, f.closeTone)
+		CommDKP.Widgets.StyleButton(f.FooterClose, f.closeTone)
 	end
 end
 
@@ -482,6 +498,7 @@ function Win:Tick()
 	if not f or not f.closeAt then return end
 	local left = f.closeAt - Now()
 	if left <= 0 then
+		if not Model.AllResolved(LD.session) then f.closeAt = nil; PaintFooter(LD.session); return end
 		if f.isDragging then left = 0 else Win:Hide(); return end    -- waits for OnDragStop while dragging
 	end
 	PaintFooter(LD.session)
@@ -531,6 +548,8 @@ function Win:Refresh()
 	f:SetHeight(HEADER_H + bodyH + 4 + FOOTER_H + SIDE + 6)
 	f.Body:SetWidth(LD.ROW_W or 434)
 	f.Subtitle:SetText(SubtitleText(s))
+	local first = s.sections[1] and s.sections[1].id
+	if first ~= f.firstSecId then f.firstSecId = first; f.Body:SetVerticalScroll(0) end
 	if f.Body.UpdateRail then f.Body:UpdateRail() end
 
 	-- auto-scroll: a new corpse only when the user was within 20 px of the bottom; the active row when it is off-screen (§2.6)
@@ -569,6 +588,17 @@ function Win:UpdateTimer(remaining, only)
 			end
 		end
 	end
+end
+
+function Win:ApplyTheme()
+	if not f then return end
+	local Theme = CommDKP.Theme
+	local sig = (f.cdkpIsPRM == true and "T" or "G") .. tostring(Theme and Theme.raw or "")
+	if f.themeSig == sig then return end                          -- the 1 s poll calls onPaint every second: gate it
+	f.themeSig = sig
+	for _, t in ipairs(fills) do t:SetColorTexture(unpack(P(t.cdkpRole))) end
+	f.dirty = true
+	if f:IsShown() then Win:Refresh() end
 end
 
 function Win:Hide() if f then f:Hide() end end

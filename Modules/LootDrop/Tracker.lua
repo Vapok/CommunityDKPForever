@@ -58,7 +58,7 @@ local function NeedsTicker(s)
 end
 
 ------------------------------------------------
--- 5.2 Award reconciliation (Guild table or the active team table)
+-- 5.2 Award reconciliation (per attached context, R-48.9)
 ------------------------------------------------
 -- DB may not exist yet (login ordering) and GetTable may fail on a half-initialised context: treat both as "no table".
 local function LootTable()
@@ -73,23 +73,56 @@ local function SafeTable(sv)
 	return ok and type(t) == "table" and t or nil
 end
 
+-- R-48.9: LD.Ctx helpers are resolved at call time (Announce.lua defines them); every one degrades when PRM is absent.
+local function CtxResolve(sec)
+	local C = LD.Ctx
+	if C then return C.Resolve(sec) end
+	return nil, true, false
+end
+
+local function CtxKey(ctx)
+	local C = LD.Ctx
+	return C and C.Key(ctx) or "~"
+end
+
+-- Runs fn(...) in ctx (pcall-wrapped). Errors are reported, never thrown. A refused WithContext returns nothing: callers nil-check.
+local function InCtx(ctx, fn, ...)
+	local C = LD.Ctx
+	local ok, a, b
+	if C then ok, a, b = C.In(ctx, fn, ...) else ok, a, b = pcall(fn, ...) end
+	if not ok then
+		if geterrorhandler then pcall(geterrorhandler(), a) end
+		return nil
+	end
+	return a, b
+end
+
 -- Pre-session history never resolves rows: every index in the top 25 is marked seen without matching.
-local function Seed(s, loot)
-	loot = loot or LootTable()
-	s.seenLoot = {}
-	s.seeded = loot
+-- Runs INSIDE the context of `key` (R-48.9 per-context ledger: s.ledger[key] = { seeded = <loot table>, seen = { [index] = true } }).
+local function SeedLedger(s, key, loot)
+	s.ledger = s.ledger or {}
+	local L = { seeded = loot, seen = {} }
+	s.ledger[key] = L
 	if loot then
 		for i = 1, min(#loot, 25) do
 			local e = loot[i]
-			if type(e) == "table" and e.index ~= nil then s.seenLoot[e.index] = true end
+			if type(e) == "table" and e.index ~= nil then L.seen[e.index] = true end
 		end
 	end
+	return L
 end
 
-local function EnsureSeeded(s)
+local function EnsureLedger(s, key)
 	local loot = LootTable()
-	if s.seeded ~= loot then Seed(s, loot) end
-	return loot
+	local L = s.ledger and s.ledger[key]
+	if not L or L.seeded ~= loot then L = SeedLedger(s, key, loot) end
+	return loot, L
+end
+
+-- Seed the ledger of ctx (no-op for an unusable / refused context).
+local function EnsureSeeded(s, ctx)
+	local key = CtxKey(ctx)
+	InCtx(ctx, function() EnsureLedger(s, key) end)
 end
 
 local function ClassOf(player)
@@ -105,36 +138,62 @@ local function ClassOf(player)
 	return nil
 end
 
-function Tracker.Reconcile()
-	local s = LD.session
-	if not s then return end
-	local loot = EnsureSeeded(s)
+-- One context group; runs inside the group's context. Returns whether any row changed.
+local function ReconcileGroup(s, key, scope)
 	local changed = false
+	local loot, L = EnsureLedger(s, key)
 	if loot then
 		for i = 1, min(#loot, 25) do
 			local e = loot[i]
-			if type(e) == "table" and e.index ~= nil and not s.seenLoot[e.index] and e.reassigned ~= true then
-				s.seenLoot[e.index] = true
+			if type(e) == "table" and e.index ~= nil and not L.seen[e.index] and e.reassigned ~= true then
+				L.seen[e.index] = true
 				local link = e.loot
 				if type(link) == "string" and not IsSecret(link) then
-					local key = link:match("|Hitem:(%d+)")
-					if key and Model.OnAward(s, key, e.player, e.cost, ClassOf(e.player)) then changed = true end
+					local ik = link:match("|Hitem:(%d+)")
+					if ik and Model.OnAward(s, ik, e.player, e.cost, ClassOf(e.player), scope) then changed = true end
 				end
 			elseif type(e) == "table" and e.index ~= nil then
-				s.seenLoot[e.index] = true
+				L.seen[e.index] = true
 			end
 		end
 	end
-	-- 5.3 Disenchants: the per-item counter rising above the value captured at bid start
+	-- 5.3 Disenchants: the per-item counter rising above the value captured at bid start (this context's MinBids)
 	local minBids = SafeTable(CommDKP_MinBids)
 	if minBids then
 		for _, sec in ipairs(s.sections) do
-			for _, row in ipairs(sec.rows) do
-				if (row.state == LD.STATES.ACTIVE or row.state == LD.STATES.NOBIDS) and row.itemKey then
-					local cur = tonumber((minBids[row.itemKey] or minBids[tonumber(row.itemKey)] or {}).disenchants) or 0
-					if cur > (row.deBase or 0) and Model.OnDisenchant(s, row.itemKey) then changed = true end
+			if scope[sec] then
+				for _, row in ipairs(sec.rows) do
+					if (row.state == LD.STATES.ACTIVE or row.state == LD.STATES.NOBIDS) and row.itemKey then
+						local cur = tonumber((minBids[row.itemKey] or minBids[tonumber(row.itemKey)] or {}).disenchants) or 0
+						if cur > (row.deBase or 0) and Model.OnDisenchant(s, row.itemKey, scope) then changed = true end
+					end
 				end
 			end
+		end
+	end
+	return changed
+end
+
+function Tracker.Reconcile()
+	local s = LD.session
+	if not s then return end
+	-- group sections by their attached context (first-seen order); nil cid = the active context (legacy)
+	local groups, order = {}, {}
+	for _, sec in ipairs(s.sections) do
+		local ctx, usable = CtxResolve(sec)
+		local key = CtxKey(ctx)
+		local g = groups[key]
+		if not g then
+			g = { ctx = ctx, usable = usable, key = key, scope = {} }
+			groups[key] = g
+			order[#order + 1] = g
+		end
+		g.scope[sec] = true
+	end
+	local changed = false
+	for _, g in ipairs(order) do
+		if g.usable then                                     -- unusable team: fail closed, rows stay as they are
+			if InCtx(g.ctx, ReconcileGroup, s, g.key, g.scope) == true then changed = true end
 		end
 	end
 	if changed then RefreshWindow() end
@@ -206,9 +265,15 @@ function Tracker.OnBidStart(title)
 	local key = title:match("|Hitem:(%d+)")
 	if not key then return end
 	local deBase = 0
-	local minBids = SafeTable(CommDKP_MinBids)
-	if minBids then
-		deBase = tonumber((minBids[key] or minBids[tonumber(key)] or {}).disenchants) or 0
+	local _, sec = Model.FindPending(s, key)
+	if sec then
+		local ctx, usable = CtxResolve(sec)
+		if usable then
+			deBase = tonumber(InCtx(ctx, function()
+				local minBids = SafeTable(CommDKP_MinBids)
+				return minBids and (minBids[key] or minBids[tonumber(key)] or {}).disenchants or 0
+			end)) or 0
+		end
 	end
 	Model.OnBidStart(s, key, Now(), deBase)
 	Tracker.StartTicker()                                    -- R-48.7: always, even for an unlisted/external auction (busy poll)
@@ -223,7 +288,10 @@ function Tracker.OnRosterUpdate()
 	if not s or IsInGroup() then return end
 	if #s.sections == 0 and not (LD.Chat and LD.Chat.fifo and #LD.Chat.fifo > 0) then return end
 	Model.Reset(s, true)                                     -- fixtures from /dkp loottest survive (A-7)
-	Seed(s)
+	for _, sec in ipairs(s.sections) do                      -- re-seed the ledger of every kept section's context
+		local ctx, usable = CtxResolve(sec)
+		if usable then Safe(EnsureSeeded, s, ctx) end
+	end
 	if not NeedsTicker(s) then Tracker.StopTicker() end
 	if LD.Filter and LD.Filter.Clear then pcall(LD.Filter.Clear) end
 	if LD.Chat and LD.Chat.Clear then pcall(LD.Chat.Clear, LD.Chat) end
@@ -255,9 +323,12 @@ function Tracker:Install()
 	PostWrap(CommDKP, "RefreshPriceTable", function() Tracker.Reconcile() end)
 	-- a new section: seed first (so earlier awards stay history) and wake the ticker
 	local origAdd = Model.AddSection
-	Model.AddSection = function(sess, ...)
-		if sess == LD.session then Safe(EnsureSeeded, sess) end
-		local sec = origAdd(sess, ...)
+	Model.AddSection = function(sess, src, ...)
+		if sess == LD.session then
+			local ctx, usable = CtxResolve({ cid = type(src) == "table" and src.cid or nil })
+			if usable then Safe(EnsureSeeded, sess, ctx) end
+		end
+		local sec = origAdd(sess, src, ...)
 		if sec and sess == LD.session then Tracker.StartTicker() end
 		return sec
 	end

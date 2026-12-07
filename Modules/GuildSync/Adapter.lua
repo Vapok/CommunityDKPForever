@@ -97,7 +97,7 @@ local function IndexSeenInTable(info)
 	if type(src) ~= "table" then return false end
 	local ok, tbl = pcall(CommDKP.GetTable, CommDKP, src, true, info.ct)
 	if not ok or type(tbl) ~= "table" then return false end
-	return CommDKP:Table_Search(tbl, info.index, "index") ~= nil      -- whole table, not the newest 100 rows
+	return type(CommDKP:Table_Search(tbl, info.index, "index")) == "table"    -- whole table, not the newest 100 rows (Table_Search returns a non-empty table on a hit, false on a miss, never nil)
 end
 
 function A:Seen(key, info)

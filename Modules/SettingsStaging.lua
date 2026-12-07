@@ -628,3 +628,104 @@ function S:Validate(surface)
 	end
 	return true
 end
+
+------------------------------------------------
+-- §3.8 Leave guard (BR-42.9, AC-42.11, O-5): one unified hook for window close, team switch and Guild/Teams
+------------------------------------------------
+-- surfaces: ordered list, e.g. {"looting"}, {"dkp"}, {"looting","dkp"}.
+-- proceed(): completes the leave. abort(): optional, restores the caller UI. Returns true when the caller may
+-- proceed synchronously (nothing pending, or no authority and the edits were already discarded).
+function S:GuardLeave(surfaces, proceed, abort)
+	if not self.session then return true end
+	if not self:CheckAuthority() then return true end
+	local dirty = {}
+	for _, s in ipairs(surfaces or {}) do
+		if self:Count(s, { flush = true }) > 0 then dirty[#dirty + 1] = s end
+	end
+	if #dirty == 0 then
+		if self:Count("looting") == 0 and self:Count("dkp") == 0 then self:End() end
+		return true
+	end
+	if self.leaving then return false end   -- a prompt is already up: no second prompt, caller re-shows its window
+	local SD = CommDKP.SettingsDialogs
+	if not (SD and SD.Leave and SD.Confirm) then return true end   -- dialogs not loaded: nothing can prompt
+	self.leaving = { queue = dirty, proceed = proceed, abort = abort }
+
+	local Step
+	local function Keep()
+		local lv = S.leaving
+		S.leaving = nil
+		if lv and lv.abort then lv.abort() end
+	end
+	local function Finish()
+		local lv = S.leaving
+		S.leaving = nil
+		if lv and lv.proceed then lv.proceed() end
+	end
+	Step = function()
+		local lv = S.leaving
+		if not lv then return end
+		local s = table.remove(lv.queue, 1)
+		while s and S:Count(s) == 0 do s = table.remove(lv.queue, 1) end
+		if not s then return Finish() end
+		local count = S:Count(s, { flush = true })
+		SD:Leave(s, count, S:Scope().name,
+			function()   -- Save
+				if not S:Validate(s) then return Keep() end
+				SD:Confirm(s, function()
+					if S:Commit(s) then return Step() end
+					-- Commit failed. session ~= nil: rolled back (e.g. team op not recorded); edits stay pending, so keep
+					-- the window open for a retry (Commit already printed the reason). session == nil: authority/context
+					-- mismatch, already discarded, so the leave may complete.
+					if S.session ~= nil then return Keep() end
+					return Step()
+				end, Keep)
+			end,
+			function() S:Discard(s); Step() end,   -- Discard
+			Keep)                                  -- Keep Editing / Escape / Enter
+	end
+	Step()
+	return false
+end
+
+-- Installed at load (after TeamTab.lua), so these wrappers are outermost.
+local PRMo = CommDKP.PRM
+if PRMo and CommDKP.SetUIMode then
+	local setUIMode = CommDKP.SetUIMode
+	function CommDKP:SetUIMode(mode, opts)
+		opts = opts or {}
+		local interactive = not opts.force and opts.persist ~= false
+		local target = (mode == "GM") and PRMo.GM_CTX or (opts.teamId and PRMo:TeamContext(opts.teamId)) or nil
+		local leaving = S.session and not (target and PRMo:SameContext(target, S.session.ctx))
+		if leaving and interactive then
+			if not PRMo:IsContextLocked() and core.Initialized then   -- a locked switch is refused downstream, no prompt
+				if not S:GuardLeave({ "looting", "dkp" }, function() CommDKP:SetUIMode(mode, opts) end,
+						function() if PRMo.ContextBar then PRMo.ContextBar:Refresh() end end) then
+					return false, "pending_edits"
+				end
+			end
+		elseif leaving then
+			S:DiscardAll()   -- guild loss (force) / login restore (persist=false): silent, non-interactive
+		end
+		return setUIMode(self, mode, opts)
+	end
+end
+
+if PRMo and PRMo.SwitchContext then
+	local switch = PRMo.SwitchContext   -- already wrapped by Raid.lua
+	function PRMo:SwitchContext(newCtx, opts)
+		if S.session and not self:SameContext(newCtx, S.session.ctx) then S:DiscardAll() end   -- never records (AC-42.13)
+		return switch(self, newCtx, opts)
+	end
+end
+
+-- Demotion / role loss: the 1 s ContextBar ticker re-checks authority and silently discards.
+local CBo = PRMo and PRMo.ContextBar
+if CBo and CBo.Refresh then
+	local refresh = CBo.Refresh
+	function CBo.Refresh(...)
+		local a, b, c = refresh(...)
+		if S.session then xpcall(function() S:CheckAuthority() end, geterrorhandler and geterrorhandler() or print) end
+		return a, b, c
+	end
+end

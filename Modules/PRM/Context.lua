@@ -330,9 +330,6 @@ function PRM:SwitchContext(newCtx, opts)
 		if not (entry and entry.member and entry.member[newCtx.teamId]) then return false, "not_member" end
 	end
 
-	-- AD-44 §5.4 (Q-44.1): the team being left records its unsaved rule edits while it is still active
-	if self:IsPRMContext(active) and self.Ops then Protected(function() self.Ops:RecordPendingSettings() end) end
-
 	if not self:IsPRMContext(active) then core.GMIsOfficer = core.IsOfficer end
 	self:_Apply(newCtx)
 	self._active = newCtx

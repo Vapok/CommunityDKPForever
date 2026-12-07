@@ -521,6 +521,7 @@ function CommDKP:UpdateGuildUIState(force)
 	end
 	-- 4) PM-13.3 / AD-44 §3.4: an open DKP Modes window (writes/broadcasts) closes without settings.edit
 	-- (Guild Mode: on demotion / leaving the guild)
+	if CommDKP.SettingsStaging then CommDKP.SettingsStaging:CheckAuthority() end   -- AD-47 §5.5 (3): discard on demotion first
 	if core.ModesWindow and core.ModesWindow:IsShown() and not CommDKP:CanManage("settings.edit") then
 		core.ModesWindow:Hide()
 	end
@@ -871,7 +872,16 @@ function CommDKP:CreateMenu()
 	---------------------------------------
 	-- UX §11.1.3: /dkp always opens expanded on Tab 1 (Filters)
 	---------------------------------------
-	f:HookScript("OnShow", function() CommDKP:SelectSideTab(1, true) end)
+	f:HookScript("OnShow", function() if not f.cdkpReshow then CommDKP:SelectSideTab(1, true) end end)   -- AD-47 §3.8: a cancelled leave does not jump tabs
+	-- AD-47 §3.8: main-window close (X, /dkp, Escape) guards pending DKP Options edits
+	f:HookScript("OnHide", function(self)
+		if self:IsShown() then return end   -- parent-only hide
+		if self.cdkpLeaveOK then self.cdkpLeaveOK = nil; return end
+		local S = CommDKP.SettingsStaging
+		if S and not S:GuardLeave({ "dkp" }, function() self.cdkpLeaveOK = true; self:Hide() end) then
+			self.cdkpReshow = true; self:Show(); self.cdkpReshow = nil
+		end
+	end)
 	---------------------------------------
 	-- CHANGE LOG WINDOW
 	---------------------------------------

@@ -3,13 +3,14 @@
 	Pure model/geometry/ladder live in Modules/LootMode.lua (CommDKP.LootMode / CommDKP.LootStrip); this file adds
 	the frames, the single idempotent LS:Paint() entry point and the hover tooltip. Insecure frames only (combat-safe).
 	The Guild instance is created lazily by LS:AttachGuild(f) from CreateMenu (never via GetMainWindow()).
-	The Teams instance (CB.PaintPips wrapper) is added in chunk 47E; Paint() already iterates both instances.
+	The Teams instance (CB.PaintPips wrapper, AD-47 §2.3) lives inside the Context Bar right side; Paint() iterates both.
 --]]
 
 local _, core = ...
 local CommDKP = core.CommDKP
 local W = CommDKP.Widgets
 
+local PRM = CommDKP.PRM
 local LS = CommDKP.LootStrip or {}
 CommDKP.LootStrip = LS
 
@@ -67,7 +68,11 @@ local function Render(inst)
 	local pushed = hot and inst.pushed == true
 	local tier = inst.tier or 1
 
-	local fill = pushed and COL.bg4 or (hot and COL.bg3 or COL.bg1)
+	local rest = COL.bg1
+	if inst.kind == "teams" and CommDKP.Theme and CommDKP.Theme.Kit then
+		rest = CommDKP.Theme:Kit("prmBgCard", true) or COL.bg1
+	end
+	local fill = pushed and COL.bg4 or (hot and COL.bg3 or rest)
 	strip.Fill:SetColorTexture(unpack(fill))
 	CommDKP:SetPixelBorderColor(strip.Edges, hot and COL.trim or (officer and COL.line or COL.rule))
 	strip.Content:SetAlpha(d.stale and STALE_ALPHA or 1)
@@ -169,9 +174,14 @@ local function CreateStrip(host, baseLevel)
 end
 
 local function CreateInstance(kind, host)
-	local a = host.NineSlice and host.NineSlice:GetFrameLevel() or 0
-	local b = host.TitleContainer and host.TitleContainer:GetFrameLevel() or 0
-	local level = math.max(a, b, host:GetFrameLevel()) + 4
+	local level
+	if kind == "teams" then
+		level = host:GetFrameLevel() + 4
+	else
+		local a = host.NineSlice and host.NineSlice:GetFrameLevel() or 0
+		local b = host.TitleContainer and host.TitleContainer:GetFrameLevel() or 0
+		level = math.max(a, b, host:GetFrameLevel()) + 4
+	end
 	local inst = { kind = kind, host = host }
 	local strip = CreateStrip(host, level)
 	inst.strip = strip
@@ -189,21 +199,21 @@ local function CreateInstance(kind, host)
 	end)
 	strip:SetScript("OnMouseDown", function() if inst.canEdit then inst.pushed = true; Render(inst) end end)
 	strip:SetScript("OnMouseUp", function() if inst.pushed then inst.pushed = false; Render(inst) end end)
+	if kind == "teams" and W.Surface then
+		-- Teams fill follows the Theme token prmBgCard (repainted on theme change)
+		W.Surface(strip, function() if inst.d then Render(inst) end end)
+	end
 	return inst
 end
 
 ------------------------------------------------
 -- Paint one instance (§2.5)
 ------------------------------------------------
-local function PaintInstance(inst, f, mode, geom)
+local function PaintInstance(inst, f, mode, geom, stale)
 	local strip = inst.strip
 	local modes = core.DB and core.DB.modes
 	local canEdit = CommDKP:CanManage("settings.edit") == true
-	local stale = false
-	if mode == "guild" and CommDKP.GetGuildSyncState then
-		local ok, st = pcall(CommDKP.GetGuildSyncState, CommDKP)
-		stale = ok and st and LS.IsStale("guild", st.state) or false
-	end
+	stale = stale == true
 
 	local d = Describe({ modes = modes, scope = mode == "team" and "team" or "guild", canEdit = canEdit, stale = stale })
 	if not d then return end
@@ -239,6 +249,64 @@ local function PaintInstance(inst, f, mode, geom)
 	end
 end
 
+local function GuildStale()
+	if not CommDKP.GetGuildSyncState then return false end
+	local ok, st = pcall(CommDKP.GetGuildSyncState, CommDKP)
+	return ok and st and LS.IsStale("guild", st.state) or false
+end
+
+-- Teams: the active team id while the Context Bar describes one (badge shown), else nil
+local function TeamsTeamId(f, bar)
+	if f.cdkpEmpty or not (bar and bar.Badge and bar.Badge:IsShown()) then return nil end
+	local ok, ctx = pcall(PRM.GetActiveContext, PRM)
+	if not (ok and ctx and PRM:IsPRMContext(ctx)) then return nil end
+	return ctx.teamId
+end
+
+local function TeamsStale(teamId)
+	local T = PRM.Trust
+	if not (T and T.State) then return false end
+	local ok, state = pcall(T.State, T, teamId)
+	if not ok then return false end
+	local peers = T.KnownPeerCount and select(2, pcall(T.KnownPeerCount, T, teamId)) or 0
+	return LS.IsStale("team", state, peers)
+end
+
+local function TextW(fs)
+	local w = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
+	return w or 0
+end
+
+local function PaintTeams(f)
+	local CB = PRM.ContextBar
+	local bar = f.ContextBar
+	local t = LS.instances.teams
+	if not (f.cdkpIsPRM == true and bar) then
+		if t then t.strip:Hide(); t.key = nil end
+		return
+	end
+	local teamId = TeamsTeamId(f, bar)
+	if not teamId then
+		if t then t.strip:Hide(); t.key = nil end
+		return
+	end
+	if not t then
+		t = CreateInstance("teams", bar)
+		LS.instances.teams = t
+	end
+	local tray = CB and CB.TrayDot and CB.TrayDot:IsShown()
+	t.strip:ClearAllPoints()
+	t.strip:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -12 - (tray and 18 or 0), -9)
+	PaintInstance(t, f, "team", function(win)
+		return LS.TeamsGeometry({
+			winW = win:GetWidth(), pickerW = bar.Picker:GetWidth(), badgeW = bar.Badge:GetWidth(),
+			pipShown = bar.Pip:IsShown(),
+			pipLabelW = bar.PipLabel:IsShown() and TextW(bar.PipLabel) or nil,
+			trayDot = tray,
+		})
+	end, TeamsStale(teamId))
+end
+
 function LS:Paint()
 	local f = CommDKP.UIConfig
 	if not f then return end
@@ -250,10 +318,21 @@ function LS:Paint()
 		else
 			PaintInstance(g, f, "guild", function(win)
 				return LS.GuildGeometry(win:GetWidth())
-			end)
+			end, GuildStale())
 		end
 	end
-	-- Teams instance: chunk 47E
+	PaintTeams(f)
+end
+
+-- Teams: wrap ContextBar:PaintPips once (Layout, SetUIMode refresh, the 1 s ticker and StatusVerify_Update reach it)
+local CB = PRM and PRM.ContextBar
+if CB and CB.PaintPips and not CB.cdkpLootStripWrapped then
+	CB.cdkpLootStripWrapped = true
+	local orig = CB.PaintPips
+	function CB:PaintPips(...)
+		orig(self, ...)
+		LS:Paint()
+	end
 end
 
 ------------------------------------------------
@@ -265,6 +344,12 @@ function LS:AttachGuild(f)
 	LS.instances.guild = inst
 	inst.strip:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -27)
 	f:HookScript("OnSizeChanged", function() LS:Paint() end)
+	-- staging commit seam (47G/47H): one stable listener, registered lazily once the function exists
+	if CommDKP.RegisterSettingsCommitListener and not LS.listenerRegistered then
+		LS.listenerRegistered = true
+		LS.commitListener = LS.commitListener or function() LS:Paint() end
+		CommDKP.RegisterSettingsCommitListener(LS.commitListener)
+	end
 	LS:Paint()
 	return inst
 end

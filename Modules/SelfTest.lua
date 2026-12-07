@@ -359,9 +359,11 @@ local function PrintGuildInfoProbe()
     type(onote) == "string" and #onote or "?"))
   local _, _, rankIdx = Try(GetGuildInfo, "player")
   local flag12
-  if rankIdx and type(GuildControlGetRankFlags) == "function" then
-    local ok = pcall(GuildControlSetRank, rankIdx + 1)
-    if ok then flag12 = select(12, Try(GuildControlGetRankFlags)) end
+  if rankIdx then
+    local ok, flags = pcall(function()
+      return C_GuildInfo and C_GuildInfo.GuildControlGetRankFlags and C_GuildInfo.GuildControlGetRankFlags(rankIdx + 1)
+    end)
+    if ok and type(flags) == "table" then flag12 = flags[12] end
   end
   PInfo(string.format("probe meta: build=%s rank=%s flag12=%s", Show((Try(GetBuildInfo))), Show(rankIdx), Show(flag12)))
 end
@@ -569,19 +571,6 @@ function CommDKP:RunGuildInfoProbe(arg)
     return RestoreProbe(rec)
   end
   Out("INFO probe: usage /dkp test probe [watch|write|restore]")
-end
-
--- Login safety-net trigger (first PLAYER_ENTERING_WORLD + 10 s).
-if type(CreateFrame) == "function" and type(C_Timer) == "table" then
-  local pf = GetProbeFrame()
-  pf:RegisterEvent("PLAYER_ENTERING_WORLD")
-  pf:SetScript("OnEvent", function(self, event)
-    if event == "PLAYER_ENTERING_WORLD" then
-      self:UnregisterEvent("PLAYER_ENTERING_WORLD")
-      self:SetScript("OnEvent", nil)
-      C_Timer.After(10, function() CommDKP:ProbeLoginCheck() end)
-    end
-  end)
 end
 
 function CommDKP:RunSelfTest(sub, arg)

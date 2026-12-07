@@ -561,6 +561,10 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 	elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then   		-- logs 15 recent zones entered while in a raid party
 		-- A zone change can skip ENCOUNTER_END (disconnect, release); resync the encounter flag.
 		core.InEncounter = (type(IsEncounterInProgress) == "function" and IsEncounterInProgress()) and true or false
+		if not CommDKP._probeLoginArmed and type(C_Timer) == "table" then
+			CommDKP._probeLoginArmed = true      -- AD-46 §10.3 step 8: login safety net, once per session
+			C_Timer.After(10, function() if CommDKP.ProbeLoginCheck then CommDKP:ProbeLoginCheck() end end)
+		end
 		if IsInRaid() and core.Initialized then					-- only processes combat log events if in raid
 			CommDKP:CheckOfficer()
 			if core.IsOfficer then

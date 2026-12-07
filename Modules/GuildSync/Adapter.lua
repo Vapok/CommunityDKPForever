@@ -1,0 +1,432 @@
+--[[
+	GuildSync adapter (AD-46 §13.1-13.3, §13.5, chunk 46D): hooks the legacy send/receive path,
+	dual-writes officer mutations into the journal, dedupes both arrival orders, and applies verified
+	journal ops through the existing *Received handlers.
+	Later chunks add: RecordSettingsDiff + commit listener (46G), ScheduleBase/AdoptBase (46H), MaybeImport (46I);
+	every call into those is guarded so this file works on its own.
+	Never call SendAddonMessage* here; the journal broadcast goes through GS.Engine (CommGate).
+--]]
+
+local _, core = ...
+local CommDKP = core.CommDKP
+CommDKP.GuildSync = CommDKP.GuildSync or {}
+local GS = CommDKP.GuildSync
+GS.Adapter = GS.Adapter or {}
+local A = GS.Adapter
+
+local SEP = "\31"
+
+A.MAP = {
+	CommDKPDKPDist = "AWARD", CommDKPDecay = "DECAY", CommDKPLootDist = "LOOT", CommDKPDelSync = "DEL_HIST",
+	CommDKPDelLoot = "DEL_LOOT", CommDKPAddUsers = "ROSTER_ADD", CommDKPDelUsers = "ROSTER_DEL",
+	CommDKPSetPrice = "PRICE", CommDKPTeams = "TEAMS",
+}
+A.SETTINGS_PREFIX = { CommDKPDKPModes = "modes", CommDKPMinBid = "min", CommDKPMaxBid = "max" }
+
+-- kind -> legacy handler name (comm.lua)
+A.HANDLER = {
+	AWARD = "DKPDistReceived", DECAY = "DKPDecayReceived", LOOT = "LootDistReceived",
+	DEL_HIST = "DelSyncReceived", DEL_LOOT = "DelLootReceived",
+	ROSTER_ADD = "AddUsersReceived", ROSTER_DEL = "DelUsersReceived",
+	SET_MODES = "DKPModesReceived", SET_MIN = "MinBidReceived", SET_MAX = "MaxbidReceived",
+	PRICE = "SetPriceReceived", PRICES = "MinBidReceived", TEAMS = "TeamsReceived",
+}
+
+-- Index-keyed kinds and the legacy table that holds their rows (full-table dedupe fallback).
+local INDEX_TABLE = { AWARD = "DKPHistory", DECAY = "DKPHistory", DEL_HIST = "DKPHistory", LOOT = "Loot", DEL_LOOT = "Loot" }
+local BULK_PREFIX = { CommDKPAllTabs = true, CommDKPMerge = true, CommDKPPreBroad = true }
+
+A.digests = A.digests or {}
+A.inbound = A.inbound or {}
+A.importQ = A.importQ or {}
+A.importCancel = A.importCancel or {}
+A.lastOwn = A.lastOwn or {}
+A.lastNotice = A.lastNotice or {}
+A.lastBulkAt = A.lastBulkAt or 0
+A.applying = false
+
+local function Trace(fmt, ...)
+	local PRM = CommDKP.PRM
+	if PRM and PRM.Trace then PRM:Trace(fmt, ...) end
+end
+
+local function C()
+	return GS.Engine and GS.Engine.C or {}
+end
+
+local function Copy(v)
+	return GS.Journal.Copy(v)
+end
+
+------------------------------------------------
+-- §13.3 dedupe
+------------------------------------------------
+-- Returns key, info. info = { kind, ct, index } for index keys (full-table fallback), nil otherwise.
+function A:DedupeKey(k, x)
+	if type(x) ~= "table" then return nil end
+	local H = CommDKP.PRM and CommDKP.PRM.Hash
+	if INDEX_TABLE[k] then
+		local d = x.d
+		if type(d) ~= "table" or d.index == nil or x.ct == nil then return nil end
+		return "i:" .. tostring(x.ct) .. SEP .. tostring(d.index), { kind = k, ct = tostring(x.ct), index = d.index }
+	end
+	if not H then return nil end
+	local payload = x.d
+	if payload == nil then payload = x.tl end
+	if payload == nil then return nil end
+	local t
+	if k == "TEAMS" then t = "*"
+	elseif k == "ROSTER_ADD" then t = tostring(x.tt or x.ct)
+	else t = tostring(x.ct) end
+	return "d:" .. H.H64(k .. SEP .. t .. SEP .. H.CanonicalEncode(payload))
+end
+
+-- Builds the same key from a legacy envelope (CurrentTeam/TargetTeam/Data/Teams).
+function A:KeyFromLegacy(k, obj)
+	if type(obj) ~= "table" then return nil end
+	local ct = obj.CurrentTeam ~= nil and tostring(obj.CurrentTeam) or nil
+	local tt = obj.TargetTeam ~= nil and tostring(obj.TargetTeam) or ct
+	local x = { ct = ct, tt = tt }
+	if k == "TEAMS" then x.tl = obj.Teams else x.d = obj.Data end
+	return self:DedupeKey(k, x)
+end
+
+local function IndexSeenInTable(info)
+	local name = INDEX_TABLE[info.kind]
+	local src = name == "Loot" and CommDKP_Loot or CommDKP_DKPHistory
+	if type(src) ~= "table" then return false end
+	local ok, tbl = pcall(CommDKP.GetTable, CommDKP, src, true, info.ct)
+	if not ok or type(tbl) ~= "table" then return false end
+	return CommDKP:Table_Search(tbl, info.index, "index") ~= nil      -- whole table, not the newest 100 rows
+end
+
+function A:Seen(key, info)
+	if type(key) ~= "string" then return false end
+	if key:sub(1, 2) == "i:" then
+		if info and GS.Journal:HasIndex(info.ct, info.index) then return true end
+		return info ~= nil and IndexSeenInTable(info)
+	end
+	local at = self.digests[key]
+	if not at then return false end
+	if GetTime() - at <= (C().DIGEST_WINDOW or 120) then return true end
+	self.digests[key] = nil
+	return false
+end
+
+function A:Mark(key, info)
+	if type(key) ~= "string" then return end
+	if key:sub(1, 2) == "i:" then
+		if info then GS.Journal:MarkIndex(info.ct, info.index) end
+		return
+	end
+	self.digests[key] = GetTime()
+end
+
+-- Marks the dedupe key of a journal op (author side and apply side).
+function A:MarkKey(op)
+	local k = op.k == "IMPORT" and op.x.ik or op.k
+	local key, info = self:DedupeKey(k, op.x)
+	if key then self:Mark(key, info) end
+	return key
+end
+
+------------------------------------------------
+-- §13.2 author side (dual-write)
+------------------------------------------------
+-- Creates this officer's chain id from clock entropy so the first dual-write does not consume the shared
+-- math.random stream (it would shift every later jitter draw in the legacy path, e.g. the seed-reply send order).
+-- J:Chain keeps the id as long as store.me matches the current player.
+local function EnsureChain()
+	local J = GS.Journal
+	local st = J:Get()
+	local me = CommDKP.PRM and CommDKP.PRM.Store.CanonicalName(CommDKP:GetPlayerName())
+	if not (st and type(me) == "string" and me ~= "") then return end
+	local m = st.me
+	if type(m) == "table" and m.a == me and type(m.c) == "string" and m.c:sub(1, #me + 1) == me .. "#" then return end
+	local ticks = math.floor((GetTime() or 0) * 1000) + (GetServerTime and GetServerTime() or time())
+	st.me = { a = me, c = me .. "#" .. string.format("%04x", ticks % 65536) }
+end
+
+function A:OnLegacySend(prefix, data, target, targetTeam)
+	local PRM = CommDKP.PRM
+	if PRM and PRM.routing then return end
+	local J = GS.Journal
+	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready() and target == nil) then return end
+	local ct = tostring(CommDKP:GetCurrentTeamIndex())
+	local tt = tostring(targetTeam or ct)
+	if prefix == "CommDKPAllTabs" then
+		if self.ScheduleBase then self:ScheduleBase("fullbroadcast", 30) end
+		return
+	end
+	if self.SETTINGS_PREFIX[prefix] then
+		if self.RecordSettingsDiff then
+			self:RecordSettingsDiff{ scope = "guild", source = "broadcast",
+				tables = { [self.SETTINGS_PREFIX[prefix]] = true },
+				items = (prefix ~= "CommDKPDKPModes") and type(data) == "table" and data[2] or nil }
+		end
+		return
+	end
+	local k = self.MAP[prefix]
+	if not k then return end
+	local x = { d = Copy(data), ct = ct, tt = tt }
+	if k == "TEAMS" then
+		x.tl = Copy(CommDKP:GetTable(CommDKP_DB, false).teams)
+		x.d = nil
+	end
+	local t = (k == "TEAMS") and "*" or ((k == "ROSTER_ADD") and tt or ct)
+	EnsureChain()
+	local op, why = J:Author(k, t, x)
+	if not op then
+		local L = core.L
+		local fmt = L and rawget(L, "GSYNC_NOTRECORDED") or "Guild Sync: %s was not recorded (%s)."
+		CommDKP:Print(fmt:format(k, tostring(why)))     -- the legacy push already went out
+		return
+	end
+	self:MarkKey(op)
+	local E = GS.Engine
+	if E and E.BroadcastOp then E:BroadcastOp(op) end
+	if E and E.ScheduleHead then E:ScheduleHead("authored") end
+end
+
+------------------------------------------------
+-- §13.1 wrappers (installed once)
+------------------------------------------------
+local function InstallWrappers()
+	if A.installed then return end
+	A.installed = true
+	local Sync = CommDKP.Sync
+
+	if type(Sync.SendData) == "function" then
+		local orig = Sync.SendData
+		Sync.SendData = function(self, prefix, data, target, targetTeam, prio)
+			local r = orig(self, prefix, data, target, targetTeam, prio)
+			local ok, err = pcall(A.OnLegacySend, A, prefix, data, target, targetTeam)
+			if not ok then geterrorhandler()(err) end
+			return r
+		end
+	end
+
+	if type(Sync.OnCommReceived) == "function" then
+		local orig = Sync.OnCommReceived
+		Sync.OnCommReceived = function(self, prefix, message, distribution, sender)
+			local inbound = A.inbound
+			inbound[#inbound + 1] = { prefix = prefix, sender = sender }
+			if BULK_PREFIX[prefix] then A.lastBulkAt = GetTime() end
+			local ok, err = xpcall(function() return orig(self, prefix, message, distribution, sender) end, function(e) return e end)
+			inbound[#inbound] = nil
+			if not ok then error(err, 0) end
+		end
+	end
+
+	for kind, name in pairs(A.HANDLER) do
+		if kind ~= "PRICES" then
+			local orig = CommDKP[name]
+			if type(orig) == "function" then
+				CommDKP[name] = function(self, obj, ...)
+					local key, info
+					if not A.applying then
+						key, info = A:KeyFromLegacy(kind, obj)
+						if key and A:Seen(key, info) then
+							Trace("gsync: dup %s", kind)
+							return
+						end
+					end
+					local r = orig(self, obj, ...)
+					if key then A:Mark(key, info) end
+					if not A.applying and A.MaybeImport then
+						A:MaybeImport(kind, obj, A.inbound[#A.inbound])
+					end
+					return r
+				end
+			end
+		end
+	end
+end
+InstallWrappers()
+
+------------------------------------------------
+-- §13.5 receiver side
+------------------------------------------------
+local reported = {}
+
+local function GroupName(g)
+	local L = core.L
+	return L and rawget(L, "GSYNC_GRP_" .. g:upper()) or g
+end
+
+-- Tells an officer whose very recent edit of group g just lost; at most once per group per 60 s.
+function A:LoserNotice(g, op)
+	if core.IsOfficer ~= true then return end
+	local own = self.lastOwn[g]
+	if not own or own.L < op.L - 50 or GetTime() - own.at > 60 then return end
+	local last = self.lastNotice[g]
+	if last and GetTime() - last < 60 then return end
+	self.lastNotice[g] = GetTime()
+	local L = core.L
+	local fmt = L and rawget(L, "GSYNC_LWW_LOST") or "Guild Sync: your %s change was superseded by %s."
+	CommDKP:Print(fmt:format(GroupName(g), tostring(op.a)))
+end
+
+local function ItemId(group, team, v, k)
+	if type(v) ~= "table" then return nil end
+	local id
+	if group == "min" then id = v.itemID or (type(k) == "string" and k or nil) else id = v.item end
+	if id == nil then return nil end
+	return "p" .. group .. ":" .. tostring(team) .. SEP .. tostring(id)
+end
+
+-- PRICES: x.d = { { team, items }, ... } (legacy data[2] shape). Drops items losing per-item LWW; returns kept count.
+local function FilterPrices(op)
+	local J = GS.Journal
+	local group = op.x.g
+	local kept, groups = 0, {}
+	local list = type(op.x.d) == "table" and op.x.d or {}
+	for _, info in ipairs(list) do
+		local team = type(info) == "table" and info[1] or nil
+		local items = type(info) == "table" and info[2] or nil
+		if team ~= nil and type(items) == "table" then
+			local out = {}
+			for k, v in pairs(items) do
+				local gid = ItemId(group, team, v, k)
+				if gid and J:LWWBeats(gid, op) then
+					out[k] = v
+					groups[#groups + 1] = gid
+					kept = kept + 1
+				end
+			end
+			info[2] = out
+		end
+	end
+	return kept, groups
+end
+
+local function FilterRoster(op)
+	local J = GS.Journal
+	local team = op.k == "ROSTER_ADD" and (op.x.tt or op.x.ct) or op.x.ct
+	local out, groups = {}, {}
+	for _, row in ipairs(type(op.x.d) == "table" and op.x.d or {}) do
+		local player = type(row) == "table" and row.player or nil
+		if type(player) == "string" then
+			local gid = "r:" .. tostring(team) .. SEP .. player
+			if J:LWWBeats(gid, op) then
+				out[#out + 1] = row
+				groups[#groups + 1] = gid
+			end
+		end
+	end
+	return out, groups
+end
+
+local function ApplyOne(op)
+	local J = GS.Journal
+	if J:IsApplied(op) then return end
+	J:Observe(op.L)
+	local k = op.k == "IMPORT" and op.x.ik or op.k
+	if op.k == "BASE" then
+		if J.AdoptBase then J:AdoptBase(op) end
+		J:MarkApplied(op)
+		return
+	end
+	local key, info = A:DedupeKey(k, op.x)
+	if key then A.importCancel[key] = true end          -- a verified op cancels a pending D-7 IMPORT with this key
+	if key and A:Seen(key, info) then
+		J:MarkApplied(op)                                -- the legacy push already applied it
+		return
+	end
+	local handlerName = A.HANDLER[k]
+	local handler = handlerName and CommDKP[handlerName]
+	if type(handler) ~= "function" then
+		J:MarkApplied(op)
+		return
+	end
+	local x = op.x
+	local obj = { CurrentTeam = x.ct, TargetTeam = x.tt, Teams = Copy(x.tl), Data = Copy(x.d) }
+	local extra
+	local lwwSet = {}                                    -- { group, value } applied after the handler ran
+	if k == "SET_MODES" then
+		if not J:LWWBeats("modes", op) then J:MarkApplied(op); return end
+		if type(obj.Data) == "table" and type(obj.Data[1]) == "table" then
+			obj.Data[1].ZeroSumBank = Copy(core.DB and core.DB.modes and core.DB.modes.ZeroSumBank)   -- live state is never replaced
+		end
+		A:LoserNotice("modes", op)
+		lwwSet[1] = { "modes", x.d }
+	elseif k == "SET_MIN" or k == "SET_MAX" then
+		local g = k == "SET_MIN" and "min" or "max"
+		if not J:LWWBeats(g, op) then J:MarkApplied(op); return end
+		A:LoserNotice(g, op)
+		extra = true
+		lwwSet[1] = { g, x.d }
+	elseif k == "PRICES" then
+		local g = x.g
+		handler = CommDKP[g == "max" and "MaxbidReceived" or "MinBidReceived"]
+		local kept, groups = FilterPrices({ x = { g = g, d = obj.Data }, L = op.L, c = op.c, s = op.s })
+		if kept == 0 or type(handler) ~= "function" then J:MarkApplied(op); return end
+		local slots = core.DB and core.DB[g == "max" and "MaxBidBySlot" or "MinBidBySlot"]
+		obj.Data = { Copy(slots) or {}, obj.Data }
+		for _, gid in ipairs(groups) do lwwSet[#lwwSet + 1] = { gid, nil } end
+		extra = true
+	elseif k == "PRICE" then
+		local link = type(obj.Data) == "table" and obj.Data.link
+		local id = link and select(5, CommDKP:ParseItemLink(link)) or (type(obj.Data) == "table" and obj.Data.itemID)
+		if id ~= nil then
+			local gid = "pmin:" .. tostring(x.ct) .. SEP .. tostring(id)
+			if not J:LWWBeats(gid, op) then J:MarkApplied(op); return end
+			lwwSet[1] = { gid, nil }
+		end
+	elseif k == "TEAMS" then
+		if not J:LWWBeats("teams", op) then J:MarkApplied(op); return end
+		lwwSet[1] = { "teams", x.tl }
+	elseif k == "ROSTER_ADD" or k == "ROSTER_DEL" then
+		local rows, groups = FilterRoster({ k = k, x = { d = obj.Data, ct = x.ct, tt = x.tt }, L = op.L, c = op.c, s = op.s })
+		if #rows == 0 then J:MarkApplied(op); return end
+		obj.Data = rows
+		for _, gid in ipairs(groups) do lwwSet[#lwwSet + 1] = { gid, nil } end
+	end
+
+	A.applying = true
+	local ok, err = xpcall(function()
+		if k == "ROSTER_ADD" or k == "ROSTER_DEL" then
+			return handler(CommDKP, obj, op.a)
+		elseif extra then
+			return handler(CommDKP, obj, true)
+		end
+		return handler(CommDKP, obj)
+	end, geterrorhandler())
+	A.applying = false
+	if not ok and not reported[k] then
+		reported[k] = true
+		Trace("gsync: apply %s failed: %s", tostring(k), tostring(err))
+	end
+	for _, e in ipairs(lwwSet) do J:SetLWW(e[1], op, e[2]) end
+	if key then A:Mark(key, info) end
+	J:MarkApplied(op)
+end
+
+-- list: verified ops. Applied in (L, c, s) order, APPLY_SLICE per frame.
+function A:ApplyVerified(list)
+	if type(list) ~= "table" or #list == 0 then return end
+	local ops = {}
+	for i, op in ipairs(list) do ops[i] = op end
+	table.sort(ops, function(a, b)
+		if a.L ~= b.L then return a.L < b.L end
+		if a.c ~= b.c then return a.c < b.c end
+		return a.s < b.s
+	end)
+	local slice = C().APPLY_SLICE or 25
+	local i = 1
+	local step
+	step = GS.GM(function()
+		local last = math.min(i + slice - 1, #ops)
+		for n = i, last do
+			local ok, err = pcall(ApplyOne, ops[n])
+			if not ok then
+				A.applying = false
+				pcall(GS.Journal.MarkApplied, GS.Journal, ops[n])
+				Trace("gsync: ApplyOne failed: %s", tostring(err))
+			end
+		end
+		i = last + 1
+		if i <= #ops then C_Timer.After(0, step) end
+	end)
+	C_Timer.After(0, step)
+end

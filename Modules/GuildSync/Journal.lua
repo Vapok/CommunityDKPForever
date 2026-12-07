@@ -526,7 +526,13 @@ function J:Put(op, state)
 	local key = op.c .. SEP .. op.s
 	local have = st.log[op.c][op.s]
 	if type(have) == "table" then
-		if have.h ~= op.h then return false end
+		if have.h ~= op.h then
+			-- §12.3: a verified op replaces a quarantined op at the same (c, s); a quarantined op never replaces anything.
+			if state == "quarantine" or st.q[key] == nil then return false end
+			st.log[op.c][op.s] = Copy(op)
+			st.q[key] = nil
+			return true
+		end
 		if state ~= "quarantine" then st.q[key] = nil end
 		return true
 	end

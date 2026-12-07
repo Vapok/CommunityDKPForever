@@ -880,6 +880,7 @@ function CommDKP:CreateMenu()
 	CommDKP:FilterDKPTable(core.currentSort)   -- initial sort and populates data values in DKPTable.Rows{} CommDKP:FilterDKPTable() -> CommDKP:SortDKPTable() -> CommDKP:DKPTable_Update()
 	CommDKP:UpdateGuildUIState()               -- AD-20.2.2: RosterCard + side-tabs exist now
 	CommDKP:SetModeChrome(false)               -- AD-40 §2.3: Guild build path (dy = 0)
+	if CommDKP.LootStrip and CommDKP.LootStrip.AttachGuild then CommDKP.LootStrip:AttachGuild(f) end   -- AD-47 §5.5 (1)
 	core.Initialized = true
 	return CommDKP.UIConfig;
 end

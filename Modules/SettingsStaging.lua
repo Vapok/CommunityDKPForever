@@ -442,11 +442,19 @@ function S:Discard(surface)
 	if not sess then return end
 	ResetSurface(sess, surface)
 	self:Changed(surface)
-	if surface == "looting" then
-		if CommDKP.RefreshModesWindow then CommDKP:RefreshModesWindow() end
-	elseif CommDKP.RefreshOptionsUI then
-		CommDKP:RefreshOptionsUI()
-	end
+	-- The repaint below runs S:Rebase(), which flushes pending box text into the working copy. During a Discard that
+	-- would re-stage the very edit being thrown away (typed or Entered text still differs from cdkpPainted), so the
+	-- flush is skipped until the boxes have been repainted from the reset working copy (AD-47 §5.1: Discard repaints).
+	self.discarding = true
+	local ok, err = pcall(function()
+		if surface == "looting" then
+			if CommDKP.RefreshModesWindow then CommDKP:RefreshModesWindow() end
+		elseif CommDKP.RefreshOptionsUI then
+			CommDKP:RefreshOptionsUI()
+		end
+	end)
+	self.discarding = nil
+	if not ok then geterrorhandler()(err) end
 	if self.session and self:Count("looting") == 0 and self:Count("dkp") == 0 then self:End() end
 end
 
@@ -479,7 +487,7 @@ function S:Rebase()
 	if not self:CheckAuthority() then return 0 end
 	sess = self.session
 	if not sess or not SameCtx(ExecCtx(), sess.ctx) then return 0 end
-	Flush("looting"); Flush("dkp")
+	if not self.discarding then Flush("looting"); Flush("dkp") end
 	local _, saved = SavedTables(sess.ctx)
 	local n = P.Rebase(sess.base, sess.work, saved)
 	self:Changed()

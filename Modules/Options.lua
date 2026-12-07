@@ -70,66 +70,54 @@ local function DrawPercFrame(box)
     CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[box].perc:SetText("%")
 end
 
-local function SaveSettings()
+-- AD-47 §5.3: shared Award / Min / Max boxes are staged; ReadSharedBoxes() is split into ReadSharedBoxes (shared half,
+-- writes the staging work copy) and ApplyPersonal (personal half). Nothing here writes core.DB shared tables.
+local S = CommDKP.SettingsStaging
+local SD = CommDKP.SettingsDialogs
+
+local BONUS_KEYS = { "OnTimeBonus", "BossKillBonus", "CompletionBonus", "NewBossKillBonus", "UnexcusedAbsence", "DecayPercentage" }
+local SLOT_KEYS = { "Head", "Neck", "Shoulders", "Cloak", "Chest", "Bracers", "Hands", "Belt", "Legs", "Boots", "Ring",
+  "Trinket", "OneHanded", "TwoHanded", "OffHand", "Range", "Other" }
+
+local function ReadSharedBoxes()
   -- AD-44 §3.2: the boxes exist for every user, so the write needs the permission, not just the box
-  if CommDKP:CanManage("settings.edit") and CommDKP.ConfigTab4.default[1] then
-    core.DB.DKPBonus.OnTimeBonus = CommDKP.ConfigTab4.default[1]:GetNumber();
-    core.DB.DKPBonus.BossKillBonus = CommDKP.ConfigTab4.default[2]:GetNumber();
-    core.DB.DKPBonus.CompletionBonus = CommDKP.ConfigTab4.default[3]:GetNumber();
-    core.DB.DKPBonus.NewBossKillBonus = CommDKP.ConfigTab4.default[4]:GetNumber();
-    core.DB.DKPBonus.UnexcusedAbsence = CommDKP.ConfigTab4.default[5]:GetNumber();
-    if CommDKP.ConfigTab4.default[6]:GetNumber() < 0 then
-      core.DB.DKPBonus.DecayPercentage = 0 - CommDKP.ConfigTab4.default[6]:GetNumber();
-    else
-      core.DB.DKPBonus.DecayPercentage = CommDKP.ConfigTab4.default[6]:GetNumber();
-    end
-    CommDKP.ConfigTab2.decayDKP:SetNumber(core.DB.DKPBonus.DecayPercentage);
-    CommDKP.ConfigTab4.default[6]:SetNumber(core.DB.DKPBonus.DecayPercentage)
-    core.DB.DKPBonus.BidTimer = CommDKP.ConfigTab4.bidTimer:GetNumber();
-
-    core.DB.MinBidBySlot.Head = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[1]:GetNumber()
-    core.DB.MinBidBySlot.Neck = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[2]:GetNumber()
-    core.DB.MinBidBySlot.Shoulders = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[3]:GetNumber()
-    core.DB.MinBidBySlot.Cloak = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[4]:GetNumber()
-    core.DB.MinBidBySlot.Chest = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[5]:GetNumber()
-    core.DB.MinBidBySlot.Bracers = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[6]:GetNumber()
-    core.DB.MinBidBySlot.Hands = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[7]:GetNumber()
-    core.DB.MinBidBySlot.Belt = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[8]:GetNumber()
-    core.DB.MinBidBySlot.Legs = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[9]:GetNumber()
-    core.DB.MinBidBySlot.Boots = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[10]:GetNumber()
-    core.DB.MinBidBySlot.Ring = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[11]:GetNumber()
-    core.DB.MinBidBySlot.Trinket = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[12]:GetNumber()
-    core.DB.MinBidBySlot.OneHanded = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[13]:GetNumber()
-    core.DB.MinBidBySlot.TwoHanded = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[14]:GetNumber()
-    core.DB.MinBidBySlot.OffHand = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[15]:GetNumber()
-    core.DB.MinBidBySlot.Range = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[16]:GetNumber()
-    core.DB.MinBidBySlot.Other = CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17]:GetNumber()
-
-    if IsMaxBidMode(core.DB.modes) then
-      core.DB.MaxBidBySlot.Head = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[1]:GetNumber()
-      core.DB.MaxBidBySlot.Neck = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[2]:GetNumber()
-      core.DB.MaxBidBySlot.Shoulders = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[3]:GetNumber()
-      core.DB.MaxBidBySlot.Cloak = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[4]:GetNumber()
-      core.DB.MaxBidBySlot.Chest = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[5]:GetNumber()
-      core.DB.MaxBidBySlot.Bracers = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[6]:GetNumber()
-      core.DB.MaxBidBySlot.Hands = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[7]:GetNumber()
-      core.DB.MaxBidBySlot.Belt = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[8]:GetNumber()
-      core.DB.MaxBidBySlot.Legs = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[9]:GetNumber()
-      core.DB.MaxBidBySlot.Boots = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[10]:GetNumber()
-      core.DB.MaxBidBySlot.Ring = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[11]:GetNumber()
-      core.DB.MaxBidBySlot.Trinket = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[12]:GetNumber()
-      core.DB.MaxBidBySlot.OneHanded = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[13]:GetNumber()
-      core.DB.MaxBidBySlot.TwoHanded = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[14]:GetNumber()
-      core.DB.MaxBidBySlot.OffHand = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[15]:GetNumber()
-      core.DB.MaxBidBySlot.Range = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[16]:GetNumber()
-      core.DB.MaxBidBySlot.Other = CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[17]:GetNumber()
+  local tab4 = CommDKP.ConfigTab4
+  if S and tab4 and CommDKP:CanManage("settings.edit") and tab4.default and tab4.default[1] then
+    -- a box is written only if the user typed in it (untouched boxes never create phantom diffs)
+    local function typed(box) return box and box:GetText() ~= box.cdkpPainted end
+    local bonus = S:Working("DKPBonus")
+    for i, key in ipairs(BONUS_KEYS) do
+      local box = tab4.default[i]
+      if typed(box) then
+        local v = box:GetNumber()
+        if key == "DecayPercentage" then
+          v = math.abs(v)                       -- stored as its absolute value
+          box:SetNumber(v)
+          box.cdkpPainted = box:GetText()
+        end
+        bonus[key] = v
       end
-  end
+    end
+    if typed(tab4.bidTimer) then bonus.BidTimer = tab4.bidTimer:GetNumber() end
 
+    local minBids = S:Working("MinBidBySlot")
+    for i, key in ipairs(SLOT_KEYS) do
+      local box = tab4.DefaultMinBids.SlotBox[i]
+      if typed(box) then minBids[key] = box:GetNumber() end
+    end
+    if IsMaxBidMode(core.DB.modes) then            -- saved modes (card visibility follows saved rules)
+      local maxBids = S:Working("MaxBidBySlot")
+      for i, key in ipairs(SLOT_KEYS) do
+        local box = tab4.DefaultMaxBids.SlotBox[i]
+        if typed(box) then maxBids[key] = box:GetNumber() end
+      end
+    end
+    S:Changed("dkp")
+  end
+end
+
+local function ApplyPersonal()
   local ui = CommDKP:GetMainWindow(); if ui then ui:SetScale(core.DB.defaults.CommDKPScaleSize) end
-  core.DB.defaults.HistoryLimit = CommDKP.ConfigTab4.history:GetNumber();
-  core.DB.defaults.DKPHistoryLimit = CommDKP.ConfigTab4.DKPHistory:GetNumber();
-  core.DB.defaults.TooltipHistoryCount = CommDKP.ConfigTab4.TooltipHistory:GetNumber();
   CommDKP:DKPTable_Update()
 end
 
@@ -209,31 +197,39 @@ function CommDKP:RefreshOptionsUI()
   if CommDKP.RefreshPriceTable then CommDKP:RefreshPriceTable() end
   local tab4 = CommDKP.ConfigTab4
   if not tab4 then return end
+  -- AD-47 §5.3: merge remote/saved changes under pending edits, then paint the staged view
+  if S then S:Rebase() end
   -- N-34.3 (AD-34.8): guarded writes; an older sender with missing keys must not raise inside a comm handler.
-  local function put(box, v) if box and v ~= nil then box:SetText(tostring(v)) end end
-  if tab4.default and tab4.default[1] and core.DB and core.DB.DKPBonus then
-    local b = core.DB.DKPBonus
+  local function put(box, v)
+    if box and v ~= nil then box:SetText(tostring(v)); box.cdkpPainted = box:GetText() end
+  end
+  local bonusView = S and S:View("DKPBonus") or core.DB.DKPBonus
+  local minView = S and S:View("MinBidBySlot") or core.DB.MinBidBySlot
+  local maxView = S and S:View("MaxBidBySlot") or core.DB.MaxBidBySlot
+  if tab4.default and tab4.default[1] and bonusView then
+    local b = bonusView
     put(tab4.default[1], b.OnTimeBonus)
     put(tab4.default[2], b.BossKillBonus)
     put(tab4.default[3], b.CompletionBonus)
     put(tab4.default[4], b.NewBossKillBonus)
     put(tab4.default[5], b.UnexcusedAbsence)
     put(tab4.default[6], b.DecayPercentage)
-    if tonumber(b.DecayPercentage) and CommDKP.ConfigTab2 and CommDKP.ConfigTab2.decayDKP then
-      CommDKP.ConfigTab2.decayDKP:SetNumber(tonumber(b.DecayPercentage))
+    local savedDecay = tonumber(core.DB.DKPBonus and core.DB.DKPBonus.DecayPercentage)
+    if savedDecay and CommDKP.ConfigTab2 and CommDKP.ConfigTab2.decayDKP then
+      CommDKP.ConfigTab2.decayDKP:SetNumber(savedDecay)
     end
     if tonumber(b.BidTimer) and tab4.bidTimerSlider then tab4.bidTimerSlider:SetValue(tonumber(b.BidTimer)) end
     put(tab4.bidTimer, b.BidTimer)
   end
   local SLOTS = { "Head", "Neck", "Shoulders", "Cloak", "Chest", "Bracers", "Hands", "Belt", "Legs", "Boots", "Ring", "Trinket", "OneHanded", "TwoHanded", "OffHand", "Range", "Other" }
-  if tab4.DefaultMinBids and tab4.DefaultMinBids.SlotBox and core.DB and core.DB.MinBidBySlot then
+  if tab4.DefaultMinBids and tab4.DefaultMinBids.SlotBox and minView then
     for i = 1, 17 do
-      put(tab4.DefaultMinBids.SlotBox[i], core.DB.MinBidBySlot[SLOTS[i]])
+      put(tab4.DefaultMinBids.SlotBox[i], minView[SLOTS[i]])
     end
   end
-  if tab4.DefaultMaxBids and tab4.DefaultMaxBids.SlotBox and core.DB and core.DB.MaxBidBySlot then
+  if tab4.DefaultMaxBids and tab4.DefaultMaxBids.SlotBox and maxView then
     for i = 1, 17 do
-      put(tab4.DefaultMaxBids.SlotBox[i], core.DB.MaxBidBySlot[SLOTS[i]])
+      put(tab4.DefaultMaxBids.SlotBox[i], maxView[SLOTS[i]])
     end
   end
 end
@@ -466,16 +462,16 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.default[i]:SetTextInsets(10, 10, 5, 5)
       CommDKP.ConfigTab4.default[i]:SetScript("OnEscapePressed", function(self)    -- clears focus on esc
         self:HighlightText(0,0)
-        SaveSettings()
+        ReadSharedBoxes()
         self:ClearFocus()
       end)
       CommDKP.ConfigTab4.default[i]:SetScript("OnEnterPressed", function(self)    -- clears focus on esc
         self:HighlightText(0,0)
-        SaveSettings()
+        ReadSharedBoxes()
         self:ClearFocus()
       end)
       CommDKP.ConfigTab4.default[i]:SetScript("OnTabPressed", function(self)    -- clears focus on esc
-        SaveSettings()
+        ReadSharedBoxes()
         if i == 6 then
           self:HighlightText(0,0)
           CommDKP.ConfigTab4.DefaultMinBids.SlotBox[1]:SetFocus()
@@ -611,12 +607,12 @@ function CommDKP:Options()
         CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i]:SetTextInsets(10, 10, 5, 5)
         CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i]:SetScript("OnEscapePressed", function(self)    -- clears focus on esc
           self:HighlightText(0,0)
-          SaveSettings()
+          ReadSharedBoxes()
           self:ClearFocus()
         end)
         CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i]:SetScript("OnEnterPressed", function(self)    -- clears focus on esc
           self:HighlightText(0,0)
-          SaveSettings()
+          ReadSharedBoxes()
           self:ClearFocus()
         end)
         CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i]:SetScript("OnTabPressed", function(self)    -- clears focus on esc
@@ -624,35 +620,35 @@ function CommDKP:Options()
             self:HighlightText(0,0)
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17]:SetFocus()
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           elseif i == 5 then
             self:HighlightText(0,0)
             CommDKP.UIConfig.TabMenu.ScrollFrame:SetVerticalScroll(200)
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i+1]:SetFocus()
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i+1]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           elseif i == 13 then
             self:HighlightText(0,0)
             CommDKP.UIConfig.TabMenu.ScrollFrame:SetVerticalScroll(200)
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[14]:SetFocus()
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[14]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           elseif i == 17 then
             self:HighlightText(0,0)
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[9]:SetFocus()
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[9]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           elseif i == 16 then
             self:HighlightText(0,0)
             CommDKP.UIConfig.TabMenu.ScrollFrame:SetVerticalScroll(1)
             CommDKP.ConfigTab4.default[1]:SetFocus()
             CommDKP.ConfigTab4.default[1]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           else
             self:HighlightText(0,0)
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i+1]:SetFocus()
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i+1]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           end
         end)
         CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i]:SetScript("OnEnter", function(self)
@@ -758,12 +754,12 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.BroadcastMinBids:SetSize(140, W.H)
       CommDKP.ConfigTab4.BroadcastMinBids:SetScript("OnClick", function()
         if not CommDKP:CanManage("settings.edit") then return end          -- AD-20.2.5 (PM-13.3): click-time officer gate
+        if S and S:Count("dkp", { flush = true }) > 0 then return end      -- AD-47 §4.5: broadcasts send saved values only
         StaticPopupDialogs["SEND_MINBIDS"] = {
           text = L["BCASTMINBIDCONFIRM"],
           button1 = L["YES"],
           button2 = L["NO"],
           OnAccept = function()
-            SaveSettings()
             CommDKP.Sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min"))   -- AD-36.1.1
             CommDKP:Print(L["MINBIDVALUESSENT"])
           end,
@@ -804,12 +800,12 @@ function CommDKP:Options()
         CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i]:SetTextInsets(10, 10, 5, 5)
         CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i]:SetScript("OnEscapePressed", function(self)    -- clears focus on esc
           self:HighlightText(0,0)
-          SaveSettings()
+          ReadSharedBoxes()
           self:ClearFocus()
         end)
         CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i]:SetScript("OnEnterPressed", function(self)    -- clears focus on esc
           self:HighlightText(0,0)
-          SaveSettings()
+          ReadSharedBoxes()
           self:ClearFocus()
         end)
         CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i]:SetScript("OnTabPressed", function(self)    -- clears focus on esc
@@ -817,35 +813,35 @@ function CommDKP:Options()
             self:HighlightText(0,0)
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[17]:SetFocus()
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[17]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           elseif i == 5 then
             self:HighlightText(0,0)
             CommDKP.UIConfig.TabMenu.ScrollFrame:SetVerticalScroll(200)
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i+1]:SetFocus()
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i+1]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           elseif i == 13 then
             self:HighlightText(0,0)
             CommDKP.UIConfig.TabMenu.ScrollFrame:SetVerticalScroll(200)
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[14]:SetFocus()
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[14]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           elseif i == 17 then
             self:HighlightText(0,0)
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[9]:SetFocus()
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[9]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           elseif i == 16 then
             self:HighlightText(0,0)
             CommDKP.UIConfig.TabMenu.ScrollFrame:SetVerticalScroll(1)
             CommDKP.ConfigTab4.default[1]:SetFocus()
             CommDKP.ConfigTab4.default[1]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           else
             self:HighlightText(0,0)
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i+1]:SetFocus()
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i+1]:HighlightText()
-            SaveSettings()
+            ReadSharedBoxes()
           end
         end)
         CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i]:SetScript("OnEnter", function(self)
@@ -974,12 +970,12 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.BroadcastMaxBids:SetSize(140, W.H)
       CommDKP.ConfigTab4.BroadcastMaxBids:SetScript("OnClick", function()
         if not CommDKP:CanManage("settings.edit") then return end          -- AD-20.2.5 (PM-13.3): click-time officer gate
+        if S and S:Count("dkp", { flush = true }) > 0 then return end      -- AD-47 §4.5: broadcasts send saved values only
         StaticPopupDialogs["SEND_MAXBIDS"] = {
           text = L["BCASTMAXBIDCONFIRM"],
           button1 = L["YES"],
           button2 = L["NO"],
           OnAccept = function()
-            SaveSettings()
             CommDKP.Sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max"))   -- AD-36.1.1
             CommDKP:Print(L["MAXBIDVALUESSENT"])
           end,
@@ -1165,7 +1161,7 @@ function CommDKP:Options()
     self:ClearFocus()
   end)
   CommDKP.ConfigTab4.DKPHistory:SetScript("OnEditFocusLost", function(self)    -- clears focus on esc
-    CommDKP.ConfigTab4.DKPHistorySlider:SetValue(CommDKP.ConfigTab4.history:GetNumber());
+    CommDKP.ConfigTab4.DKPHistorySlider:SetValue(CommDKP.ConfigTab4.DKPHistory:GetNumber());
   end)
   CommDKP.ConfigTab4.DKPHistory:SetPoint("TOP", CommDKP.ConfigTab4.DKPHistorySlider, "BOTTOM", 0, -3)     
   W.StyleEditBox(CommDKP.ConfigTab4.DKPHistory, { numeric = true, align = "CENTER" })
@@ -1405,52 +1401,11 @@ function CommDKP:Options()
   CommDKP.ConfigTab4.submitSettings:ClearAllPoints();
   ActionSlot(CommDKP.ConfigTab4.submitSettings, 4, "primary")
 
+  -- AD-47 §5.3 interim (47O replaces this button with the sticky footer): validate, confirm, then Commit.
   CommDKP.ConfigTab4.submitSettings:SetScript("OnClick", function()
-    if CommDKP:CanManage("settings.edit") then
-      for i=1, 6 do
-        if not tonumber(CommDKP.ConfigTab4.default[i]:GetText()) then
-          StaticPopupDialogs["OPTIONS_VALIDATION"] = {
-            text = L["INVALIDOPTIONENTRY"].." "..CommDKP.ConfigTab4.default[i].tooltipText..". "..L["PLEASEUSENUMS"],
-            button1 = L["OK"],
-            timeout = 0,
-            whileDead = true,
-            hideOnEscape = true,
-            preferredIndex = 3,
-          }
-          StaticPopup_Show ("OPTIONS_VALIDATION")
-
-        return;
-        end
-      end
-      for i=1, 17 do
-        if not tonumber(CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i]:GetText()) then
-          StaticPopupDialogs["OPTIONS_VALIDATION"] = {
-            text = L["INVALIDMINBIDENTRY"].." "..CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i].tooltipText..". "..L["PLEASEUSENUMS"],
-            button1 = L["OK"],
-            timeout = 0,
-            whileDead = true,
-            hideOnEscape = true,
-            preferredIndex = 3,
-          }
-          StaticPopup_Show ("OPTIONS_VALIDATION")
-
-        return;
-        end
-      end
-    end
-    
-    SaveSettings()
-    if CommDKP.PRM.routing then
-      -- AD-44 §5.4: a Community Team records what changed; a failed record reports itself instead of "saved"
-      if CommDKP.PRM.Ops:RecordSettingsDiff(CommDKP.PRM:GetExecContext().teamId) then
-        CommDKP:Print(L["DEFAULTSETSAVED"])
-      end
-    else
-      if CommDKP:CanManage("settings.edit") and IsInGuild() then
-        CommDKP.Sync:SendData("CommDKPDKPModes", { core.DB.modes, core.DB.DKPBonus, core.DB.raiders })
-      end
-      CommDKP:Print(L["DEFAULTSETSAVED"])
-    end
+    if not (S and SD and CommDKP:CanManage("settings.edit")) then return end
+    if not S:Validate("dkp") then return end
+    SD:Confirm("dkp", function() S:Commit("dkp") end)
   end)
 
   -- Chatframe Selection 
@@ -1727,6 +1682,30 @@ function CommDKP:Options()
     end
   end
 
+  -- AD-47 AC-42.12: General (personal) sliders save immediately; scale and table refresh apply on release / box blur
+  do
+    local personal = {
+      { slider = tab4.historySlider,        box = tab4.history,        key = "HistoryLimit" },
+      { slider = tab4.DKPHistorySlider,     box = tab4.DKPHistory,     key = "DKPHistoryLimit" },
+      { slider = tab4.TooltipHistorySlider, box = tab4.TooltipHistory, key = "TooltipHistoryCount" },
+      { slider = tab4.CommDKPScaleSize,     box = tab4.UIScaleSize,    key = "CommDKPScaleSize" },
+    }
+    for _, p in ipairs(personal) do
+      p.slider:HookScript("OnValueChanged", function(self, value) core.DB.defaults[p.key] = value end)
+      p.slider:HookScript("OnMouseUp", function() ApplyPersonal() end)
+      p.box:HookScript("OnEditFocusLost", function() ApplyPersonal() end)
+    end
+  end
+
+  -- AD-47 §5.1: baseline of every staged box = the text just painted at build (the flusher writes only typed edits)
+  for i = 1, 6 do tab4.default[i].cdkpPainted = tab4.default[i]:GetText() end
+  tab4.bidTimer.cdkpPainted = tab4.bidTimer:GetText()
+  for i = 1, 17 do
+    tab4.DefaultMinBids.SlotBox[i].cdkpPainted = tab4.DefaultMinBids.SlotBox[i]:GetText()
+    tab4.DefaultMaxBids.SlotBox[i].cdkpPainted = tab4.DefaultMaxBids.SlotBox[i]:GetText()
+  end
+  if S then S:RegisterFlusher("dkp", ReadSharedBoxes) end
+
   -- Options Footer (empty frame to push bottom of scrollframe down)
   CommDKP.ConfigTab4.OptionsFooterFrame = CreateFrame("Frame", nil, CommDKP.ConfigTab4);
   CommDKP.ConfigTab4.OptionsFooterFrame:SetSize(OPT_CARD_W, 1);
@@ -1735,12 +1714,5 @@ function CommDKP:Options()
   BindTabContext(tab4, ShiftStack)
   tab4.cdkpRestack = Restack
   CommDKP:ApplyOptionsContext()
-
-  -- Q-44.1 (AD-44 §5.4): closing the main window records Community Team edits committed here but never saved
-  if CommDKP.UIConfig then
-    CommDKP.UIConfig:HookScript("OnHide", function()
-      local PRM = CommDKP.PRM
-      if PRM and PRM.Ops then PRM.Ops:RecordPendingSettings() end
-    end)
-  end
+  -- AD-47 §3.9: the main-window OnHide guard lives in CreateMenu (CommunityDKP.lua); no hook is installed here.
 end

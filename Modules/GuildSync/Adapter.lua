@@ -587,6 +587,94 @@ function A:RecordSettingsDiff(ev)
 end
 
 ------------------------------------------------
+-- 46I: D-7 IMPORT (§13.6). A validated legacy officer push is re-authored as an IMPORT op by a v1.2.1 officer.
+------------------------------------------------
+local SETTINGS_KIND = { SET_MODES = "modes", SET_MIN = "min", SET_MAX = "max" }
+
+local function CanonName(name)
+	local PRM = CommDKP.PRM
+	return PRM and PRM.Store and PRM.Store.CanonicalName(name) or nil
+end
+
+-- Authors the IMPORT op (or settings ops) for one legacy push. Runs after the jitter, only if not cancelled.
+local function AuthorImport(kind, d, ct, tt, tl, from)
+	local J, E = GS.Journal, GS.Engine
+	local PRM = CommDKP.PRM
+	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready()) or (PRM and PRM.routing) then return end
+	local g = SETTINGS_KIND[kind]
+	if g then
+		-- Settings imports go through LWW like SET_*; item lists travel as PRICES chunks.
+		local st = J:Get()
+		local items
+		local cur
+		if g == "modes" then
+			if type(d) ~= "table" or type(d[1]) ~= "table" then return end
+			cur = { StripModes(d[1]), Copy(d[2]), Copy(d[3]) }
+		else
+			if type(d) ~= "table" or type(d[1]) ~= "table" then return end
+			cur = { Copy(d[1]), {} }
+			items = d[2]
+		end
+		local e = st and st.lww and st.lww[g]
+		local n = 0
+		if not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
+			local op, why = J:Author("IMPORT", "*", { ik = kind, d = cur, ct = ct, tt = tt, from = from })
+			if not op then
+				RecordedFail("IMPORT", why)
+			else
+				J:SetLWW(g, op, cur)
+				A.lastOwn[g] = { L = op.L, at = GetTime() }
+				if E and E.BroadcastOp then E:BroadcastOp(op) end
+				n = n + 1
+			end
+		end
+		if items ~= nil then n = n + A:RecordPrices(g, items, ct) end
+		if n > 0 and E and E.ScheduleHead then E:ScheduleHead("authored") end
+		return
+	end
+	local x = { ik = kind, d = Copy(d), ct = ct, tt = tt, from = from }
+	if kind == "TEAMS" then x.tl = Copy(tl); x.d = nil end
+	local t = (kind == "TEAMS") and "*" or ((kind == "ROSTER_ADD") and (tt or ct) or ct)
+	local op, why = J:Author("IMPORT", t, x)
+	if not op then RecordedFail("IMPORT", why); return end
+	A:MarkKey(op)
+	if E and E.BroadcastOp then E:BroadcastOp(op) end
+	if E and E.ScheduleHead then E:ScheduleHead("authored") end
+end
+
+-- Called by the handler wrappers after the legacy handler ran (legacy path only). inbound = { prefix, sender }.
+function A:MaybeImport(kind, obj, inbound)
+	if type(inbound) ~= "table" or type(obj) ~= "table" then return end
+	if not (self.MAP[inbound.prefix] or self.SETTINGS_PREFIX[inbound.prefix]) then return end
+	local J, E, Tr = GS.Journal, GS.Engine, GS.Trust
+	local sender = inbound.sender
+	if not (core.IsOfficer == true and J:Ready() and type(sender) == "string") then return end
+	if CommDKP:IsSelf(sender) then return end
+	if not (Tr and Tr:IsOfficer(sender)) then return end           -- the legacy push was validated
+	local from = CanonName(sender)
+	if not from then return end
+	local peer = E and E.peers and E.peers[from]
+	if peer and type(peer.b) == "number" and peer.b >= GS.MIN_BUILD then return end   -- a v1.2.1 officer dual-writes itself
+	local key = self:KeyFromLegacy(kind, obj)
+	if not key then return end
+	if self.importQ[key] then return end                           -- one pending election per push
+	self.importCancel[key] = nil
+	self.importQ[key] = true
+	local lo, hi = C().IMPORT_JITTER_MIN or 8, C().IMPORT_JITTER_MAX or 14
+	local ct = obj.CurrentTeam ~= nil and tostring(obj.CurrentTeam) or nil
+	local tt = obj.TargetTeam ~= nil and tostring(obj.TargetTeam) or ct
+	if not ct then self.importQ[key] = nil; return end
+	local d, tl = Copy(obj.Data), Copy(obj.Teams)
+	C_Timer.After(lo + math.random() * (hi - lo), GS.GM(function()
+		local cancelled = A.importCancel[key]
+		A.importQ[key] = nil
+		A.importCancel[key] = nil
+		if cancelled then return end                               -- a journal op / IMPORT with this key arrived
+		AuthorImport(kind, d, ct, tt, tl, from)
+	end))
+end
+
+------------------------------------------------
 -- 46H: BASE epochs (§11.8, §13.7), bootstrap, digest checks (§11.9)
 ------------------------------------------------
 local function IsHex16(v)

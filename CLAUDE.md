@@ -27,6 +27,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 | DKP features | `Modules/{Bidding,BidInterface,Award,AutoAward,AdjustDKP,DKPHistory,LootHistory,LootPriceTab,ManageEntries,Standby,RaidTimer,ZeroSumBank,DKPModes,exportDKP,Validate,Repair,ClassGraph}.lua`, `Modules/Modes/` |
 | PRM data / trust | `Modules/PRM/{Context,Store,Roles,Hash,Wire,Ops,Trust,Shell,Sync}.lua` (PRM sync engine is `PRM.SyncEngine`; `CommDKP.Sync` is the AceComm object) |
 | PRM UI / flows | `Modules/PRM/{Gate,GuildState,ContextBar,Join,Raid,Toasts,Roster,TeamDialogs,TeamTab}.lua` |
+| Guild sync | `Modules/GuildSync/{Journal,Trust,Adapter,Engine}.lua` (prefix `CDKPF-GSync`, outside PRM; GS-001/GS-002) |
 
 ## Lua Namespace, Globals & Forever Name Rules
 - Never pollute `_G`. Use the addon namespace table (`local _, core = ...`) and `CommDKP` addon object.
@@ -59,7 +60,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 ## Player-Ran Mode (Community Teams — `Modules/PRM/`)
 - PRM data lives under `CommDKP_DB.__prm` (no separate SavedVariable). Team tables are materialized from the op log (`PRM.Ops`).
 - Permissions go through `CommDKP:CanManage(action, who, ctx)` (`Roles.lua`); every DKP commit goes through `CommDKP:GateCommit` (`Gate.lua`).
-- Wire prefixes are only `CDKPF-Ctl`, `CDKPF-Op`, `CDKPF-Sync`, `CDKPF-Raid` (`Wire.PREFIXES`).
+- Wire prefixes are only the four PRM prefixes `CDKPF-Ctl`, `CDKPF-Op`, `CDKPF-Sync`, `CDKPF-Raid` (`Wire.PREFIXES`); Guild sync's `CDKPF-GSync` lives outside PRM in `Modules/GuildSync/`.
 - `PRM.SwitchContext` (`Context.lua`) is wrapped by `Raid.lua`, and `CommDKP:SetUIMode` (`ContextBar.lua`) by `TeamTab.lua`: check both when changing either.
 - Design specs: `../Harness/projects/CommunityDKPForever/specs/archive/v1_1_0/` (`ad37_cdkp031_prm_foundations.md` through `ad44_cdkp038_manage_tab_dkp_rules.md`; index: `../Harness/projects/CommunityDKPForever/specs/INDEX.md`).
 - Keep PRM code strictly isolated from legacy GM wire protocols:

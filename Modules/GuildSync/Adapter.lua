@@ -173,6 +173,21 @@ function A:OnLegacySend(prefix, data, target, targetTeam)
 	if E and E.ScheduleHead then E:ScheduleHead("authored") end
 end
 
+local function CanonName(name)
+	local PRM = CommDKP.PRM
+	return PRM and PRM.Store and PRM.Store.CanonicalName(name) or nil
+end
+
+-- A sender is a GuildSync peer iff it has sent us a valid CDKPF-GSync HEAD for this guild (a v1.2.0 client cannot).
+-- Deliberately NOT gated on peer.b >= GS.MIN_BUILD: dev builds report 10200 until the release bump (R-46T3-1).
+function A:IsGSyncPeer(name)
+	local E = GS.Engine
+	local canon = CanonName(name)
+	return canon ~= nil and E ~= nil and E.peers ~= nil and E.peers[canon] ~= nil
+end
+
+local SETTINGS_KINDS = { SET_MODES = true, SET_MIN = true, SET_MAX = true }
+
 ------------------------------------------------
 -- §13.1 wrappers (installed once)
 ------------------------------------------------
@@ -208,6 +223,13 @@ local function InstallWrappers()
 			local orig = CommDKP[name]
 			if type(orig) == "function" then
 				CommDKP[name] = function(self, obj, ...)
+					if not A.applying and SETTINGS_KINDS[kind] then
+						local ib = A.inbound[#A.inbound]
+						if ib and A.SETTINGS_PREFIX[ib.prefix] and GS.Journal:Ready() and A:IsGSyncPeer(ib.sender) then
+							Trace("gsync: ignored legacy %s push from GuildSync peer", kind)
+							return
+						end
+					end
 					local key, info
 					if not A.applying then
 						key, info = A:KeyFromLegacy(kind, obj)
@@ -314,8 +336,9 @@ local function ApplyOne(op)
 		return
 	end
 	local key, info = A:DedupeKey(k, op.x)
+	local isSetting = (k == "SET_MODES" or k == "SET_MIN" or k == "SET_MAX")
 	if key then A.importCancel[key] = true end          -- a verified op cancels a pending D-7 IMPORT with this key
-	if key and A:Seen(key, info) then
+	if key and not isSetting and A:Seen(key, info) then   -- settings: LWW is the only dedupe (R-46T3-1)
 		J:MarkApplied(op)                                -- the legacy push already applied it
 		return
 	end
@@ -591,11 +614,6 @@ end
 ------------------------------------------------
 local SETTINGS_KIND = { SET_MODES = "modes", SET_MIN = "min", SET_MAX = "max" }
 
-local function CanonName(name)
-	local PRM = CommDKP.PRM
-	return PRM and PRM.Store and PRM.Store.CanonicalName(name) or nil
-end
-
 -- Authors the IMPORT op (or settings ops) for one legacy push. Runs after the jitter, only if not cancelled.
 local function AuthorImport(kind, d, ct, tt, tl, from)
 	local J, E = GS.Journal, GS.Engine
@@ -653,8 +671,7 @@ function A:MaybeImport(kind, obj, inbound)
 	if not (Tr and Tr:IsOfficer(sender)) then return end           -- the legacy push was validated
 	local from = CanonName(sender)
 	if not from then return end
-	local peer = E and E.peers and E.peers[from]
-	if peer and type(peer.b) == "number" and peer.b >= GS.MIN_BUILD then return end   -- a v1.2.1 officer dual-writes itself
+	if self:IsGSyncPeer(sender) then return end                    -- a GuildSync peer dual-writes itself (R-46T3-1)
 	local key = self:KeyFromLegacy(kind, obj)
 	if not key then return end
 	if self.importQ[key] then return end                           -- one pending election per push

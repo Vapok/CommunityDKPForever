@@ -184,6 +184,13 @@ function CommDKP:ApplyOptionsContext()
   tab4.BroadcastMaxBids:SetShown(showMax)
   AnchorGeneralSliders(tab4)
 
+  local ctCard = tab4.CommunityTeamsCard          -- nil when Theme is absent (the card is never built)
+  if ctCard then                                  -- CDKP-045 R-49-3 (G2-5): Community Teams settings never show on the Guild tab
+    local team, was = SD.IsTeamView(), ctCard:IsShown() and true or false
+    ctCard:SetShown(team)
+    if team and not was and ctCard.RefreshRaidPrefs then ctCard.RefreshRaidPrefs() end   -- tray / blocked list may have moved while hidden
+  end
+
   tab4.cdkpRestack()
   if tab4.LayoutSaveFooter then tab4.LayoutSaveFooter() end   -- AD-47 §5.4: footer follows CanManage
   if tab4.PaintDKPStaging then tab4.PaintDKPStaging() end
@@ -1571,7 +1578,7 @@ function CommDKP:Options()
     ShiftStack(scopeH)
   end
 
-  -- CDKP-033 (AD-39 §2): Community Teams accent card. Built last, shown to every user in both modes (a taste setting).
+  -- CDKP-033 (AD-39 §2) / CDKP-045 R-49-3: Community Teams card. Built last; shown only while a Community Team is viewed.
   local Theme = CommDKP.Theme
   local accentCard, PaintAccentRow
   if Theme and not tab4.CommunityTeamsCard then
@@ -1579,6 +1586,7 @@ function CommDKP:Options()
     local accentSlot = stack[#stack]
     tab4.CommunityTeamsCard, accentCard = card, card
     BuildRaidPrefs(card, body)
+    if not SD.IsTeamView() then card:Hide() end                -- R-49-3: never flashes when built while viewing Guild
 
     local accentTop = CreateFrame("Frame", nil, body)          -- the accent row starts below the raid rows
     accentTop:SetHeight(1)

@@ -1762,7 +1762,7 @@ function CommDKP:Options()
       local pill, ctx = tab4.UnsavedPill, tab4.ContextPill
       pill:ClearAllPoints()
       if ctx and ctx:IsShown() then pill:SetPoint("RIGHT", ctx, "LEFT", -6, 0)
-      elseif menu.CollapseBtn then pill:SetPoint("RIGHT", menu.CollapseBtn, "LEFT", -6, 0)
+      elseif menu.CollapseBtn then pill:SetPoint("RIGHT", menu.CollapseBtn, "LEFT", -8, 0)
       else pill:SetPoint("RIGHT", menu.Header, "RIGHT", -38, 0) end
     end
     tab4.AnchorUnsavedPill()

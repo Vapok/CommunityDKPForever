@@ -1234,12 +1234,16 @@ if core.DB.modes.rolls.maxKarma == nil then
   function f.DKPModesMain.FlushBoxes()
     local p = f.DKPModesMain
     local rc = p.RollContainer
-    local m = M()
-    if not (m and rc) then return end
+    if not rc then return end
+    local m
     local function flush(box, apply)
-      if box and box:GetText() ~= box.cdkpPainted then apply(box:GetNumber()) end
+      if box and box:GetText() ~= box.cdkpPainted then
+        m = m or M()   -- only a real change starts a staging session
+        if not m then return end
+        if type(m.rolls) ~= "table" then m.rolls = {} end
+        apply(box:GetNumber())
+      end
     end
-    if type(m.rolls) ~= "table" then m.rolls = {} end
     flush(rc.rollMin,  function(v) m.rolls.min = v end)
     flush(rc.rollMax,  function(v) m.rolls.max = v end)
     flush(rc.AddMax,   function(v) m.rolls.AddToMax = v end)

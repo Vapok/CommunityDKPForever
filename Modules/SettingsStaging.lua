@@ -547,16 +547,24 @@ function S:Commit(surface)
 	if not isTeam then
 		local sync = CommDKP.Sync
 		if IsInGuild and IsInGuild() and sync and sync.SendData then
-			if changed.modes or changed.DKPBonus then
-				sync:SendData("CommDKPDKPModes", { core.DB.modes, core.DB.DKPBonus, core.DB.raiders })
-			end
-			if changed.MinBidBySlot then sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min")) end
-			if changed.MaxBidBySlot then sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max")) end
+			local okSend, errSend = pcall(function()
+				if changed.modes or changed.DKPBonus then
+					sync:SendData("CommDKPDKPModes", { core.DB.modes, core.DB.DKPBonus, core.DB.raiders })
+				end
+				if changed.MinBidBySlot then sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min")) end
+				if changed.MaxBidBySlot then sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max")) end
+			end)
+			if not okSend then geterrorhandler()(errSend) end   -- core.DB is the Guild source of truth: carry on
 		end
 	else
 		local Ops = prm.Ops
 		local ok, n = true, 0
-		if Ops and Ops.RecordSettingsDiff then ok, n = Ops:RecordSettingsDiff(ctx.teamId) end
+		local okCall = true
+		if Ops and Ops.RecordSettingsDiff then
+			local r1, r2, r3 = pcall(Ops.RecordSettingsDiff, Ops, ctx.teamId)
+			okCall, ok, n = r1, r2, r3
+			if not okCall then geterrorhandler()(ok); ok, n = false, 0 end
+		end
 		if not ok and (n or 0) == 0 then
 			InCtx(ctx, function()
 				for _, row in ipairs(rows) do P.WritePath(core.DB, row.path, row.old) end

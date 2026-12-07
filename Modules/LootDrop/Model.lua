@@ -52,7 +52,7 @@ end
 -- Session
 ------------------------------------------------
 function Model.New()
-	return { sections = {}, seenCorpse = {}, seenFallback = {}, seenLoot = {}, rev = 0, resolvedRev = 0, nextId = 0 }
+	return { sections = {}, seenCorpse = {}, seenFallback = {}, ledger = {}, rev = 0, resolvedRev = 0, nextId = 0 }
 end
 
 local function Bump(s) s.rev = (s.rev or 0) + 1 end
@@ -94,14 +94,14 @@ function Model.Reset(s, keepLocalTest)
 		for _, sec in ipairs(s.sections) do if sec.localTest then keep[#keep + 1] = sec end end
 	end
 	s.sections = keep
-	s.seenCorpse, s.seenFallback, s.seenLoot = {}, {}, {}
+	s.seenCorpse, s.seenFallback, s.ledger = {}, {}, {}
 	for _, sec in ipairs(keep) do if sec.key then s.seenCorpse[sec.key] = true end end
 	Bump(s)
 	s.resolvedRev = s.rev
 	return s
 end
 
--- G2-10: drop every section of a fully resolved session. Keeps the dedup memory (seenCorpse / seenFallback / seenLoot) so a
+-- G2-10: drop every section of a fully resolved session. Keeps the dedup memory (seenCorpse / seenFallback / ledger) so a
 -- reopened corpse never reappears. Does NOT touch resolvedRev. Returns true when it cleared. Guard is inside: callers just call it.
 function Model.ClearResolved(s)
 	if not Model.AllResolved(s) then return false end
@@ -114,13 +114,32 @@ end
 -- 3.3 State machine
 ------------------------------------------------
 -- First row in display order matching itemKey and one of the states (a set); fixtures included (R-48.7).
-local function FindRow(s, itemKey, states)
-	for row in EachRow(s) do
-		if row.itemKey == itemKey and states[row.state] then return row end
+-- R-48.9: optional scope = { [sectionTable] = true } restricts the match to those sections (nil = all sections).
+local function FindRow(s, itemKey, states, scope)
+	for row, sec in EachRow(s) do
+		if row.itemKey == itemKey and states[row.state] and (scope == nil or scope[sec]) then return row end
 	end
 end
 
 local WAIT_OR_NOBIDS = { WAITING = true, NOBIDS = true }
+
+function Model.FindSection(s, key)
+	if type(key) ~= "string" then return nil end
+	for _, sec in ipairs(s.sections) do
+		if sec.key == key then return sec end
+	end
+	return nil
+end
+
+-- First WAITING / NOBIDS row in display order (the row Model.OnBidStart picks): row, section.
+function Model.FindPending(s, itemKey)
+	itemKey = itemKey ~= nil and tostring(itemKey) or nil
+	if not itemKey then return nil end
+	for row, sec in EachRow(s) do
+		if row.itemKey == itemKey and WAIT_OR_NOBIDS[row.state] then return row, sec end
+	end
+	return nil
+end
 
 function Model.OnBidStart(s, itemKey, now, deBase)
 	itemKey = itemKey ~= nil and tostring(itemKey) or nil
@@ -156,10 +175,10 @@ function Model.OnBidEnd(s, now)
 	return row
 end
 
-function Model.OnAward(s, itemKey, winner, cost, class)
+function Model.OnAward(s, itemKey, winner, cost, class, scope)
 	itemKey = itemKey ~= nil and tostring(itemKey) or nil
 	if not itemKey then return nil end
-	local row = FindRow(s, itemKey, { ACTIVE = true }) or FindRow(s, itemKey, { NOBIDS = true }) or FindRow(s, itemKey, { WAITING = true })
+	local row = FindRow(s, itemKey, { ACTIVE = true }, scope) or FindRow(s, itemKey, { NOBIDS = true }, scope) or FindRow(s, itemKey, { WAITING = true }, scope)
 	if not row then return nil end
 	row.winner = (type(winner) == "string" and (CommDKP:StripRealm(winner) or winner)) or winner
 	row.winnerClass = class
@@ -167,10 +186,10 @@ function Model.OnAward(s, itemKey, winner, cost, class)
 	return Resolve(s, row, STATES.WINNER)
 end
 
-function Model.OnDisenchant(s, itemKey)
+function Model.OnDisenchant(s, itemKey, scope)
 	itemKey = itemKey ~= nil and tostring(itemKey) or nil
 	if not itemKey then return nil end
-	local row = FindRow(s, itemKey, { ACTIVE = true }) or FindRow(s, itemKey, { NOBIDS = true })
+	local row = FindRow(s, itemKey, { ACTIVE = true }, scope) or FindRow(s, itemKey, { NOBIDS = true }, scope)
 	if not row then return nil end
 	return Resolve(s, row, STATES.DISENCHANTED)
 end
@@ -258,6 +277,13 @@ local function MakeRow(item)
 	}
 end
 
+local MAX_CID = 40
+-- R-48.9: pure shape check of a raid context id ("g" = Guild, else a team id); the authoritative check is Ctx.FromId.
+function Model.ValidCid(x)
+	if type(x) ~= "string" or IsSecret(x) then return false end
+	return x == "g" or (#x <= MAX_CID and x:match("^[0-9a-z]+%.[0-9a-z]+%.[0-9a-z]+$") ~= nil)
+end
+
 local MAX_KEY = 200                               -- == ValidateWire t.k cap
 local function CapKey(key)                        -- P-2: deterministic, opaque, <= 159 bytes when capped
 	if #key <= MAX_KEY then return key end
@@ -329,6 +355,7 @@ function Model.AddSection(s, src, now)
 	local sec = {
 		id = s.nextId, key = key, name = src.name, announcer = src.announcer, kind = src.kind or "ML", at = now,
 		rows = {}, localTest = (src.localTest == true) or nil,
+		cid = Model.ValidCid(src.cid) and src.cid or nil,
 	}
 	for _, it in ipairs(items) do sec.rows[#sec.rows + 1] = MakeRow(it) end
 	s.sections[#s.sections + 1] = sec
@@ -406,7 +433,7 @@ function Model.ValidateWire(t)
 		if count ~= 1 then return nil, "link" end
 		items[i] = link
 	end
-	return { v = t.v, k = t.k, n = name, h = t.h, a = t.a, i = items }
+	return { v = t.v, k = t.k, n = name, h = t.h, a = t.a, i = items, x = Model.ValidCid(t.x) and t.x or nil }
 end
 
 ------------------------------------------------

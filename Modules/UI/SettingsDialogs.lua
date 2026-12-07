@@ -150,6 +150,24 @@ local function AttachKeySink(s, blocker, onEnter, onEscape)
 end
 
 local function MakeBlocker(s)
+	local blocker = CreateFrame("Frame", nil, UIParent)
+	blocker:SetAllPoints(UIParent)
+	blocker:SetFrameStrata("FULLSCREEN_DIALOG")
+	blocker:EnableMouse(true)
+	local bt = blocker:CreateTexture(nil, "BACKGROUND")
+	bt:SetAllPoints()
+	bt:SetColorTexture(0, 0, 0, 0.25)
+	blocker:Hide()
+	s.blocker = blocker
+	return blocker
+end
+
+local function Build()
+	local f = CommDKP:CreateForeverWindow("CommDKP_StageConfirm", 440, 200, L.STAGE_CONFIRM_TITLE_LOOT or "",
+		{ style = "plaque", escape = false, floater = false, movable = false })
+	f:SetFrameStrata("FULLSCREEN_DIALOG")
+	f:SetToplevel(true)
+	local s = { f = f }
 	local blocker = MakeBlocker(s)
 
 	s.scope1 = W.CreateText(f, "body", "", "LEFT")

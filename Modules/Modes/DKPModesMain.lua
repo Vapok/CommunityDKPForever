@@ -8,12 +8,8 @@ local W = CommDKP.Widgets
 
 -- AD-47 §5.1: every handler write / handler read targets the staged working copy; saved values (core.DB) are only
 -- touched by build-time normalisation (tagged "AD-47 normalize") and by SettingsStaging:Commit.
--- SettingsStaging.lua always loads first in-game; the passthrough only serves headless loaders that omit it.
-local S = CommDKP.SettingsStaging or {
-  Working = function(_, tbl) return core.DB[tbl] end,
-  View = function(_, tbl) return core.DB and core.DB[tbl] end,
-  Changed = function() end,
-}
+-- SettingsStaging.lua always loads first in-game (headless loaders must load it too).
+local S = CommDKP.SettingsStaging
 local function M() return S:Working("modes") end
 
 -- UX §12.4.4 Modes pane: 4 cards, 456 wide (the pane's right 10 px lane holds the rail), two field columns of 205

@@ -1163,17 +1163,6 @@ core.L = {
   BIDINT_TEAMLINE = "Bidding in %s",
   SETTINGS_SCOPE_NOTE = "Settings for %s. Not shared with other teams.",
 
-  -- CDKP-041 46-0 probe
-  PROBE_CONFIRM = "Probe test: this writes a test tag to Guild Info and your officer note for a few seconds, then restores the original text exactly. Continue?",
-  PROBE_RESTORED = "Probe test: Guild Info and officer note restored.",
-  PROBE_RESTORE_FAIL = "Probe test: could not confirm the restore. Your original text is saved; type /dkp test probe restore.",
-  PROBE_STALE = "Probe test: Guild Info was changed since the probe; nothing was restored.",
-  PROBE_SKIP_COMBAT = "Probe test skipped: not available in combat or during an encounter.",
-  PROBE_SKIP_PERM = "Probe test skipped: you cannot edit Guild Info.",
-  PROBE_SKIP_API = "Probe test skipped: the Guild Info API is not available on this client.",
-  PROBE_SKIP_PENDING = "Probe test: a previous probe was not restored. Type /dkp test probe restore first.",
-  PROBE_WATCH_START = "Probe watch: recording guild events for 60 seconds.",
-
   -- CDKP-042 (AD-47): Looting Mode strip and buffered settings
   LOOTSTRIP_C_1ST = "1st Bidder",
   LOOTSTRIP_C_2ND = "2nd Bidder",

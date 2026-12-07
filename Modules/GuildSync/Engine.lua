@@ -817,6 +817,7 @@ if CreateFrame and not E.frame then
 			After(C.HEAD_LOGIN_DELAY, function() E:AnnounceHead("login") end)
 			After(C.HEAD_INTERVAL_OFFICER, OfficerTick)
 			After(60, function() if J():Ready() then J():Prune() end end)
+			After(20, function() local t = Tr(); if t and J():Ready() then t:Recheck() end end)      -- §12.5 (R-46R-1 M-4)
 			local me = CommDKP.PRM.Store.CanonicalName(CommDKP:GetPlayerName()) or ""      -- hash jitter: no shared PRNG draw (7a)
 			local jitter = (tonumber(CommDKP.PRM.Hash.H32_SHA(me .. "|boot|" .. tostring(GetTime())), 16) or 0) % (C.BOOTSTRAP_JITTER + 1)
 			After(C.BOOTSTRAP_WAIT + jitter, function()

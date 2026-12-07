@@ -423,6 +423,7 @@ function A:ApplyVerified(list)
 	end)
 	local slice = C().APPLY_SLICE or 25
 	local i = 1
+	A.applyPending = (A.applyPending or 0) + #ops      -- R-46R-1 M-3: read by Engine:State priority 3
 	local step
 	step = GS.GM(function()
 		local last = math.min(i + slice - 1, #ops)
@@ -434,6 +435,7 @@ function A:ApplyVerified(list)
 				Trace("gsync: ApplyOne failed: %s", tostring(err))
 			end
 		end
+		A.applyPending = math.max(0, (A.applyPending or 0) - (last - i + 1))
 		i = last + 1
 		if i <= #ops then C_Timer.After(0, step) end
 	end)

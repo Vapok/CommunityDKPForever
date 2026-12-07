@@ -27,7 +27,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 | DKP features | `Modules/{Bidding,BidInterface,Award,AutoAward,AdjustDKP,DKPHistory,LootHistory,LootPriceTab,ManageEntries,Standby,RaidTimer,ZeroSumBank,DKPModes,exportDKP,Validate,Repair,ClassGraph}.lua`, `Modules/Modes/` |
 | PRM data / trust | `Modules/PRM/{Context,Store,Roles,Hash,Wire,Ops,Trust,Shell,Sync}.lua` (PRM sync engine is `PRM.SyncEngine`; `CommDKP.Sync` is the AceComm object) |
 | PRM UI / flows | `Modules/PRM/{Gate,GuildState,ContextBar,Join,Raid,Toasts,Roster,TeamDialogs,TeamTab}.lua` |
-| Guild sync | `Modules/GuildSync/{Journal,Trust,Adapter,Engine}.lua` (prefix `CDKPF-GSync`, outside PRM; GS-001/GS-002) |
+| Guild sync | `Modules/GuildSync/{Journal,Trust,Engine,Adapter}.lua` (prefix `CDKPF-GSync`, outside PRM; GS-001/GS-002) |
 
 ## Lua Namespace, Globals & Forever Name Rules
 - Never pollute `_G`. Use the addon namespace table (`local _, core = ...`) and `CommDKP` addon object.

@@ -530,7 +530,7 @@ end
 local function Now() return (GetServerTime and GetServerTime()) or time() end
 
 -- Stores a received op (deep copy). state = "verified" | "quarantine". Returns false when the op is not stored
--- (already pruned below the floor, or it conflicts with the op held at the same (c, s)).
+-- (already pruned below the floor, or it conflicts with a *verified* op held at (c, s); a verified op replaces a quarantined one).
 function J:Put(op, state)
 	local st = self:Get()
 	if not (st and not J.readOnly and type(op) == "table" and type(op.c) == "string" and type(op.s) == "number") then return false end

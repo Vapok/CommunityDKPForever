@@ -201,5 +201,8 @@ function Tr:Recheck()
 		local A = GS.Adapter
 		if A and A.ApplyVerified then A:ApplyVerified(out) end
 	end
+	if budget <= 0 then      -- R-46R-1 M-4 (§12.5): budget exhausted, continue next frame (each pass releases >= 1 op)
+		C_Timer.After(0, GS.GM(function() Tr:Recheck() end))
+	end
 	return out
 end

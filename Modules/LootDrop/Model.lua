@@ -101,6 +101,15 @@ function Model.Reset(s, keepLocalTest)
 	return s
 end
 
+-- G2-10: drop every section of a fully resolved session. Keeps the dedup memory (seenCorpse / seenFallback / seenLoot) so a
+-- reopened corpse never reappears. Does NOT touch resolvedRev. Returns true when it cleared. Guard is inside: callers just call it.
+function Model.ClearResolved(s)
+	if not Model.AllResolved(s) then return false end
+	s.sections = {}
+	Bump(s)
+	return true
+end
+
 ------------------------------------------------
 -- 3.3 State machine
 ------------------------------------------------
@@ -249,6 +258,14 @@ local function MakeRow(item)
 	}
 end
 
+local MAX_KEY = 200                               -- == ValidateWire t.k cap
+local function CapKey(key)                        -- P-2: deterministic, opaque, <= 159 bytes when capped
+	if #key <= MAX_KEY then return key end
+	local h = 5381
+	for i = 1, #key do h = (h * 33 + key:byte(i)) % 2147483629 end   -- no bit library; span < 2^31
+	return key:sub(1, 150) .. "#" .. ("%x"):format(h)
+end
+
 function Model.AddSection(s, src, now)
 	if type(src) ~= "table" or type(src.items) ~= "table" then return nil end
 	now = now or 0
@@ -274,7 +291,7 @@ function Model.AddSection(s, src, now)
 				end
 			end
 			sort(guids)
-			key = concat(guids, ",")
+			key = CapKey(concat(guids, ","))
 			markCorpse = guids
 			if key == "" then key = (src.name or "?") .. "|" .. now end
 		else
@@ -284,7 +301,7 @@ function Model.AddSection(s, src, now)
 				keys[#keys + 1] = tostring(it.itemKey or (type(it.link) == "string" and it.link:match("|Hitem:(%d+)")) or "?")
 			end
 			sort(keys)
-			key = tostring(src.name or "") .. "|" .. concat(keys, ",")
+			key = CapKey(tostring(src.name or "") .. "|" .. concat(keys, ","))
 			local seen = s.seenFallback[key]
 			if seen and now - seen < LD.DEDUP_WINDOW_SECONDS then return nil end
 			markFallback = key
@@ -293,6 +310,8 @@ function Model.AddSection(s, src, now)
 
 	while #items > LD.MAX_ITEMS do items[#items] = nil end
 	if #items == 0 then return nil end
+
+	Model.ClearResolved(s)                                     -- G2-10: a fully resolved session is replaced by the new drop
 
 	if #s.sections >= LD.MAX_SECTIONS then                     -- evict the oldest fully resolved section, else drop the new one
 		local evict

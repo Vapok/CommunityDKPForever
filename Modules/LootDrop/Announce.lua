@@ -314,6 +314,21 @@ local function Decode(msg)
 	if ok and type(t) == "table" then return t end
 end
 
+local QUALITY_BY_HEX = { ["9d9d9d"] = 0, ["ffffff"] = 1, ["1eff00"] = 2, ["0070dd"] = 3, ["a335ee"] = 4, ["ff8000"] = 5, ["e6cc80"] = 6 }
+-- P-1 (R-48.8): wire items carry no quality field; derive it from the link (cache-independent), then from the item cache.
+local function QualityFromLink(link)
+	local n = link:match("^|cnIQ(%d+):")
+	if n then return tonumber(n) end
+	local hex = link:match("^|cff(%x%x%x%x%x%x)")
+	local q = hex and QUALITY_BY_HEX[hex:lower()]
+	if q then return q end
+	if C_Item and C_Item.GetItemInfo then
+		local ok, _, _, iq = pcall(C_Item.GetItemInfo, link)
+		if ok and type(iq) == "number" then return iq end
+	end
+	return nil                                   -- MakeRow keeps its default (1)
+end
+
 local function Handle(prefix, msg, dist, sender)
 	if prefix ~= PREFIX then return end
 	if not VALID_DIST[dist] then return end
@@ -338,7 +353,7 @@ local function Handle(prefix, msg, dist, sender)
 	local items = {}
 	for i, link in ipairs(t.i) do
 		local _, pIcon, _, key = ParseLinkInfo(link)
-		items[i] = { link = link, itemKey = key or link:match("|Hitem:(%d+)"), icon = pIcon or LD.FALLBACK_ICON }
+		items[i] = { link = link, itemKey = key or link:match("|Hitem:(%d+)"), icon = pIcon or LD.FALLBACK_ICON, quality = QualityFromLink(link) }
 	end
 	local section = Model.AddSection(session, { key = t.k, name = t.n, announcer = sender, kind = t.a, items = items }, Now())
 	if not section then return end

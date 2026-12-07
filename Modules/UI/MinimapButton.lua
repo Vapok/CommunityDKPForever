@@ -49,6 +49,66 @@ local function Waiting()
 	return Toasts and Toasts.Count and Toasts:Count() or 0
 end
 
+-- CDKP-045 (AD-49 §2.1): pure menu model, rebuilt on every open. Pure apart from CanManage / Toasts:Count.
+function CommDKP:BuildMinimapMenuModel()
+	local canModes = CommDKP:CanManage("settings.edit") == true
+	local m = {
+		{ id = "open" },
+		{ id = "options" },
+		{ id = "modes", disabled = not canModes, tip = (not canModes) and Loc("LOOTRULES_OFFICERS_ONLY", "Officers manage looting rules") or nil },
+	}
+	local n = Waiting()
+	if n > 0 then m[#m + 1] = { id = "invites", count = n } end
+	return m
+end
+
+-- CDKP-045 (AD-49 §2.2): one entry point per row id. Never toggles the main window closed.
+function CommDKP:RunMinimapMenuAction(id, anchor)
+	if id == "open" then
+		local ui = CommDKP:GetMainWindow()
+		if not ui then return CommDKP:ExplainWindowUnavailable() end
+		if ui:IsShown() then CommDKP:FocusWindow(CommDKP.UIConfig) else CommDKP:Toggle() end
+	elseif id == "options" then
+		CommDKP:OpenOptionsTab()
+	elseif id == "modes" then
+		if CommDKP:CanManage("settings.edit") ~= true then return end   -- defence in depth; the row is disabled anyway
+		CommDKP.LootStrip.OpenModes()
+	elseif id == "invites" then
+		local T = CommDKP.PRM and CommDKP.PRM.Toasts
+		if T and T.OpenTray then T:OpenTray(anchor) end
+	end
+end
+
+-- AD-49 §2.3: DD-protocol initializer for the kit list (collect mode). Level 1 only.
+local function MenuInit(dd, level)
+	if level ~= 1 then return end
+	local DD = CommDKP.DD
+	local b = CommDKP.MinimapButton
+	local function add(info) info.notCheckable = true; DD:UIDropDownMenu_AddButton(info, 1) end
+	local function act(id) return function() CommDKP:RunMinimapMenuAction(id, b) end end
+	add({ text = Loc("MINIMAPTT1", "CommunityDKP Forever"), isTitle = true })
+	for _, row in ipairs(CommDKP:BuildMinimapMenuModel()) do
+		if row.id == "open" then
+			add({ text = Loc("MENU_OPEN", "Open DKP Window"), func = act("open") })
+		elseif row.id == "options" then
+			add({ text = Loc("MENU_OPTIONS", "General Options"), func = act("options") })
+		elseif row.id == "modes" then
+			add({ text = Loc("DKPMODES", "Looting Modes"), disabled = row.disabled, tooltipTitle = row.tip,
+				tooltipOnButton = row.tip ~= nil, func = act("modes") })
+		elseif row.id == "invites" then
+			add({ text = Loc("MENU_INVITES", "Pending Invites (%d)"):format(row.count), colorCode = "|cffF0A23B", func = act("invites") })
+		end
+	end
+end
+
+local function OpenQuickMenu(b)
+	local W = CommDKP.Widgets
+	if not (W and W.OpenList and b.MenuAnchor) then return end
+	W.CloseLists(1)
+	local p = W.OpenList(b.MenuAnchor, 1)
+	if p then p:ClearAllPoints(); p:SetPoint("TOPRIGHT", b, "BOTTOMLEFT", 0, -2) end
+end
+
 function CommDKP:UpdateMinimapTray()
 	local b = CommDKP.MinimapButton
 	if b and type(b.TrayDot) == "table" then b.TrayDot:SetShown(Waiting() > 0) end
@@ -118,12 +178,18 @@ function CommDKP:CreateMinimapButton()   -- idempotent; layers / sizes / texture
 		if CommDKP.Theme then CommDKP.Theme:Register(b.TrayDot, PaintTrayDot) end
 	end
 
+	b.MenuAnchor = CreateFrame("Frame", nil, b)     -- AD-49 §2.3: the kit list owner (the tray keeps using `b`)
+	b.MenuAnchor:SetSize(196, 1)
+	b.MenuAnchor:SetPoint("TOPRIGHT", b, "BOTTOMLEFT", 0, -2)
+	b.MenuAnchor.cdkpInit = MenuInit
+
 	b:SetScript("OnClick", function(self, button)
-		if button == "RightButton" then          -- the pending tray only; nothing when it is empty
-			if Waiting() > 0 then
-				GameTooltip:Hide()
-				CommDKP.PRM.Toasts:OpenTray(self)
-			end
+		if button == "RightButton" then
+			GameTooltip:Hide()
+			local Wd = CommDKP.Widgets
+			local p = Wd and Wd.GetListPanel and Wd.GetListPanel(1)
+			if p and p:IsShown() and p.owner == self.MenuAnchor then Wd.CloseLists(1); return end   -- right-click again closes
+			OpenQuickMenu(self)
 		else
 			CommDKP:Toggle()
 		end
@@ -134,6 +200,7 @@ function CommDKP:CreateMinimapButton()   -- idempotent; layers / sizes / texture
 	b:SetScript("OnMouseUp", function(self) SetIconPushed(self, false) end)   -- fires before OnClick
 	b:SetScript("OnDragStart", function(self)
 		SetIconPushed(self, false)
+		if CommDKP.Widgets and CommDKP.Widgets.CloseLists then CommDKP.Widgets.CloseLists(1) end
 		self.isDragging = true
 		self:SetScript("OnUpdate", DragUpdate)
 	end)
@@ -147,7 +214,8 @@ function CommDKP:CreateMinimapButton()   -- idempotent; layers / sizes / texture
 		if self.isDragging then return end
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText(Loc("MINIMAPTT1", "CommunityDKP Forever"), 1, 0.82, 0)
-		GameTooltip:AddLine(Loc("MINIMAPTT2", "Click: open/close"), 1, 1, 1)
+		GameTooltip:AddLine(Loc("MINIMAP_HINT_LEFT", "Left-click: Toggle DKP Window"), 1, 1, 1)
+		GameTooltip:AddLine(Loc("MINIMAP_HINT_RIGHT", "Right-click: Quick Menu"), 1, 1, 1)
 		GameTooltip:AddLine(Loc("MINIMAPTT3", "Drag: move"), 1, 1, 1)
 		if Waiting() > 0 then
 			GameTooltip:AddLine(Loc("MINIMAPTRAY", "Right-click: waiting for you (%d)"):format(Waiting()), 1, 1, 1)

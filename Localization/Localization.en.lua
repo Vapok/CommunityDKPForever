@@ -1137,6 +1137,18 @@ core.L = {
   TRAY_CONTEST_ROW = "Teams claim this raid",
   TRAY_CHOOSE = "Choose",
   MINIMAPTRAY = "Right-click: waiting for you (%d)",
+
+  -- CDKP-045 (AD-49): minimap Quick Menu and Options explainer
+  MINIMAP_HINT_LEFT = "Left-click: Toggle DKP Window",
+  MINIMAP_HINT_RIGHT = "Right-click: Quick Menu",
+  MENU_OPEN = "Open DKP Window",
+  MENU_OPTIONS = "General Options",
+  MENU_INVITES = "Pending Invites (%d)",
+  LOOTRULES_OFFICERS_ONLY = "Officers manage looting rules",
+  OPTIONS_RULES_TITLE = "Shared rules vs Only-you options",
+  OPTIONS_RULES_SHARED = "Looting Modes rules: saved by officers for everyone (buffered Save).",
+  OPTIONS_RULES_PERSONAL = "Toggles on this tab: yours alone, instant, never sent to others.",
+  OPTIONS_OPEN_MODES = "Open Looting Modes",
   FOOTER_SWITCH = "Raid is %s",
 
   -- Options: Community Teams raid settings

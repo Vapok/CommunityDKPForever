@@ -79,6 +79,7 @@ Modules/DKPModes.lua
 Modules/Modes/DKPModesMain.lua
 Modules/Modes/DKPModesMisc.lua
 Modules/BidInterface.lua
+Modules/LootDrop/Model.lua
 Modules/exportDKP.lua
 Modules/Repair.lua
 Modules/RaidTimer.lua

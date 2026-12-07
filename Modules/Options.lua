@@ -9,7 +9,8 @@ local DD = CommDKP.DD                     -- AD-16.3: selector protocol (ChatFra
 local OPT_CARD_W = 534                    -- 14 px lane on the right for the pane rail
 local OPT_SLOT_CARD_H = 260               -- 3 x 6 slot grid + Broadcast button
 local OPT_COL2 = 264                      -- second column offset inside a card body
-local OPT_BTN_W = math.floor((OPT_CARD_W - 6 - 2 * 12 - 3 * 8) / 4)   -- 4 equal action buttons
+local OPT_BTN_W = math.floor((OPT_CARD_W - 6 - 2 * 12 - 2 * 8) / 3)   -- 3 equal action buttons (AD-47 §5.4 O-7)
+local OPT_FOOTER_H = 34                   -- AD-47 §5.4 sticky Save footer
 local OPT_SLIDER_W, OPT_SLIDER_X, OPT_SLIDER_GAP = 200, 34, 60
 local ACCENT_CARD_H, ACCENT_CARD_WARN_H, ACCENT_NOTE_W = 156, 194, 510   -- CDKP-033 Community Teams card (AD-39 §2)
 local RAID_SECTION_H, BLOCK_LIST_W, BLOCK_LIST_H, BLOCK_ROW_H = 200, 496, 110, 22   -- CDKP-036 raid rows (AD-42 §3.9)
@@ -125,18 +126,13 @@ local function DropFocus(box)
   if box.HasFocus and box:HasFocus() then box:ClearFocus() end
 end
 
--- AD-44 §3.2: the two General sliders whose place depends on the bid timer slider being shown
-local function AnchorGeneralSliders(tab4, timer)
+-- AD-47 §5.4 O-4: Bid Timer lives in the Award card, so the two General sliders always start at the card top
+local function AnchorGeneralSliders(tab4)
   local tip, history = tab4.TooltipHistorySlider, tab4.historySlider
   tip:ClearAllPoints()
   history:ClearAllPoints()
-  if timer then
-    tip:SetPoint("LEFT", tab4.bidTimerSlider, "RIGHT", OPT_SLIDER_GAP, 0)
-    history:SetPoint("TOPLEFT", tab4.bidTimerSlider, "BOTTOMLEFT", 0, -50)
-  else
-    tip:SetPoint("TOPLEFT", tab4.GeneralCard.Body, "TOPLEFT", OPT_SLIDER_X, -28)
-    history:SetPoint("TOPLEFT", tip, "BOTTOMLEFT", 0, -50)
-  end
+  tip:SetPoint("TOPLEFT", tab4.GeneralCard.Body, "TOPLEFT", OPT_SLIDER_X, -28)
+  history:SetPoint("TOPLEFT", tip, "BOTTOMLEFT", 0, -50)
 end
 
 -- CDKP-038 D-38.7 (AD-44 §3.2): Options() builds every control once; this shows, hides and re-stacks them for the
@@ -181,9 +177,11 @@ function CommDKP:ApplyOptionsContext()
   end
   tab4.DefaultMaxBids:SetShown(showMax)
   tab4.BroadcastMaxBids:SetShown(showMax)
-  AnchorGeneralSliders(tab4, edit)
+  AnchorGeneralSliders(tab4)
 
   tab4.cdkpRestack()
+  if tab4.LayoutSaveFooter then tab4.LayoutSaveFooter() end   -- AD-47 §5.4: footer follows CanManage
+  if tab4.PaintDKPStaging then tab4.PaintDKPStaging() end
   local menu = CommDKP.UIConfig and CommDKP.UIConfig.TabMenu
   if menu and menu.selectedTab == 4 and menu.ScrollFrame and menu.ScrollFrame.UpdateRail then
     menu.ScrollFrame:UpdateRail()
@@ -407,6 +405,7 @@ local function BindTabContext(tab4, relayout)
       if tab4:IsShown() and (prm or (W.HasCommunityTeams() and IsInGuild())) then pill:SetTeam(ctx)  -- RC-2
       else pill:SetTeam(nil) end
     end
+    if tab4.AnchorUnsavedPill then tab4.AnchorUnsavedPill() end
   end
   tab4:HookScript("OnShow", Paint)
   tab4:HookScript("OnHide", function() if pill then pill:SetTeam(nil) end end)
@@ -448,7 +447,7 @@ function CommDKP:Options()
     W.StyleButton(btn, tone)
   end
 
-    tab4.AwardCard, awardBody = NextCard("award", L["DEFAULTDKPAWARDVALUES"], 131)
+    tab4.AwardCard, awardBody = NextCard("award", L["DEFAULTDKPAWARDVALUES"], 186)
     CommDKP.ConfigTab4.description = tab4.AwardCard.Header.Title      -- legacy key: the old gold sub-heading is the card title
   
     for i=1, 6 do
@@ -996,48 +995,51 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.BroadcastMaxBids:SetScript("OnLeave", function()
         GameTooltip:Hide()
       end)
-    -- Bid Timer Slider
+    -- Bid Timer (AD-47 §5.4 O-4): row 4 of the shared Award card; staged as DKPBonus.BidTimer
+    local bidTimer = CreateFrame("EditBox", nil, awardBody, "BackdropTemplate")
+    CommDKP.ConfigTab4.bidTimer = bidTimer
+    bidTimer:SetAutoFocus(false)
+    bidTimer:SetMultiLine(false)
+    bidTimer:SetSize(54, W.H)
+    bidTimer:SetMaxLetters(4)
+    bidTimer:SetTextColor(1, 1, 1, 1)
+    bidTimer:SetTextInsets(10, 10, 5, 5)
+    bidTimer:SetScript("OnEscapePressed", function(self)    -- clears focus on esc
+      self:ClearFocus()
+    end)
+    bidTimer:SetScript("OnEnterPressed", function(self)
+      self:ClearFocus()
+    end)
+    bidTimer:SetPoint("TOPLEFT", awardBody, "TOPLEFT", 190, -106)
+    W.StyleEditBox(bidTimer, { numeric = true, align = "CENTER" })   -- after its own SetScripts (hooks chain)
+
+    CommDKP.ConfigTab4.bidTimerHeader = W.CreateText(awardBody, "body", L["BIDTIMER"], "RIGHT")
+    CommDKP.ConfigTab4.bidTimerHeader:SetPoint("RIGHT", bidTimer, "LEFT", -8, 0)
+
     CommDKP.ConfigTab4.bidTimerSlider = CreateFrame("SLIDER", "$parentBidTimerSlider", CommDKP.ConfigTab4, "CommDKPOptionsSliderTemplate");
-
-    
-    PlaceSlider(CommDKP.ConfigTab4.bidTimerSlider, GenBody())
-    CommDKP.ConfigTab4.bidTimerSlider:SetPoint("TOPLEFT", GenBody(), "TOPLEFT", OPT_SLIDER_X, -28);
-    CommDKP.ConfigTab4.bidTimerSlider:SetMinMaxValues(10, 90);
-    CommDKP.ConfigTab4.bidTimerSlider:SetValue(core.DB.DKPBonus.BidTimer);
-    CommDKP.ConfigTab4.bidTimerSlider:SetValueStep(1);
-    CommDKP.ConfigTab4.bidTimerSlider.tooltipText = L["BIDTIMER"]
-    CommDKP.ConfigTab4.bidTimerSlider.tooltipRequirement = L["BIDTIMERDEFAULTTTDESC"]
-    CommDKP.ConfigTab4.bidTimerSlider:SetObeyStepOnDrag(true);
-    getglobal(CommDKP.ConfigTab4.bidTimerSlider:GetName().."Low"):SetText("10")
-    getglobal(CommDKP.ConfigTab4.bidTimerSlider:GetName().."High"):SetText("90")
-    CommDKP.ConfigTab4.bidTimerSlider:SetScript("OnValueChanged", function(self)    -- clears focus on esc
-      CommDKP.ConfigTab4.bidTimer:SetText(CommDKP.ConfigTab4.bidTimerSlider:GetValue())
+    local timerSlider = CommDKP.ConfigTab4.bidTimerSlider
+    PlaceSlider(timerSlider, awardBody)
+    timerSlider:SetPoint("LEFT", bidTimer, "RIGHT", 24, 0)
+    timerSlider:SetMinMaxValues(10, 90);
+    timerSlider:SetValue(core.DB.DKPBonus.BidTimer);
+    timerSlider:SetValueStep(1);
+    timerSlider.tooltipText = L["BIDTIMER"]
+    timerSlider.tooltipRequirement = L["BIDTIMERDEFAULTTTDESC"]
+    timerSlider:SetObeyStepOnDrag(true);
+    getglobal(timerSlider:GetName().."Low"):SetText("10")
+    getglobal(timerSlider:GetName().."High"):SetText("90")
+    timerSlider:SetScript("OnValueChanged", function(self, value, userInput)
+      bidTimer:SetText(self:GetValue())
+      if userInput and S then                                -- programmatic repaints never stage
+        S:Working("DKPBonus").BidTimer = value
+        S:Changed("dkp")
+      end
     end)
-
-  CommDKP.ConfigTab4.bidTimerHeader = W.CreateText(GenBody(), "label", nil, "CENTER")
-    CommDKP.ConfigTab4.bidTimerHeader:SetPoint("BOTTOM", CommDKP.ConfigTab4.bidTimerSlider, "TOP", 0, 3);
-    CommDKP.ConfigTab4.bidTimerHeader:SetText(L["BIDTIMER"])
-
-  CommDKP.ConfigTab4.bidTimer = CreateFrame("EditBox", nil, GenBody(), "BackdropTemplate")
-    
-    CommDKP.ConfigTab4.bidTimer:SetAutoFocus(false)
-    CommDKP.ConfigTab4.bidTimer:SetMultiLine(false)
-  CommDKP.ConfigTab4.bidTimer:SetSize(54, W.H)
-    CommDKP.ConfigTab4.bidTimer:SetMaxLetters(4)
-    CommDKP.ConfigTab4.bidTimer:SetTextColor(1, 1, 1, 1)
-    CommDKP.ConfigTab4.bidTimer:SetTextInsets(10, 10, 5, 5)
-    CommDKP.ConfigTab4.bidTimer:SetScript("OnEscapePressed", function(self)    -- clears focus on esc
-      self:ClearFocus()
+    bidTimer:SetScript("OnEditFocusLost", function(self)
+      timerSlider:SetValue(self:GetNumber())
+      ReadSharedBoxes()
     end)
-    CommDKP.ConfigTab4.bidTimer:SetScript("OnEnterPressed", function(self)    -- clears focus on esc
-      self:ClearFocus()
-    end)
-    CommDKP.ConfigTab4.bidTimer:SetScript("OnEditFocusLost", function(self)    -- clears focus on esc
-      CommDKP.ConfigTab4.bidTimerSlider:SetValue(CommDKP.ConfigTab4.bidTimer:GetNumber());
-    end)
-    CommDKP.ConfigTab4.bidTimer:SetPoint("TOP", CommDKP.ConfigTab4.bidTimerSlider, "BOTTOM", 0, -3)     
-    W.StyleEditBox(CommDKP.ConfigTab4.bidTimer, { numeric = true, align = "CENTER" })
-    CommDKP.ConfigTab4.bidTimer:SetText(CommDKP.ConfigTab4.bidTimerSlider:GetValue())
+    bidTimer:SetText(timerSlider:GetValue())
 
   -- Tooltip History Slider
 
@@ -1395,18 +1397,8 @@ function CommDKP:Options()
       GameTooltip:Hide()
     end)
 
-  -- Save Settings Button (Actions card is created at the top of the pane, AD-20.3.1)
+  -- Actions card (created at the top of the pane, AD-20.3.1): 3 equal buttons; Save lives in the sticky footer (AD-47 §5.4)
   ActionSlot(CommDKP.ConfigTab4.ModesButton, 1)
-  CommDKP.ConfigTab4.submitSettings = self:CreateButton("BOTTOMLEFT", CommDKP.ConfigTab4, "BOTTOMLEFT", 30, 30, L["SAVESETTINGS"]);
-  CommDKP.ConfigTab4.submitSettings:ClearAllPoints();
-  ActionSlot(CommDKP.ConfigTab4.submitSettings, 4, "primary")
-
-  -- AD-47 §5.3 interim (47O replaces this button with the sticky footer): validate, confirm, then Commit.
-  CommDKP.ConfigTab4.submitSettings:SetScript("OnClick", function()
-    if not (S and SD and CommDKP:CanManage("settings.edit")) then return end
-    if not S:Validate("dkp") then return end
-    SD:Confirm("dkp", function() S:Commit("dkp") end)
-  end)
 
   -- Chatframe Selection 
   CommDKP.ConfigTab4.ChatFrame = DD:Create_UIDropDownMenu("CommDKPChatFrameSelectDropDown", GenBody());
@@ -1705,6 +1697,89 @@ function CommDKP:Options()
     tab4.DefaultMaxBids.SlotBox[i].cdkpPainted = tab4.DefaultMaxBids.SlotBox[i]:GetText()
   end
   if S then S:RegisterFlusher("dkp", ReadSharedBoxes) end
+
+  -- AD-47 §5.4: card badges, sticky Save footer, unsaved pill, and the dkp staging painter
+  local menu = CommDKP.UIConfig and CommDKP.UIConfig.TabMenu
+  if S and SD and menu then
+    tab4.AwardBadge = SD.CreateBadge(tab4.AwardCard, "shared")
+    tab4.MinBidsBadge = SD.CreateBadge(tab4.DefaultMinBids, "shared")
+    tab4.MaxBidsBadge = SD.CreateBadge(tab4.DefaultMaxBids, "shared")
+    tab4.GeneralBadge = SD.CreateBadge(tab4.GeneralCard, "personal")
+
+    local footer = CreateFrame("Frame", nil, menu)
+    footer:SetHeight(OPT_FOOTER_H)
+    footer:SetPoint("BOTTOMLEFT", menu, "BOTTOMLEFT", 0, 0)
+    footer:SetPoint("BOTTOMRIGHT", menu, "BOTTOMRIGHT", -14, 0)
+    footer:SetFrameLevel((menu.ScrollFrame and menu.ScrollFrame:GetFrameLevel() or menu:GetFrameLevel()) + 5)
+    footer.Fill = footer:CreateTexture(nil, "BACKGROUND")
+    footer.Fill:SetAllPoints()
+    footer.Rule = footer:CreateTexture(nil, "BORDER")
+    footer.Rule:SetPoint("TOPLEFT", footer, "TOPLEFT", 0, 0)
+    footer.Rule:SetPoint("TOPRIGHT", footer, "TOPRIGHT", 0, 0)
+    footer.Rule:SetHeight(1)
+    local Theme = CommDKP.Theme
+    local function SkinFooter()
+      if not Theme then return end
+      footer.Fill:SetColorTexture(Theme:Color("bg2"))
+      footer.Rule:SetColorTexture(Theme:Color("line"))
+    end
+    if Theme then Theme:Register(footer, SkinFooter) end
+    footer:Hide()
+    tab4.SaveFooter = footer
+
+    footer.Caption = W.CreateText(footer, "caption", L["STAGE_FOOTER_CAPTION"], "LEFT", "textMuted")
+    footer.Caption:SetPoint("LEFT", footer, "LEFT", 12, 0)
+    local function BtnWidth(btn, min)
+      local fs = btn.GetFontString and btn:GetFontString()
+      local tw = fs and fs:GetStringWidth() or 0
+      return math.max(min, tw + 24)
+    end
+    tab4.SaveButton = W.CreateButton(footer, L["STAGE_SAVE_DKP"], function()
+      if not (CommDKP:CanManage("settings.edit") and S:Validate("dkp")) then return end
+      SD:Confirm("dkp", function() S:Commit("dkp") end)
+    end, { tone = "primary" })
+    tab4.SaveButton:SetPoint("RIGHT", footer, "RIGHT", -12, 0)
+    tab4.SaveButton:SetSize(BtnWidth(tab4.SaveButton, 150), W.H)
+    tab4.DiscardButton = W.CreateButton(footer, L["STAGE_DISCARD"], function() S:Discard("dkp") end, { tone = "normal" })
+    tab4.DiscardButton:SetPoint("RIGHT", tab4.SaveButton, "LEFT", -6, 0)
+    tab4.DiscardButton:SetSize(BtnWidth(tab4.DiscardButton, 74), W.H)
+    tab4.SaveButton.Discard = tab4.DiscardButton     -- SD.StyleSave drives the sibling Discard button
+    footer.Caption:SetPoint("RIGHT", tab4.DiscardButton, "LEFT", -8, 0)
+    if footer.Caption.SetWordWrap then footer.Caption:SetWordWrap(false) end
+
+    function tab4.LayoutSaveFooter()
+      local on = tab4:IsShown() and CommDKP:CanManage("settings.edit") and true or false
+      footer:SetShown(on)
+      if menu.ScrollFrame then
+        menu.ScrollFrame:SetPoint("BOTTOMRIGHT", menu, "BOTTOMRIGHT", 0, on and OPT_FOOTER_H or 0)
+        if menu.ScrollFrame.UpdateRail then menu.ScrollFrame:UpdateRail() end
+      end
+    end
+
+    -- pill: left of the context pill when it shows, else left of the collapse button (UX §6.2)
+    tab4.UnsavedPill = SD.CreatePill(menu.Header)
+    function tab4.AnchorUnsavedPill()
+      local pill, ctx = tab4.UnsavedPill, tab4.ContextPill
+      pill:ClearAllPoints()
+      if ctx and ctx:IsShown() then pill:SetPoint("RIGHT", ctx, "LEFT", -6, 0)
+      elseif menu.CollapseBtn then pill:SetPoint("RIGHT", menu.CollapseBtn, "LEFT", -6, 0)
+      else pill:SetPoint("RIGHT", menu.Header, "RIGHT", -38, 0) end
+    end
+    tab4.AnchorUnsavedPill()
+
+    function tab4.PaintDKPStaging()
+      local live = tab4:IsShown() and CommDKP:CanManage("settings.edit") and true or false
+      local n = live and S:Count("dkp") or 0
+      tab4.UnsavedPill:SetCount(n)
+      SD.StyleSave(tab4.SaveButton, n > 0, S:Scope().name, "dkp")
+      SD.GateBroadcast(tab4.BroadcastMinBids, n > 0)
+      SD.GateBroadcast(tab4.BroadcastMaxBids, n > 0)
+    end
+    S:OnUIChange(tab4.PaintDKPStaging)
+    tab4:HookScript("OnShow", function() tab4.LayoutSaveFooter(); tab4.AnchorUnsavedPill(); tab4.PaintDKPStaging() end)
+    tab4:HookScript("OnHide", function() tab4.LayoutSaveFooter(); tab4.PaintDKPStaging() end)
+    SD.StyleSave(tab4.SaveButton, false, "", "dkp")
+  end
 
   -- Options Footer (empty frame to push bottom of scrollframe down)
   CommDKP.ConfigTab4.OptionsFooterFrame = CreateFrame("Frame", nil, CommDKP.ConfigTab4);

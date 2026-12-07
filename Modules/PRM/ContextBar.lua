@@ -792,6 +792,18 @@ local function SetGuildPipShown(seed, shown)
 	end
 end
 
+-- AD-46 §16.3 (CDKP-041 46K): art accessor for the Guild footer pip. Teams painting does not use it.
+CB.PipArt = {
+	DrawCell = function(host, tex, l, r, hex, spin)
+		tex:SetTexCoord(l, r, 0, 1)
+		tex:SetVertexColor(Colour(hex))
+		SetSpinning(host, tex, spin == true)
+		if spin then tex:SetRotation(host.cdkpAngle or 0) end
+	end,
+	SetSpinning = SetSpinning,
+	SetGuildDiscShown = function(seed, shown) SetGuildPipShown(seed, shown) end,
+}
+
 -- Swaps the footer between the Guild pip (its art and scripts are only set aside) and the Community Teams pip.
 local function PaintFooterPip(isPRM, teamId)
 	local tbl = CommDKP.DKPTable
@@ -799,13 +811,15 @@ local function PaintFooterPip(isPRM, teamId)
 	if not (seed and tex) then return end
 	if not isPRM then
 		local saved = seed.cdkpGuildScripts
-		if not saved then return end                             -- not swapped: nothing to restore
-		seed.cdkpGuildScripts = nil
-		SetSpinning(seed, tex, false)
-		tex:Hide()
-		SetGuildPipShown(seed, true)
-		seed:SetScript("OnEnter", saved.enter)
-		seed:SetScript("OnMouseDown", saved.down)
+		if saved then                                            -- swapped back from Community Teams: restore
+			seed.cdkpGuildScripts = nil
+			SetSpinning(seed, tex, false)
+			tex:Hide()
+			SetGuildPipShown(seed, true)
+			seed:SetScript("OnEnter", saved.enter)
+			seed:SetScript("OnMouseDown", saved.down)
+		end
+		if CommDKP.PaintGuildPip then CommDKP:PaintGuildPip() end   -- AD-46 §16.3: Guild 5-state pip (Core.lua)
 		return
 	end
 	if not seed.cdkpGuildScripts then

@@ -821,19 +821,9 @@ end
 
 -- The master looter's unit token, or nil.
 local function MasterLooter(inRaid)
-	local source = "C_PartyInfo"
-	local ok, method, partyID, raidID = pcall(function() return C_PartyInfo.GetLootMethod() end)
-	if not ok then
-		source = "GetLootMethod"
-		ok, method, partyID, raidID = pcall(function() return GetLootMethod() end)
-	end
-	Raid.mlSource = ok and source or "none"
-	if not ok or IsSecret(method) or IsSecret(partyID) or IsSecret(raidID) then return nil end
-	local master = Enum and Enum.LootMethod and Enum.LootMethod.Masterlooter
-	if not (method == "master" or (master ~= nil and method == master)) then return nil end
-	if inRaid then return type(raidID) == "number" and "raid" .. raidID or nil end
-	if type(partyID) ~= "number" then return nil end
-	return partyID == 0 and "player" or "party" .. partyID
+	local unit, source = CommDKP:GetMasterLooterUnit(inRaid)
+	Raid.mlSource = source
+	return unit
 end
 
 local function ReadRoster()

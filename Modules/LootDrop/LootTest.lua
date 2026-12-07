@@ -30,7 +30,7 @@ function LT.Run(raw)
 	local L = core.L or {}
 	local links = {}
 	if type(raw) == "string" and not IsSecret(raw) then
-		for link in raw:gmatch("|c%x+|Hitem:[^|]+|h%[[^%]]+%]|h|r") do links[#links + 1] = link end
+		for link in raw:gmatch("|c[^|]+|Hitem:[^|]+|h%[[^%]]+%]|h|r") do links[#links + 1] = link end
 	end
 	if #links == 0 then
 		CommDKP:Print(L.LOOTTEST_USAGE or "Usage: /dkp loottest <item link> [item link ...]")

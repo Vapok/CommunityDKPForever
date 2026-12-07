@@ -26,8 +26,18 @@ local function Safe(fn, ...)
 	return ok
 end
 
+-- M-48.2: last LD.Busy() value painted, so an external auction (BidInProgress/BiddingInProgress) repaints the buttons.
+local paintedBusy = nil
+local function CurrentBusy()
+	if type(LD.Busy) ~= "function" then return nil end
+	local ok, b = pcall(LD.Busy)
+	if not ok then return nil end
+	return b and true or false
+end
+
 local function RefreshWindow()
 	local W = LD.Window
+	paintedBusy = CurrentBusy()
 	if W and W.Refresh then pcall(W.Refresh, W) end
 end
 
@@ -168,7 +178,9 @@ function Tracker.Tick()
 		Model.Tick(s, Now())
 	end
 	local W = LD.Window
-	if s.rev ~= rev then
+	local busy = CurrentBusy()
+	if paintedBusy == nil then paintedBusy = busy end
+	if s.rev ~= rev or (paintedBusy ~= nil and busy ~= nil and busy ~= paintedBusy) then
 		RefreshWindow()
 	elseif W and W.UpdateTimer then
 		pcall(W.UpdateTimer, W, Tracker.Remaining())

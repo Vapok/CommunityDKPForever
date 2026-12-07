@@ -174,7 +174,7 @@ local MODE_NAME = { ["Minimum Bid Values"] = 1, ["Static Item Values"] = 2, ["Ro
 local COSTSEL_KEY = { ["First Bidder"] = "FIRSTBIDDER", ["Second Bidder"] = "SECONDBIDDER",
 	["Second Bidder or Min"] = "SECONDBIDDERORMIN" }
 local MAXBEH_KEY = { ["Max DKP"] = "MAXBIDBEHAVIORMAXDKP", ["Max Item Value"] = "MAXBIDBEHAVIORMAXITEMVALUE",
-	["Min Bid"] = "MAXBIDBEHAVIORMIN" }
+	["Min(Max DKP, Max Item Value)"] = "MAXBIDBEHAVIORMIN" }
 local ZSTYPE_KEY = { ["Static"] = "STATIC", ["Minimum Bid"] = "MINIMUMBID" }
 
 function P.Format(path, v)
@@ -397,6 +397,7 @@ local function Flush(surface)
 	for _, fn in ipairs(flushers[surface] or {}) do xpcall(fn, geh) end
 end
 
+-- UI listeners only repaint: they must never call S:End() (or anything that ends the session) from inside Changed().
 function S:OnUIChange(fn)
 	if type(fn) == "function" then listeners[#listeners + 1] = fn end
 end
@@ -483,4 +484,147 @@ function S:Rebase()
 	local n = P.Rebase(sess.base, sess.work, saved)
 	self:Changed()
 	return n
+end
+
+------------------------------------------------
+-- §3.6 commit listener seam (CDKP-041 / AD-46 GuildSync / LootStrip)
+------------------------------------------------
+S.listeners = {}
+function CommDKP.RegisterSettingsCommitListener(fn)
+	if type(fn) == "function" then S.listeners[fn] = true end
+end
+function CommDKP.UnregisterSettingsCommitListener(fn) S.listeners[fn] = nil end
+
+-- Fired once per confirmed Save with >= 1 real change, after the values are written. Each listener is isolated.
+local function FireCommit(ev)
+	local geh = geterrorhandler and geterrorhandler() or function(e) return e end
+	for fn in pairs(S.listeners) do
+		local ok, err = pcall(fn, ev)
+		if not ok then geh(err) end
+	end
+end
+
+local function StyleKey(modes)
+	local RR = CommDKP.RollRules
+	return { mode = modes and modes.mode, max = modes and modes.MaxBehavior,
+		style = (RR and RR.BidStyle and modes) and RR.BidStyle(modes) or nil }
+end
+
+------------------------------------------------
+-- §3.6 Commit: the only writer of shared settings
+------------------------------------------------
+function S:Commit(surface)
+	local sess = self.session
+	if not sess then return true, 0 end
+	if not (self:CheckAuthority() and SameCtx(ActiveCtx(), sess.ctx)) then
+		if self.session then self:DiscardAll() end
+		return false
+	end
+	local rows = self:Diff(surface, { flush = true })
+	if #rows == 0 then return true, 0 end
+
+	local ctx = sess.ctx
+	local prm = PRM()
+	local isTeam = prm and prm.IsPRMContext and ctx and prm:IsPRMContext(ctx) or false
+	local changed = {}
+	for _, row in ipairs(rows) do changed[row.path:match("^([^%.]+)")] = true end
+
+	local before, after
+	InCtx(ctx, function()
+		before = StyleKey(core.DB and core.DB.modes)
+		for _, row in ipairs(rows) do P.WritePath(core.DB, row.path, row.new) end
+		after = StyleKey(core.DB and core.DB.modes)
+	end)
+
+	if not isTeam then
+		local sync = CommDKP.Sync
+		if IsInGuild and IsInGuild() and sync and sync.SendData then
+			if changed.modes or changed.DKPBonus then
+				sync:SendData("CommDKPDKPModes", { core.DB.modes, core.DB.DKPBonus, core.DB.raiders })
+			end
+			if changed.MinBidBySlot then sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min")) end
+			if changed.MaxBidBySlot then sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max")) end
+		end
+	else
+		local Ops = prm.Ops
+		local ok, n = true, 0
+		if Ops and Ops.RecordSettingsDiff then ok, n = Ops:RecordSettingsDiff(ctx.teamId) end
+		if not ok and (n or 0) == 0 then
+			InCtx(ctx, function()
+				for _, row in ipairs(rows) do P.WritePath(core.DB, row.path, row.old) end
+			end)
+			return false   -- edits stay pending; ReportNotRecorded already printed
+		end
+	end
+
+	for _, row in ipairs(rows) do
+		local tbl = row.path:match("^([^%.]+)")
+		sess.base[tbl] = sess.base[tbl] or {}
+		P.WritePath(sess.base, row.path, row.new)
+	end
+	local scope = self:Scope()
+	self:Changed(surface)
+	if self:Count("looting") == 0 and self:Count("dkp") == 0 then self:End() end
+
+	if before.mode ~= after.mode or before.max ~= after.max or before.style ~= after.style then
+		CommDKP:Print(L.RECOMMENDRELOAD or "RECOMMENDRELOAD")
+	end
+	local fmt = surface == "looting" and (L.STAGE_SAVED_LOOT or "%s") or (L.STAGE_SAVED_DKP or "%s")
+	CommDKP:Print(fmt:format(scope.name))
+	if CommDKP.RefreshOptionsUI then CommDKP:RefreshOptionsUI() end
+	if CommDKP.RefreshModesWindow then CommDKP:RefreshModesWindow() end
+	local strip = CommDKP.LootStrip
+	if strip and strip.Paint then strip:Paint() end
+
+	FireCommit{ scope = isTeam and "team" or "guild", teamId = isTeam and ctx.teamId or nil, ctx = ctx,
+		surface = surface, tables = changed, rows = rows }
+	return true, #rows
+end
+
+------------------------------------------------
+-- §3.7 Validate: runs after flushing, before the confirmation popup
+------------------------------------------------
+local function NumericPopup(textKey, box)
+	StaticPopupDialogs["OPTIONS_VALIDATION"] = {
+		text = (L[textKey] or textKey) .. " " .. tostring(box and box.tooltipText or "") .. ". " .. (L.PLEASEUSENUMS or ""),
+		button1 = L.OK or "OK", timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+	}
+	StaticPopup_Show("OPTIONS_VALIDATION")
+end
+
+local function BadBox(boxes, n)
+	for i = 1, n do
+		local b = boxes and boxes[i]
+		if b and b.GetText and not tonumber(b:GetText()) then return b end
+	end
+end
+
+-- Returns true when the surface may proceed to the modal; on failure shows the existing message and returns false.
+function S:Validate(surface)
+	if not self.session then return true end
+	Flush(surface)
+	if surface == "looting" then
+		local rolls = self.session.work.modes and self.session.work.modes.rolls
+		if rolls and CommDKP.RollsInvalid and CommDKP.RollsInvalid(rolls) then
+			StaticPopupDialogs["NOTIFY_ROLLS"] = {
+				text = "|CFFFF0000" .. (L.WARNING or "Warning") .. "|r: " .. (L.INVALIDROLLRANGE or ""),
+				button1 = L.OK or "OK", timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+			}
+			CommDKP:ShowPopupOverFloaters("NOTIFY_ROLLS", core.ModesWindow)
+			return false
+		end
+		return true
+	end
+	local tab = CommDKP.ConfigTab4
+	if not tab then return true end
+	local b = BadBox(tab.default, 6)
+	if b then NumericPopup("INVALIDOPTIONENTRY", b); return false end
+	b = BadBox(tab.DefaultMinBids and tab.DefaultMinBids.SlotBox, 17)
+	if b then NumericPopup("INVALIDMINBIDENTRY", b); return false end
+	local maxCard = tab.DefaultMaxBids
+	if maxCard and maxCard.IsShown and maxCard:IsShown() then
+		b = BadBox(maxCard.SlotBox, 17)
+		if b then NumericPopup("INVALIDMINBIDENTRY", b); return false end
+	end
+	return true
 end

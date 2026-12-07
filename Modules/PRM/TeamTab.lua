@@ -637,7 +637,7 @@ local function BuildSettingsCard(pane)
 	label:SetWidth(CHECK_LABEL_W)                                 -- long locales must not reach the button
 	label:SetJustifyH("LEFT")
 	if label.SetWordWrap then label:SetWordWrap(false) end
-	card.DkpRules = W.CreateButton(card.Body, L["DKPMODES"] or "DKP Modes", function()
+	card.DkpRules = W.CreateButton(card.Body, L["DKPMODES"] or "Looting Modes", function()
 		if CommDKP:CanManage("settings.edit") then CommDKP:ToggleDKPModesWindow() end
 	end, { width = RULES_BTN_W })
 	card.DkpRules:SetHeight(W.H)
@@ -645,9 +645,9 @@ local function BuildSettingsCard(pane)
 	card.DkpRules:HookScript("OnEnter", function(self)
 		if not GameTooltip then return end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText(L["DKPMODES"] or "DKP Modes", 1, 0.82, 0, 1, true)
+		GameTooltip:SetText(L["DKPMODES"] or "Looting Modes", 1, 0.82, 0, 1, true)
 		GameTooltip:AddLine(L["CTEAM_DKPRULES_TT"]
-			or "Open DKP Modes for this team: DKP mode and rules. Award values and bid defaults are on the Options tab.",
+			or "Open Looting Modes for this team: how loot is priced, bid and awarded. Award values and bid defaults are on the Options tab.",
 			1, 1, 1, true)
 		GameTooltip:Show()
 	end)

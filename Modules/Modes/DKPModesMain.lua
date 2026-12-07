@@ -6,6 +6,12 @@ local L = core.L;
 local DD = CommDKP.DD                     -- AD-16.3: selector protocol (the 8 DKP Modes selectors)
 local W = CommDKP.Widgets
 
+-- AD-47 §5.1: every handler write / handler read targets the staged working copy; saved values (core.DB) are only
+-- touched by build-time normalisation (tagged "AD-47 normalize") and by SettingsStaging:Commit.
+-- SettingsStaging.lua always loads first in-game (headless loaders must load it too).
+local S = CommDKP.SettingsStaging
+local function M() return S:Working("modes") end
+
 -- UX §12.4.4 Modes pane: 4 cards, 456 wide (the pane's right 10 px lane holds the rail), two field columns of 205
 -- with a 16 px gutter; labels sit above their field. A hidden field leaves its grid cell empty (no reflow).
 local CARD_W, COL1, COL2, FIELD_W = 456, 12, 233, 205
@@ -92,19 +98,19 @@ function CommDKP:DKPModes_Main()
     f.DKPModesMain.ModeDescriptionHeader:SetText(newValue)
     
     if newValue == "Minimum Bid Values" then
-      core.DB.modes.mode = "Minimum Bid Values";
+      M().mode = "Minimum Bid Values";
       f.DKPModesMain.ModeDescription:SetText(MinBidDescription)
       f.DKPModesMain.ItemCostDropDown:Hide();
       f.DKPModesMain.ItemCostHeader:Hide();
       f.DKPModesMain.MaxBidBehaviorDropDown:Show();
       f.DKPModesMain.MaxBidBehaviorHeader:Show();
-      core.DB.modes.costvalue = "Integer";
+      M().costvalue = "Integer";
       DD:UIDropDownMenu_SetText(f.DKPModesMain.ItemCostDropDown, "Integer")
       f.DKPModesMain.SubZeroBidding:Show();
-      f.DKPModesMain.SubZeroBidding:SetChecked(core.DB.modes.SubZeroBidding)
-      if core.DB.modes.SubZeroBidding == true then
+      f.DKPModesMain.SubZeroBidding:SetChecked(M().SubZeroBidding)
+      if M().SubZeroBidding == true then
         f.DKPModesMain.AllowNegativeBidders:Show()
-        f.DKPModesMain.AllowNegativeBidders:SetChecked(core.DB.modes.AllowNegativeBidders)
+        f.DKPModesMain.AllowNegativeBidders:SetChecked(M().AllowNegativeBidders)
       end
       f.DKPModesMain.RollContainer:Hide();
       f.DKPModesMain.ZeroSumType:Hide();
@@ -114,13 +120,13 @@ function CommDKP:DKPModes_Main()
       f.DKPModesMain.Inflation:Hide()
         f.DKPModesMain.Inflation.Header:Hide()
     elseif newValue == "Static Item Values" then
-      core.DB.modes.mode = "Static Item Values"
+      M().mode = "Static Item Values"
       f.DKPModesMain.ModeDescription:SetText(StaticDescription)
       f.DKPModesMain.ItemCostHeader:Show();
       f.DKPModesMain.ItemCostDropDown:Show();
       f.DKPModesMain.MaxBidBehaviorDropDown:Hide();
       f.DKPModesMain.MaxBidBehaviorHeader:Hide();
-      core.DB.modes.MaxBehavior = "Max DKP";
+      M().MaxBehavior = "Max DKP";
       DD:UIDropDownMenu_SetText(f.DKPModesMain.MaxBidBehaviorDropDown, "Max DKP")
       f.DKPModesMain.RollContainer:Hide()
       f.DKPModesMain.ZeroSumType:Hide()
@@ -130,12 +136,12 @@ function CommDKP:DKPModes_Main()
       f.DKPModesMain.Inflation:Hide()
       f.DKPModesMain.Inflation.Header:Hide()
 
-      if core.DB.modes.costvalue == "Integer" then
+      if M().costvalue == "Integer" then
         f.DKPModesMain.SubZeroBidding:Show()
-        f.DKPModesMain.SubZeroBidding:SetChecked(core.DB.modes.SubZeroBidding)
-        if core.DB.modes.SubZeroBidding == true then
+        f.DKPModesMain.SubZeroBidding:SetChecked(M().SubZeroBidding)
+        if M().SubZeroBidding == true then
           f.DKPModesMain.AllowNegativeBidders:Show()
-          f.DKPModesMain.AllowNegativeBidders:SetChecked(core.DB.modes.AllowNegativeBidders)
+          f.DKPModesMain.AllowNegativeBidders:SetChecked(M().AllowNegativeBidders)
         end
         DD:UIDropDownMenu_SetText(f.DKPModesMain.ItemCostDropDown, L["INTEGER"])
       else
@@ -144,12 +150,12 @@ function CommDKP:DKPModes_Main()
         DD:UIDropDownMenu_SetText(f.DKPModesMain.ItemCostDropDown, L["PERCENT"])
       end
     elseif newValue == "Roll Based Bidding" then
-      core.DB.modes.mode = "Roll Based Bidding"
+      M().mode = "Roll Based Bidding"
       f.DKPModesMain.ItemCostHeader:Show();
       f.DKPModesMain.ItemCostDropDown:Show();
       f.DKPModesMain.MaxBidBehaviorDropDown:Hide();
       f.DKPModesMain.MaxBidBehaviorHeader:Hide();
-      core.DB.modes.MaxBehavior = "Max DKP";
+      M().MaxBehavior = "Max DKP";
       DD:UIDropDownMenu_SetText(f.DKPModesMain.MaxBidBehaviorDropDown, "Max DKP")
       f.DKPModesMain.ModeDescription:SetText(RollDescription)
       f.DKPModesMain.RollContainer:Show()
@@ -160,36 +166,36 @@ function CommDKP:DKPModes_Main()
       f.DKPModesMain.Inflation:Hide()
         f.DKPModesMain.Inflation.Header:Hide()
 
-      if core.DB.modes.costvalue == "Integer" then
+      if M().costvalue == "Integer" then
         f.DKPModesMain.SubZeroBidding:Show()
-        f.DKPModesMain.SubZeroBidding:SetChecked(core.DB.modes.SubZeroBidding)
-        if core.DB.modes.SubZeroBidding == true then
+        f.DKPModesMain.SubZeroBidding:SetChecked(M().SubZeroBidding)
+        if M().SubZeroBidding == true then
           f.DKPModesMain.AllowNegativeBidders:Show()
-          f.DKPModesMain.AllowNegativeBidders:SetChecked(core.DB.modes.AllowNegativeBidders)
+          f.DKPModesMain.AllowNegativeBidders:SetChecked(M().AllowNegativeBidders)
         end
         DD:UIDropDownMenu_SetText(f.DKPModesMain.ItemCostDropDown, "Integer")
       end
     elseif newValue == "Zero Sum" then
-      core.DB.modes.mode = "Zero Sum"
-      core.DB.modes.costvalue = "Integer"
+      M().mode = "Zero Sum"
+      M().costvalue = "Integer"
       f.DKPModesMain.ModeDescription:SetText(ZeroSumDescription)
       f.DKPModesMain.SubZeroBidding:Hide()
       f.DKPModesMain.AllowNegativeBidders:Hide()
-      f.DKPModesMain.RollContainer:SetShown(CommDKP.RollRules.IsRollCapture(core.DB.modes))   -- AD-45 §7.1
+      f.DKPModesMain.RollContainer:SetShown(CommDKP.RollRules.IsRollCapture(M()))   -- AD-45 §7.1
       if f.DKPModesMain.RefreshRollNote then f.DKPModesMain.RefreshRollNote() end
       f.DKPModesMain.ItemCostHeader:Hide();
       DD:UIDropDownMenu_SetText(f.DKPModesMain.ItemCostDropDown, "Integer")
       f.DKPModesMain.ItemCostDropDown:Hide();
       f.DKPModesMain.ZeroSumType:Show()
       f.DKPModesMain.ZeroSumTypeHeader:Show();
-      core.DB.modes.SubZeroBidding = true
+      M().SubZeroBidding = true
       f.DKPModesMain.Inflation:Show()
         f.DKPModesMain.Inflation.Header:Show()
 
-      if core.DB.modes.ZeroSumBidType == "Static" then
+      if M().ZeroSumBidType == "Static" then
         f.DKPModesMain.MaxBidBehaviorDropDown:Hide();
         f.DKPModesMain.MaxBidBehaviorHeader:Hide();
-        core.DB.modes.MaxBehavior = "Max DKP";
+        M().MaxBehavior = "Max DKP";
         DD:UIDropDownMenu_SetText(f.DKPModesMain.MaxBidBehaviorDropDown, "Max DKP")
         f.DKPModesMain.CostSelection:Hide()
         f.DKPModesMain.CostSelectionHeader:Hide()
@@ -240,15 +246,15 @@ function CommDKP:DKPModes_Main()
     
   local places = DD:UIDropDownMenu_CreateInfo()
     places.func = self.SetValue
-    places.text, places.arg1, places.checked, places.isNotRadio = 0, 0, 0 == core.DB.modes.rounding, false
+    places.text, places.arg1, places.checked, places.isNotRadio = 0, 0, 0 == M().rounding, false
     DD:UIDropDownMenu_AddButton(places)
-    places.text, places.arg1, places.checked, places.isNotRadio = 1, 1, 1 == core.DB.modes.rounding, false
+    places.text, places.arg1, places.checked, places.isNotRadio = 1, 1, 1 == M().rounding, false
     DD:UIDropDownMenu_AddButton(places)
-    places.text, places.arg1, places.checked, places.isNotRadio = 2, 2, 2 == core.DB.modes.rounding, false
+    places.text, places.arg1, places.checked, places.isNotRadio = 2, 2, 2 == M().rounding, false
     DD:UIDropDownMenu_AddButton(places)
-    places.text, places.arg1, places.checked, places.isNotRadio = 3, 3, 3 == core.DB.modes.rounding, false
+    places.text, places.arg1, places.checked, places.isNotRadio = 3, 3, 3 == M().rounding, false
     DD:UIDropDownMenu_AddButton(places)
-    places.text, places.arg1, places.checked, places.isNotRadio = 4, 4, 4 == core.DB.modes.rounding, false
+    places.text, places.arg1, places.checked, places.isNotRadio = 4, 4, 4 == M().rounding, false
     DD:UIDropDownMenu_AddButton(places)
   end)
 
@@ -258,7 +264,7 @@ function CommDKP:DKPModes_Main()
 
   -- Dropdown Menu Function
   function f.DKPModesMain.RoundDropDown:SetValue(newValue)
-    core.DB.modes.rounding = newValue;
+    M().rounding = newValue;
     DD:UIDropDownMenu_SetText(f.DKPModesMain.RoundDropDown, newValue)
     DD:CloseDropDownMenus()
   end
@@ -287,11 +293,11 @@ function CommDKP:DKPModes_Main()
     
   local MaxBehavior = DD:UIDropDownMenu_CreateInfo()
     MaxBehavior.func = self.SetValue
-    MaxBehavior.text, MaxBehavior.arg1, MaxBehavior.checked, MaxBehavior.isNotRadio = L["MAXBIDBEHAVIORMAXDKP"], "Max DKP", "Max DKP" == core.DB.modes.MaxBehavior, false
+    MaxBehavior.text, MaxBehavior.arg1, MaxBehavior.checked, MaxBehavior.isNotRadio = L["MAXBIDBEHAVIORMAXDKP"], "Max DKP", "Max DKP" == M().MaxBehavior, false
     DD:UIDropDownMenu_AddButton(MaxBehavior)
-    MaxBehavior.text, MaxBehavior.arg1, MaxBehavior.checked, MaxBehavior.isNotRadio = L["MAXBIDBEHAVIORMAXITEMVALUE"], "Max Item Value", "Max Item Value" == core.DB.modes.MaxBehavior, false
+    MaxBehavior.text, MaxBehavior.arg1, MaxBehavior.checked, MaxBehavior.isNotRadio = L["MAXBIDBEHAVIORMAXITEMVALUE"], "Max Item Value", "Max Item Value" == M().MaxBehavior, false
     DD:UIDropDownMenu_AddButton(MaxBehavior)
-    MaxBehavior.text, MaxBehavior.arg1, MaxBehavior.checked, MaxBehavior.isNotRadio = L["MAXBIDBEHAVIORMIN"], "Min(Max DKP, Max Item Value)", "Min(Max DKP, Max Item Value)" == core.DB.modes.MaxBehavior, false
+    MaxBehavior.text, MaxBehavior.arg1, MaxBehavior.checked, MaxBehavior.isNotRadio = L["MAXBIDBEHAVIORMIN"], "Min(Max DKP, Max Item Value)", "Min(Max DKP, Max Item Value)" == M().MaxBehavior, false
     DD:UIDropDownMenu_AddButton(MaxBehavior)
   end)
 
@@ -303,7 +309,7 @@ function CommDKP:DKPModes_Main()
 
   -- Dropdown Menu Function
   function f.DKPModesMain.MaxBidBehaviorDropDown:SetValue(newValue)
-    core.DB.modes.MaxBehavior = newValue;
+    M().MaxBehavior = newValue;
     if newValue == "Max DKP" then
       DD:UIDropDownMenu_SetText(f.DKPModesMain.MaxBidBehaviorDropDown, L["MAXBIDBEHAVIORMAXDKP"])
     elseif newValue == "Max Item Value" then
@@ -341,16 +347,17 @@ function CommDKP:DKPModes_Main()
     f.DKPModesMain.AntiSnipe:SetSize(70, W.H)
     f.DKPModesMain.AntiSnipe:SetMaxLetters(8)
 f.DKPModesMain.AntiSnipe:SetText(core.DB.modes.AntiSnipe)
+f.DKPModesMain.AntiSnipe.cdkpPainted = f.DKPModesMain.AntiSnipe:GetText()
     f.DKPModesMain.AntiSnipe:SetScript("OnEscapePressed", function(self)    -- clears focus on esc
-      core.DB.modes.AntiSnipe = f.DKPModesMain.AntiSnipe:GetNumber()
+      M().AntiSnipe = f.DKPModesMain.AntiSnipe:GetNumber()
       self:ClearFocus()
     end)
     f.DKPModesMain.AntiSnipe:SetScript("OnTabPressed", function(self)    -- clears focus on esc
-      core.DB.modes.AntiSnipe = f.DKPModesMain.AntiSnipe:GetNumber()
+      M().AntiSnipe = f.DKPModesMain.AntiSnipe:GetNumber()
       self:ClearFocus()
     end)
     f.DKPModesMain.AntiSnipe:SetScript("OnEnterPressed", function(self)    -- clears focus on esc
-      core.DB.modes.AntiSnipe = f.DKPModesMain.AntiSnipe:GetNumber()
+      M().AntiSnipe = f.DKPModesMain.AntiSnipe:GetNumber()
       self:ClearFocus()
     end)
     f.DKPModesMain.AntiSnipe:SetScript("OnKeyUp", function(self)    -- clears focus on esc
@@ -360,7 +367,7 @@ f.DKPModesMain.AntiSnipe:SetText(core.DB.modes.AntiSnipe)
           f.DKPModesMain.AntiSnipe:HighlightText()
         end
       else
-        core.DB.modes.AntiSnipe = f.DKPModesMain.AntiSnipe:GetNumber()
+        M().AntiSnipe = f.DKPModesMain.AntiSnipe:GetNumber()
       end
     end)
     f.DKPModesMain.AntiSnipe:SetScript("OnEnter", function(self)
@@ -388,13 +395,13 @@ f.DKPModesMain.AntiSnipe:SetText(core.DB.modes.AntiSnipe)
     OpenChannel.func = self.SetValue
     OpenChannel.keepShownOnClick = true;
     OpenChannel.isNotRadio = true;
-    OpenChannel.text, OpenChannel.arg1, OpenChannel.checked = L["WHISPER"], "Whisper", true == core.DB.modes.channels.whisper
+    OpenChannel.text, OpenChannel.arg1, OpenChannel.checked = L["WHISPER"], "Whisper", true == M().channels.whisper
     DD:UIDropDownMenu_AddButton(OpenChannel)
-    OpenChannel.text, OpenChannel.arg1, OpenChannel.checked = L["RAID"], "Raid", true == core.DB.modes.channels.raid
+    OpenChannel.text, OpenChannel.arg1, OpenChannel.checked = L["RAID"], "Raid", true == M().channels.raid
     DD:UIDropDownMenu_AddButton(OpenChannel)
     local team = CommDKP.PRM and CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetActiveContext())
     if not team then   -- D-38.15 (BR-38.90): a team never uses Guild chat; stored channels.guild is left untouched
-      OpenChannel.text, OpenChannel.arg1, OpenChannel.checked = L["GUILD"], "Guild", true == core.DB.modes.channels.guild
+      OpenChannel.text, OpenChannel.arg1, OpenChannel.checked = L["GUILD"], "Guild", true == M().channels.guild
       DD:UIDropDownMenu_AddButton(OpenChannel)
     end
   end)
@@ -406,11 +413,11 @@ f.DKPModesMain.AntiSnipe:SetText(core.DB.modes.AntiSnipe)
   -- Dropdown Menu Function
   function f.DKPModesMain.ChannelsDropDown:SetValue(arg1)
     if arg1 == "Whisper" then
-      core.DB.modes.channels.whisper = not core.DB.modes.channels.whisper
+      M().channels.whisper = not M().channels.whisper
     elseif arg1 == "Raid" then
-      core.DB.modes.channels.raid = not core.DB.modes.channels.raid
+      M().channels.raid = not M().channels.raid
     elseif arg1 == "Guild" then
-      core.DB.modes.channels.guild = not core.DB.modes.channels.guild
+      M().channels.guild = not M().channels.guild
     end
 
     DD:UIDropDownMenu_SetText(f.DKPModesMain.ChannelsDropDown, "Open Channels")
@@ -431,7 +438,7 @@ f.DKPModesMain.AntiSnipe:SetText(core.DB.modes.AntiSnipe)
   f.DKPModesMain.ChannelsHeader:SetPoint("BOTTOMLEFT", f.DKPModesMain.ChannelsDropDown, "TOPLEFT", 0, 3);
 
   -- Cost Auto Update Value DROPDOWN box 
-  if not core.DB.modes.CostSelection then core.DB.modes.CostSelection = "Second Bidder" end
+  if not core.DB.modes.CostSelection then core.DB.modes.CostSelection = "Second Bidder" end  -- AD-47 normalize
   f.DKPModesMain.CostSelection = DD:Create_UIDropDownMenu("CommDKPModeSelectDropDown", costBody);
   f.DKPModesMain.CostSelection:SetPoint("TOPLEFT", costBody, "TOPLEFT", COL2, -22)
 
@@ -450,11 +457,11 @@ f.DKPModesMain.AntiSnipe:SetText(core.DB.modes.AntiSnipe)
     
   local CostSelect = DD:UIDropDownMenu_CreateInfo()
     CostSelect.func = self.SetValue
-    CostSelect.text, CostSelect.arg1, CostSelect.checked, CostSelect.isNotRadio = L["FIRSTBIDDER"], "First Bidder", "First Bidder" == core.DB.modes.CostSelection, false
+    CostSelect.text, CostSelect.arg1, CostSelect.checked, CostSelect.isNotRadio = L["FIRSTBIDDER"], "First Bidder", "First Bidder" == M().CostSelection, false
     DD:UIDropDownMenu_AddButton(CostSelect)
-    CostSelect.text, CostSelect.arg1, CostSelect.checked, CostSelect.isNotRadio = L["SECONDBIDDER"], "Second Bidder", "Second Bidder" == core.DB.modes.CostSelection, false
+    CostSelect.text, CostSelect.arg1, CostSelect.checked, CostSelect.isNotRadio = L["SECONDBIDDER"], "Second Bidder", "Second Bidder" == M().CostSelection, false
     DD:UIDropDownMenu_AddButton(CostSelect)
-    CostSelect.text, CostSelect.arg1, CostSelect.checked, CostSelect.isNotRadio = L["SECONDBIDDERORMIN"], "Second Bidder or Min", "Second Bidder or Min" == core.DB.modes.CostSelection, false
+    CostSelect.text, CostSelect.arg1, CostSelect.checked, CostSelect.isNotRadio = L["SECONDBIDDERORMIN"], "Second Bidder or Min", "Second Bidder or Min" == M().CostSelection, false
     DD:UIDropDownMenu_AddButton(CostSelect)
   end)
   
@@ -465,7 +472,7 @@ f.DKPModesMain.AntiSnipe:SetText(core.DB.modes.AntiSnipe)
 
   -- Dropdown Menu Function
   function f.DKPModesMain.CostSelection:SetValue(arg1)
-    core.DB.modes.CostSelection = arg1
+    M().CostSelection = arg1
 
     if arg1 == "First Bidder" then
       LocalCostSel = L["FIRSTBIDDER"]
@@ -498,7 +505,7 @@ f.DKPModesMain.AntiSnipe:SetText(core.DB.modes.AntiSnipe)
   end
 
   -- Artificial Inflation Editbox
-  if not core.DB.modes.Inflation then core.DB.modes.Inflation = 0 end
+  if not core.DB.modes.Inflation then core.DB.modes.Inflation = 0 end  -- AD-47 normalize
 
     f.DKPModesMain.Inflation = CreateFrame("EditBox", nil, costBody, "BackdropTemplate")
   
@@ -508,17 +515,18 @@ f.DKPModesMain.AntiSnipe:SetText(core.DB.modes.AntiSnipe)
     f.DKPModesMain.Inflation:SetSize(70, W.H)
     f.DKPModesMain.Inflation:SetMaxLetters(8)
 f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
+f.DKPModesMain.Inflation.cdkpPainted = f.DKPModesMain.Inflation:GetText()
     f.DKPModesMain.Inflation:Hide();
     f.DKPModesMain.Inflation:SetScript("OnEscapePressed", function(self)    -- clears focus on esc
-      core.DB.modes.Inflation = f.DKPModesMain.Inflation:GetNumber()
+      M().Inflation = f.DKPModesMain.Inflation:GetNumber()
       self:ClearFocus()
     end)
     f.DKPModesMain.Inflation:SetScript("OnTabPressed", function(self)    -- clears focus on esc
-      core.DB.modes.Inflation = f.DKPModesMain.Inflation:GetNumber()
+      M().Inflation = f.DKPModesMain.Inflation:GetNumber()
       self:ClearFocus()
     end)
     f.DKPModesMain.Inflation:SetScript("OnEnterPressed", function(self)    -- clears focus on esc
-      core.DB.modes.Inflation = f.DKPModesMain.Inflation:GetNumber()
+      M().Inflation = f.DKPModesMain.Inflation:GetNumber()
       self:ClearFocus()
     end)
     f.DKPModesMain.Inflation:SetScript("OnEnter", function(self)
@@ -548,10 +556,10 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
     
   local BidType = DD:UIDropDownMenu_CreateInfo()
     BidType.func = self.SetValue
-    local isRollZS = CommDKP.RollRules.IsZeroSumRoll(core.DB.modes)
-    BidType.text, BidType.arg1, BidType.checked, BidType.isNotRadio = L["STATIC"], "Static", ("Static" == core.DB.modes.ZeroSumBidType and not isRollZS), false
+    local isRollZS = CommDKP.RollRules.IsZeroSumRoll(M())
+    BidType.text, BidType.arg1, BidType.checked, BidType.isNotRadio = L["STATIC"], "Static", ("Static" == M().ZeroSumBidType and not isRollZS), false
     DD:UIDropDownMenu_AddButton(BidType)
-    BidType.text, BidType.arg1, BidType.checked, BidType.isNotRadio = L["MINIMUMBID"], "Minimum Bid", "Minimum Bid" == core.DB.modes.ZeroSumBidType, false
+    BidType.text, BidType.arg1, BidType.checked, BidType.isNotRadio = L["MINIMUMBID"], "Minimum Bid", "Minimum Bid" == M().ZeroSumBidType, false
     DD:UIDropDownMenu_AddButton(BidType)
     BidType.text, BidType.arg1, BidType.checked, BidType.isNotRadio = L["ROLL"], "Roll", isRollZS, false
     DD:UIDropDownMenu_AddButton(BidType)
@@ -568,12 +576,12 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
     -- AD-45 §3.2: Roll is stored as Static + ZeroSumRoll = true; the key is true or absent, never false.
     local isRoll = (newValue == "Roll")
     if isRoll then
-      core.DB.modes.ZeroSumBidType = "Static"
-      core.DB.modes.ZeroSumRoll = true
+      M().ZeroSumBidType = "Static"
+      M().ZeroSumRoll = true
       newValue = "Static"
     else
-      core.DB.modes.ZeroSumBidType = newValue
-      core.DB.modes.ZeroSumRoll = nil
+      M().ZeroSumBidType = newValue
+      M().ZeroSumRoll = nil
     end
     if newValue == "Static" then
       f.DKPModesMain.CostSelection:Hide();
@@ -583,7 +591,7 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
       f.DKPModesMain.AllowNegativeBidders:Hide()
       f.DKPModesMain.MaxBidBehaviorDropDown:Hide();
       f.DKPModesMain.MaxBidBehaviorHeader:Hide();
-      core.DB.modes.MaxBehavior = "Max DKP";
+      M().MaxBehavior = "Max DKP";
     else
       f.DKPModesMain.CostSelection:Show();
       f.DKPModesMain.CostSelectionHeader:Show();
@@ -628,7 +636,7 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
   if f.DKPModesMain.RollRangeNote.SetMaxLines then f.DKPModesMain.RollRangeNote:SetMaxLines(2) end
   -- Read-only visibility refresh (never writes core.DB.modes).
   function f.DKPModesMain.RefreshRollNote()
-    local R, m = CommDKP.RollRules, core.DB.modes or {}
+    local R, m = CommDKP.RollRules, S:View("modes") or {}
     f.DKPModesMain.RollRangeNote:SetShown(R.IsZeroSumRoll(m) and not R.IsBalanceBased(m.rolls))
   end
   f.DKPModesMain.RefreshRollNote()
@@ -641,9 +649,9 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
       
       local CostValue = DD:UIDropDownMenu_CreateInfo()
       CostValue.func = self.SetValue
-      CostValue.text, CostValue.arg1, CostValue.checked, CostValue.isNotRadio = L["INTEGER"], "Integer", "Integer" == core.DB.modes.costvalue, false
+      CostValue.text, CostValue.arg1, CostValue.checked, CostValue.isNotRadio = L["INTEGER"], "Integer", "Integer" == M().costvalue, false
       DD:UIDropDownMenu_AddButton(CostValue)
-      CostValue.text, CostValue.arg1, CostValue.checked, CostValue.isNotRadio = L["PERCENT"], "Percent", "Percent" == core.DB.modes.costvalue, false
+      CostValue.text, CostValue.arg1, CostValue.checked, CostValue.isNotRadio = L["PERCENT"], "Percent", "Percent" == M().costvalue, false
       DD:UIDropDownMenu_AddButton(CostValue)
     end)
   
@@ -654,19 +662,19 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
   -- Dropdown Menu Function
   function f.DKPModesMain.ItemCostDropDown:SetValue(arg1)
     if arg1 == "Integer" then
-      core.DB.modes.costvalue = "Integer"
+      M().costvalue = "Integer"
       f.DKPModesMain.SubZeroBidding:Show()
-      f.DKPModesMain.SubZeroBidding:SetChecked(core.DB.modes.SubZeroBidding)
-      if core.DB.modes.SubZeroBidding == true then
+      f.DKPModesMain.SubZeroBidding:SetChecked(M().SubZeroBidding)
+      if M().SubZeroBidding == true then
         f.DKPModesMain.AllowNegativeBidders:Show()
-        f.DKPModesMain.AllowNegativeBidders:SetChecked(core.DB.modes.AllowNegativeBidders)
+        f.DKPModesMain.AllowNegativeBidders:SetChecked(M().AllowNegativeBidders)
       end
       DD:UIDropDownMenu_SetText(f.DKPModesMain.ItemCostDropDown, L["INTEGER"])
     elseif arg1 == "Percent" then
-      core.DB.modes.costvalue = "Percent"
+      M().costvalue = "Percent"
       f.DKPModesMain.SubZeroBidding:Hide()
       f.DKPModesMain.AllowNegativeBidders:Hide()
-      core.DB.modes.SubZeroBidding = false;
+      M().SubZeroBidding = false;
       f.DKPModesMain.SubZeroBidding:SetChecked(false)
       DD:UIDropDownMenu_SetText(f.DKPModesMain.ItemCostDropDown, L["PERCENT"])
     end
@@ -691,25 +699,25 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
   if core.DB.modes.mode == "Minimum Bid Values" then
     f.DKPModesMain.ItemCostDropDown:Hide();
     f.DKPModesMain.ItemCostHeader:Hide();
-    core.DB.modes.costvalue = "Integer";
+    core.DB.modes.costvalue = "Integer";  -- AD-47 normalize
     f.DKPModesMain.MaxBidBehaviorDropDown:Show();
     f.DKPModesMain.MaxBidBehaviorHeader:Show();
   elseif core.DB.modes.mode == "Roll Based Bidding" then
     f.DKPModesMain.MaxBidBehaviorDropDown:Hide();
     f.DKPModesMain.MaxBidBehaviorHeader:Hide();
-    core.DB.modes.MaxBehavior = "Max DKP";
+    core.DB.modes.MaxBehavior = "Max DKP";  -- AD-47 normalize
   elseif core.DB.modes.mode == "Static Item Values" then
     f.DKPModesMain.MaxBidBehaviorDropDown:Hide();
     f.DKPModesMain.MaxBidBehaviorHeader:Hide();
-    core.DB.modes.MaxBehavior = "Max DKP";
+    core.DB.modes.MaxBehavior = "Max DKP";  -- AD-47 normalize
   elseif core.DB.modes.mode == "Zero Sum" then
     f.DKPModesMain.ItemCostDropDown:Hide();
     f.DKPModesMain.ItemCostHeader:Hide();
-    core.DB.modes.costvalue = "Integer";
+    core.DB.modes.costvalue = "Integer";  -- AD-47 normalize
     if core.DB.modes.ZeroSumBidType == "Static" then
       f.DKPModesMain.MaxBidBehaviorDropDown:Hide();
       f.DKPModesMain.MaxBidBehaviorHeader:Hide();
-      core.DB.modes.MaxBehavior = "Max DKP";      
+      core.DB.modes.MaxBehavior = "Max DKP";  -- AD-47 normalize
     else
       f.DKPModesMain.MaxBidBehaviorDropDown:Show();
       f.DKPModesMain.MaxBidBehaviorHeader:Show();    
@@ -722,14 +730,14 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
   f.DKPModesMain.SubZeroBidding:SetPoint("TOPLEFT", bidBody, "TOPLEFT", COL1, -106);
   f.DKPModesMain.SubZeroBidding:SetScript("OnClick", function(self)
     if self:GetChecked() == true then
-      core.DB.modes.SubZeroBidding = true;
+      M().SubZeroBidding = true;
       CommDKP:Print("Sub Zero Bidding |cff00ff00"..L["ENABLED"].."|r")
       f.DKPModesMain.AllowNegativeBidders:Show()
-      f.DKPModesMain.AllowNegativeBidders:SetChecked(core.DB.modes.AllowNegativeBidders)
+      f.DKPModesMain.AllowNegativeBidders:SetChecked(M().AllowNegativeBidders)
     else
-      core.DB.modes.SubZeroBidding = false;
+      M().SubZeroBidding = false;
       CommDKP:Print("Sub Zero Bidding |cffff0000"..L["DISABLED"].."|r")
-      core.DB.modes.AllowNegativeBidders = false
+      M().AllowNegativeBidders = false
       f.DKPModesMain.AllowNegativeBidders:Hide()
     end
     PlaySound(808);
@@ -753,10 +761,10 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
   f.DKPModesMain.AllowNegativeBidders:SetPoint("TOPLEFT", bidBody, "TOPLEFT", COL2, -106);
   f.DKPModesMain.AllowNegativeBidders:SetScript("OnClick", function(self)
     if self:GetChecked() == true then
-      core.DB.modes.AllowNegativeBidders = true;
+      M().AllowNegativeBidders = true;
       CommDKP:Print("Allow Negative Bidders |cff00ff00"..L["ENABLED"].."|r")
     else
-      core.DB.modes.AllowNegativeBidders = false;
+      M().AllowNegativeBidders = false;
       CommDKP:Print("Allow Negative Bidders |cffff0000"..L["DISABLED"].."|r")
     end
     PlaySound(808);
@@ -796,8 +804,8 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
     -- Roll bidding mode dropdown
     ---
 
-      if core.DB.modes.RollMode == nil then
-        core.DB.modes.RollMode = "Default"
+      if core.DB.modes.RollMode == nil then  -- AD-47 normalize
+        core.DB.modes.RollMode = "Default"  -- AD-47 normalize
       end
 
       f.DKPModesMain.RollContainer.RollBiddingModeDropdown = DD:Create_UIDropDownMenu("CommDKPModeSelectDropDown", rollBody);
@@ -810,12 +818,12 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
             _rollMode.func = self.SetValue
             _rollMode.text = "Default"
             _rollMode.arg1 = "Default"
-            _rollMode.checked = ("Default" == core.DB.modes.RollMode)
+            _rollMode.checked = ("Default" == M().RollMode)
             _rollMode.isNotRadio = false
             DD:UIDropDownMenu_AddButton(_rollMode)
             _rollMode.text = "Ni Karma"
             _rollMode.arg1 = "Ni Karma"
-            _rollMode.checked = ("Ni Karma" == core.DB.modes.RollMode)
+            _rollMode.checked = ("Ni Karma" == M().RollMode)
             _rollMode.isNotRadio = false
             DD:UIDropDownMenu_AddButton(_rollMode)
           end
@@ -828,7 +836,7 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
       -- Dropdown Menu Function
       function f.DKPModesMain.RollContainer.RollBiddingModeDropdown:SetValue(arg1)
         if arg1 == "Default" then
-          core.DB.modes.RollMode = "Default"
+          M().RollMode = "Default"
           f.DKPModesMain.RollContainer.UsePerc:Show()
           f.DKPModesMain.RollContainer.UsePerc.text:Show()
           f.DKPModesMain.RollContainer.AddMax:Show()
@@ -836,7 +844,7 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
           f.DKPModesMain.RollContainer.maxKarma:Hide()
           f.DKPModesMain.RollContainer.maxKarma.Header:Hide()
         elseif arg1 == "Ni Karma" then
-          core.DB.modes.RollMode = "Ni Karma"
+          M().RollMode = "Ni Karma"
           f.DKPModesMain.RollContainer.UsePerc:Hide()
           f.DKPModesMain.RollContainer.UsePerc.text:Hide()
           f.DKPModesMain.RollContainer.AddMax:Hide()
@@ -844,7 +852,7 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
           f.DKPModesMain.RollContainer.maxKarma:Show()
           f.DKPModesMain.RollContainer.maxKarma.Header:Show()
         end
-        DD:UIDropDownMenu_SetText(f.DKPModesMain.RollContainer.RollBiddingModeDropdown, core.DB.modes.RollMode);
+        DD:UIDropDownMenu_SetText(f.DKPModesMain.RollContainer.RollBiddingModeDropdown, M().RollMode);
         DD:CloseDropDownMenus()
       end
 
@@ -886,30 +894,31 @@ f.DKPModesMain.Inflation:SetText(core.DB.modes.Inflation)
       f.DKPModesMain.RollContainer.rollMin:SetSize(60, W.H)
       f.DKPModesMain.RollContainer.rollMin:SetMaxLetters(6)
 f.DKPModesMain.RollContainer.rollMin:SetText(core.DB.modes.rolls.min)
+f.DKPModesMain.RollContainer.rollMin.cdkpPainted = f.DKPModesMain.RollContainer.rollMin:GetText()
       f.DKPModesMain.RollContainer.rollMin:SetScript(
         "OnEscapePressed", 
           function(self)    -- clears focus on esc
-            core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-            core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-            core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
+            M().rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
+            M().rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
+            M().rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
             self:ClearFocus()
           end
         )
       f.DKPModesMain.RollContainer.rollMin:SetScript(
         "OnTabPressed", 
           function(self)    -- clears focus on esc
-            core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-            core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-            core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
+            M().rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
+            M().rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
+            M().rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
             f.DKPModesMain.RollContainer.rollMax:SetFocus()
           end
         )
       f.DKPModesMain.RollContainer.rollMin:SetScript(
         "OnEnterPressed", 
           function(self)    -- clears focus on esc
-            core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-            core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-            core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
+            M().rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
+            M().rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
+            M().rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
             self:ClearFocus()
           end
         )
@@ -948,22 +957,23 @@ f.DKPModesMain.RollContainer.rollMin:SetText(core.DB.modes.rolls.min)
         f.DKPModesMain.RollContainer.rollMax:SetSize(60, W.H)
         f.DKPModesMain.RollContainer.rollMax:SetMaxLetters(6)
 f.DKPModesMain.RollContainer.rollMax:SetText(core.DB.modes.rolls.max)
+f.DKPModesMain.RollContainer.rollMax.cdkpPainted = f.DKPModesMain.RollContainer.rollMax:GetText()
         f.DKPModesMain.RollContainer.rollMax:SetScript("OnEscapePressed", function(self)    -- clears focus on esc
-          core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-        core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-        core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
+          M().rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
+        M().rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
+        M().rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
           self:ClearFocus()
         end)
         f.DKPModesMain.RollContainer.rollMax:SetScript("OnTabPressed", function(self)    -- clears focus on esc
-            core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-        core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-        core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
+            M().rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
+        M().rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
+        M().rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
           f.DKPModesMain.RollContainer.AddMax:SetFocus()
         end)
         f.DKPModesMain.RollContainer.rollMax:SetScript("OnEnterPressed", function(self)    -- clears focus on esc
-          core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-        core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-        core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
+          M().rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
+        M().rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
+        M().rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
           self:ClearFocus()
         end)
         f.DKPModesMain.RollContainer.rollMax:SetScript("OnEnter", function(self)
@@ -996,11 +1006,13 @@ f.DKPModesMain.RollContainer.rollMax:SetText(core.DB.modes.rolls.max)
         f.DKPModesMain.RollContainer.UsePerc:SetChecked(core.DB.modes.rolls.UsePerc)
         f.DKPModesMain.RollContainer.UsePerc:SetPoint("TOPLEFT", rollBody, "TOPLEFT", COL1, -60);
         f.DKPModesMain.RollContainer.UsePerc:SetScript("OnClick", function(self)
-        core.DB.modes.rolls.UsePerc = self:GetChecked();
+        M().rolls.UsePerc = self:GetChecked();
         f.DKPModesMain.RollContainer.rollMin.perc:SetShown(self:GetChecked())
         f.DKPModesMain.RollContainer.rollMax.perc:SetShown(self:GetChecked())
         if f.DKPModesMain.RollContainer.rollMax:GetNumber() == 0 then
           f.DKPModesMain.RollContainer.rollMax:SetNumber(100)
+          M().rolls.max = 100
+          f.DKPModesMain.RollContainer.rollMax.cdkpPainted = f.DKPModesMain.RollContainer.rollMax:GetText()
         end
         PlaySound(808);
       end)
@@ -1024,22 +1036,23 @@ f.DKPModesMain.RollContainer.rollMax:SetText(core.DB.modes.rolls.max)
         f.DKPModesMain.RollContainer.AddMax:SetSize(60, W.H)
         f.DKPModesMain.RollContainer.AddMax:SetMaxLetters(6)
 f.DKPModesMain.RollContainer.AddMax:SetText(core.DB.modes.rolls.AddToMax)
+f.DKPModesMain.RollContainer.AddMax.cdkpPainted = f.DKPModesMain.RollContainer.AddMax:GetText()
         f.DKPModesMain.RollContainer.AddMax:SetScript("OnEscapePressed", function(self)    -- clears focus on esc
-          core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-        core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-        core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
+          M().rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
+        M().rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
+        M().rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
             self:ClearFocus()
         end)
         f.DKPModesMain.RollContainer.AddMax:SetScript("OnTabPressed", function(self)    -- clears focus on esc
-          core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-        core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-        core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
+          M().rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
+        M().rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
+        M().rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
             f.DKPModesMain.RollContainer.rollMin:SetFocus()
         end)
         f.DKPModesMain.RollContainer.AddMax:SetScript("OnEnterPressed", function(self)    -- clears focus on esc
-          core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-        core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-        core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
+          M().rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
+        M().rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
+        M().rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
             self:ClearFocus()
         end)
         f.DKPModesMain.RollContainer.AddMax:SetScript("OnEnter", function(self)
@@ -1087,26 +1100,27 @@ if core.DB.modes.rolls.maxKarma == nil then
         else
           f.DKPModesMain.RollContainer.maxKarma:SetText(core.DB.modes.rolls.maxKarma)
         end
+        f.DKPModesMain.RollContainer.maxKarma.cdkpPainted = f.DKPModesMain.RollContainer.maxKarma:GetText()
 
         
         f.DKPModesMain.RollContainer.maxKarma:SetScript(
           "OnEscapePressed", 
             function(self)    -- clears focus on esc
-              core.DB.modes.rolls.maxKarma = f.DKPModesMain.RollContainer.maxKarma:GetNumber()
+              M().rolls.maxKarma = f.DKPModesMain.RollContainer.maxKarma:GetNumber()
               self:ClearFocus()
             end
           )
         f.DKPModesMain.RollContainer.maxKarma:SetScript(
           "OnTabPressed", 
             function(self)    -- clears focus on esc
-              core.DB.modes.rolls.maxKarma = f.DKPModesMain.RollContainer.maxKarma:GetNumber()
+              M().rolls.maxKarma = f.DKPModesMain.RollContainer.maxKarma:GetNumber()
               self:ClearFocus()
             end
           )
         f.DKPModesMain.RollContainer.maxKarma:SetScript(
           "OnEnterPressed", 
             function(self)    -- clears focus on esc
-              core.DB.modes.rolls.maxKarma = f.DKPModesMain.RollContainer.maxKarma:GetNumber()
+              M().rolls.maxKarma = f.DKPModesMain.RollContainer.maxKarma:GetNumber()
               self:ClearFocus()
             end
           )
@@ -1138,31 +1152,14 @@ if core.DB.modes.rolls.maxKarma == nil then
 
 
   -- Broadcast DKP Modes Button
-  -- §12.4.4: primary, 170 wide, at BOTTOMRIGHT of the frame's content area (outside the scroll region, so it never
-  -- scrolls or clips). AD-35.5 (BR-27.6): ONE button and ONE handler, shown on BOTH tabs (Modes and Options): it
-  -- shows and hides with the window only (no pane OnShow/OnHide hooks).
-  f.DKPModesMain.BroadcastSettings = self:CreateButton("BOTTOMRIGHT", f.Content, "BOTTOMRIGHT", 0, 0, L["BROADCASTSETTINGS"]);
-  f.DKPModesMain.BroadcastSettings:SetSize(170, W.H)
-  W.StyleButton(f.DKPModesMain.BroadcastSettings, "primary")
+  -- AD-47 §5.2/§4.5: normal tone, 136 wide, BOTTOMLEFT of the content area (Save/Discard take the right side).
+  -- ONE button and ONE handler on BOTH tabs. Disabled while edits are pending (SD.GateBroadcast); it sends SAVED values.
+  f.DKPModesMain.BroadcastSettings = self:CreateButton("BOTTOMLEFT", f.Content, "BOTTOMLEFT", 0, 0, L["BROADCASTSETTINGS"]);
+  f.DKPModesMain.BroadcastSettings:SetSize(136, W.H)
+  W.StyleButton(f.DKPModesMain.BroadcastSettings, "normal")
   f.DKPModesMain.BroadcastSettings:Show()
   f.DKPModesMain.BroadcastSettings:SetScript("OnClick", function()
-    core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-    core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-    core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
-    core.DB.modes.rolls.maxKarma = f.DKPModesMain.RollContainer.maxKarma:GetNumber()
-
-    if CommDKP.RollsInvalid(core.DB.modes.rolls) then
-      StaticPopupDialogs["NOTIFY_ROLLS"] = {
-        text = "|CFFFF0000"..L["WARNING"].."|r: "..L["INVALIDROLLRANGE"],
-        button1 = L["OK"],
-        timeout = 0,
-        whileDead = true,
-        hideOnEscape = true,
-        preferredIndex = 3,
-      }
-      StaticPopup_Show ("NOTIFY_ROLLS")
-      return;
-    end
+    if CommDKP.SettingsStaging and CommDKP.SettingsStaging:Count("looting", { flush = true }) > 0 then return end
 
     StaticPopupDialogs["SEND_MODES"] = {
       text = L["AREYOUSUREBROADCAST"],
@@ -1232,14 +1229,60 @@ if core.DB.modes.rolls.maxKarma == nil then
   LayoutModesMain()
   f.DKPModesMain:HookScript("OnShow", LayoutModesMain)
 
+  -- AD-47 §5.2: pending EditBox text -> the working copy. Only boxes whose text differs from what was last painted
+  -- (build / RefreshFromDB / Discard) are written, so an untouched box never overwrites a staged value.
+  function f.DKPModesMain.FlushBoxes()
+    local p = f.DKPModesMain
+    local rc = p.RollContainer
+    if not rc then return end
+    local m
+    local function flush(box, apply)
+      if box and box:GetText() ~= box.cdkpPainted then
+        m = m or M()   -- only a real change starts a staging session
+        if not m then return end
+        if type(m.rolls) ~= "table" then m.rolls = {} end
+        apply(box:GetNumber())
+      end
+    end
+    flush(rc.rollMin,  function(v) m.rolls.min = v end)
+    flush(rc.rollMax,  function(v) m.rolls.max = v end)
+    flush(rc.AddMax,   function(v) m.rolls.AddToMax = v end)
+    flush(rc.maxKarma, function(v) m.rolls.maxKarma = v end)
+    flush(p.AntiSnipe, function(v) m.AntiSnipe = v end)
+    flush(p.Inflation, function(v) m.Inflation = v end)
+  end
+
+  -- AD-47 §5.1 WireStaging: every staged control tells the session something changed (no direct DB writes).
+  do
+    local p = f.DKPModesMain
+    local rc = p.RollContainer
+    local function changed() S:Changed("looting") end
+    for _, dd in ipairs({ p.ModesDropDown, p.RoundDropDown, p.MaxBidBehaviorDropDown, p.ChannelsDropDown,
+        p.CostSelection, p.ZeroSumType, p.ItemCostDropDown, rc.RollBiddingModeDropdown }) do
+      local orig = dd.SetValue
+      dd.SetValue = function(...)       -- menu initializers read self.SetValue at open time
+        orig(...)
+        changed()
+      end
+    end
+    for _, cb in ipairs({ p.SubZeroBidding, p.AllowNegativeBidders, rc.UsePerc }) do
+      cb:HookScript("OnClick", changed)
+    end
+    for _, box in ipairs({ p.AntiSnipe, p.Inflation, rc.rollMin, rc.rollMax, rc.AddMax, rc.maxKarma }) do
+      for _, ev in ipairs({ "OnEnterPressed", "OnTabPressed", "OnEscapePressed" }) do box:HookScript(ev, changed) end
+      box:HookScript("OnEditFocusLost", function() p.FlushBoxes(); changed() end)
+    end
+    p.AntiSnipe:HookScript("OnKeyUp", changed)
+  end
+
   -- AD-35.6 (BR-27.7, G-27.9, G-27.10): read-only refresh of every Modes-tab control from core.DB.modes. Never calls a
   -- control's SetValue / OnClick and never writes core.DB (AC-27.11). Visibility re-applies the BUILD-TIME rules
   -- (:490-493, :534-537, :595-598, :655-681, :710-712, :737-739, :749-752, :1026-1031, :1098-1101) without their DB
   -- normalisation writes, then the existing LayoutModesMain re-fits the card stack (Roll card on/off).
   local function vis(o, on) if o then o:SetShown(on and true or false) end end
-  local function txt(box, v) if box then box:SetText(v ~= nil and tostring(v) or "") end end
+  local function txt(box, v) if box then box:SetText(v ~= nil and tostring(v) or ""); box.cdkpPainted = box:GetText() end end
   function f.DKPModesMain.RefreshFromDB()
-    local p, m = f.DKPModesMain, core.DB.modes or {}
+    local p, m = f.DKPModesMain, S:View("modes") or {}
     local r = type(m.rolls) == "table" and m.rolls or {}
     local mode, zs, cv = m.mode, m.ZeroSumBidType, m.costvalue
     local isMin, isStatic = mode == "Minimum Bid Values", mode == "Static Item Values"

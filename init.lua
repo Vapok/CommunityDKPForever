@@ -146,6 +146,8 @@ CommDKP.Commands = {
       CommDKP:Print("CommunityDKP has not completed initialization.")
     end
   end,
+  -- CDKP-042 (AD-47): /dkp lootmodes is the primary name; /dkp modes stays as a hidden alias.
+  ["lootmodes"] = function(...) return CommDKP.Commands.modes(...) end,
   -- CDKP-006 (AD-6.4): open the Options -> AddOns launcher; `config` keeps opening the main window.
   ["settings"] = function()
     if InCombatLockdown() then CommDKP:Print(L["SETTINGSCOMBAT"]) return end   -- the Settings panel can't open in combat
@@ -182,7 +184,7 @@ CommDKP.Commands = {
     CommDKP:Print("|cff00cc66/dkp bid|r - "..L["OPENBIDWINDOWHELP"]);
     CommDKP:Print("|cff00cc66/dkp bid [itemlink]|r - "..L["OPENAUCWINHELP"]);
     CommDKP:Print("|cff00cc66/dkp award [item link]|r - "..L["DKPAWARDHELP"]);
-    CommDKP:Print("|cff00cc66/dkp modes|r - "..L["DKPMODESHELP"]);
+    CommDKP:Print("|cff00cc66/dkp lootmodes|r - "..L["DKPMODESHELP"]);
     CommDKP:Print("|cff00cc66/dkp export|r - "..L["DKPEXPORTHELP"]);
     CommDKP:Print(" ");
     CommDKP:Print(L["WHISPERCMDSHELP"]);

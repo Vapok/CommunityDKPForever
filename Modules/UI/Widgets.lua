@@ -2452,6 +2452,7 @@ local PILL_ROW_MAX, PILL_ROW_GROW = 174, 24
 local ARCHIVED_BG, ARCHIVED_HEX = "1C1916", "7E6F59"            -- UX §15.2 "locked": never follows the accent
 local STRIP_H, STRIP_GROW = 22, 26
 local WARN_GLYPH = "Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew"
+W.WARN_GLYPH = WARN_GLYPH
 
 -- RC-2: true iff this character has any Community Team membership, in any state.
 function W.HasCommunityTeams()

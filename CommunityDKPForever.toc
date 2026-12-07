@@ -41,6 +41,7 @@ Modules/CommGate.lua
 Modules/Standby.lua
 Modules/RollRules.lua
 Modules/Bidding.lua
+Modules/LootMode.lua
 CommunityDKP.lua
 Modules/PRM/GuildState.lua
 Modules/PRM/ContextBar.lua
@@ -50,6 +51,9 @@ Modules/PRM/Toasts.lua
 Modules/PRM/Roster.lua
 Modules/PRM/TeamDialogs.lua
 Modules/PRM/TeamTab.lua
+Modules/SettingsStaging.lua
+Modules/UI/SettingsDialogs.lua
+Modules/UI/LootStrip.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua
 init.lua

@@ -4,6 +4,11 @@ local CommDKP = core.CommDKP;
 local L = core.L;
 local W = CommDKP.Widgets
 
+-- AD-47 §5.1: handler reads/writes target the staged working copies; saved values change only on confirmed Save.
+local S = CommDKP.SettingsStaging
+local function M() return S:Working("modes") end
+local function B() return S:Working("DKPBonus") end
+
 -- UX §12.4.4 Misc pane: 4 cards (456 wide, the pane's right 10 px lane holds the rail), checkboxes in 2 columns.
 local CARD_W, COL2_X = 456, 233
 local function PlaceCheck(cb, card, col, row)
@@ -28,10 +33,10 @@ function CommDKP:DKPModes_Misc()
 		f.AutoAwardContainer.AutoAward:SetChecked(core.DB.modes.AutoAward)
 		PlaceCheck(f.AutoAwardContainer.AutoAward, f.AutoAwardContainer, 1, 1)
 		f.AutoAwardContainer.AutoAward:SetScript("OnClick", function(self)
-			core.DB.modes.AutoAward = self:GetChecked();
+			M().AutoAward = self:GetChecked();
 			if self:GetChecked() == false then
 				f.AutoAwardContainer.IncStandby:SetChecked(false)
-				core.DB.DKPBonus.AutoIncStandby = false;
+				B().AutoIncStandby = false;
 			end
 			PlaySound(808);
 		end)
@@ -50,10 +55,10 @@ function CommDKP:DKPModes_Misc()
 		f.AutoAwardContainer.IncStandby:SetChecked(core.DB.DKPBonus.AutoIncStandby)
 		PlaceCheck(f.AutoAwardContainer.IncStandby, f.AutoAwardContainer, 2, 1)
 		f.AutoAwardContainer.IncStandby:SetScript("OnClick", function(self)
-			core.DB.DKPBonus.AutoIncStandby = self:GetChecked();
+			B().AutoIncStandby = self:GetChecked();
 			if self:GetChecked() == true then
 				f.AutoAwardContainer.AutoAward:SetChecked(true)
-				core.DB.modes.AutoAward = true;
+				M().AutoAward = true;
 			end
 			PlaySound(808);
 		end)
@@ -77,10 +82,10 @@ function CommDKP:DKPModes_Misc()
 		f.AnnounceBidContainer.AnnounceBid:SetChecked(core.DB.modes.AnnounceBid)
 		PlaceCheck(f.AnnounceBidContainer.AnnounceBid, f.AnnounceBidContainer, 1, 1)
 		f.AnnounceBidContainer.AnnounceBid:SetScript("OnClick", function(self)
-			core.DB.modes.AnnounceBid = self:GetChecked();
+			M().AnnounceBid = self:GetChecked();
 			if self:GetChecked() == false then
 				f.AnnounceBidContainer.AnnounceBidName:SetChecked(false)
-				core.DB.modes.AnnounceBidName = false;
+				M().AnnounceBidName = false;
 			end
 			PlaySound(808);
 		end)
@@ -99,10 +104,10 @@ function CommDKP:DKPModes_Misc()
 		f.AnnounceBidContainer.AnnounceBidName:SetChecked(core.DB.modes.AnnounceBidName)
 		PlaceCheck(f.AnnounceBidContainer.AnnounceBidName, f.AnnounceBidContainer, 2, 1)
 		f.AnnounceBidContainer.AnnounceBidName:SetScript("OnClick", function(self)
-			core.DB.modes.AnnounceBidName = self:GetChecked();
+			M().AnnounceBidName = self:GetChecked();
 			if self:GetChecked() == true then
 				f.AnnounceBidContainer.AnnounceBid:SetChecked(true)
-				core.DB.modes.AnnounceBid = true;
+				M().AnnounceBid = true;
 			end
 			PlaySound(808);
 		end)
@@ -121,7 +126,7 @@ function CommDKP:DKPModes_Misc()
 		f.AnnounceBidContainer.AnnounceRaidWarning:SetChecked(core.DB.modes.AnnounceRaidWarning)
 		PlaceCheck(f.AnnounceBidContainer.AnnounceRaidWarning, f.AnnounceBidContainer, 1, 2)
 		f.AnnounceBidContainer.AnnounceRaidWarning:SetScript("OnClick", function(self)
-			core.DB.modes.AnnounceRaidWarning = self:GetChecked();
+			M().AnnounceRaidWarning = self:GetChecked();
 			PlaySound(808);
 		end)
 		f.AnnounceBidContainer.AnnounceRaidWarning:SetScript("OnEnter", function(self)
@@ -139,7 +144,7 @@ function CommDKP:DKPModes_Misc()
 		f.AnnounceBidContainer.DeclineLowerBids:SetChecked(core.DB.modes.DeclineLowerBids)
 		PlaceCheck(f.AnnounceBidContainer.DeclineLowerBids, f.AnnounceBidContainer, 2, 2)
 		f.AnnounceBidContainer.DeclineLowerBids:SetScript("OnClick", function(self)
-			core.DB.modes.DeclineLowerBids = self:GetChecked();
+			M().DeclineLowerBids = self:GetChecked();
 		end)
 		f.AnnounceBidContainer.DeclineLowerBids:SetScript("OnEnter", function(self)
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
@@ -160,7 +165,7 @@ function CommDKP:DKPModes_Misc()
 		f.MiscContainer.Standby:SetChecked(core.DB.modes.StandbyOptIn)
 		PlaceCheck(f.MiscContainer.Standby, f.MiscContainer, 1, 1)
 		f.MiscContainer.Standby:SetScript("OnClick", function(self)
-			core.DB.modes.StandbyOptIn = self:GetChecked();
+			M().StandbyOptIn = self:GetChecked();
 			PlaySound(808);
 		end)
 		f.MiscContainer.Standby:SetScript("OnEnter", function(self)
@@ -181,7 +186,7 @@ function CommDKP:DKPModes_Misc()
 		PlaceCheck(f.MiscContainer.AnnounceAward, f.MiscContainer, 2, 1)
 		f.MiscContainer.AnnounceAward:SetShown(not ViewingTeam())   -- hidden for a team; its grid cell stays empty (R-4)
 		f.MiscContainer.AnnounceAward:SetScript("OnClick", function(self)
-			core.DB.modes.AnnounceAward = self:GetChecked();
+			M().AnnounceAward = self:GetChecked();
 			PlaySound(808);
 		end)
 		f.MiscContainer.AnnounceAward:SetScript("OnEnter", function(self)
@@ -199,7 +204,7 @@ function CommDKP:DKPModes_Misc()
 		f.MiscContainer.BroadcastBids:SetChecked(core.DB.modes.BroadcastBids)
 		PlaceCheck(f.MiscContainer.BroadcastBids, f.MiscContainer, 1, 2)
 		f.MiscContainer.BroadcastBids:SetScript("OnClick", function(self)
-			core.DB.modes.BroadcastBids = self:GetChecked();
+			M().BroadcastBids = self:GetChecked();
 			PlaySound(808);
 		end)
 		f.MiscContainer.BroadcastBids:SetScript("OnEnter", function(self)
@@ -217,7 +222,7 @@ function CommDKP:DKPModes_Misc()
 		f.MiscContainer.StoreBids:SetChecked(core.DB.modes.StoreBids)
 		PlaceCheck(f.MiscContainer.StoreBids, f.MiscContainer, 2, 2)
 		f.MiscContainer.StoreBids:SetScript("OnClick", function(self)
-			core.DB.modes.StoreBids = self:GetChecked();
+			M().StoreBids = self:GetChecked();
 			PlaySound(808);
 		end)
 		f.MiscContainer.StoreBids:SetScript("OnEnter", function(self)
@@ -235,12 +240,12 @@ function CommDKP:DKPModes_Misc()
     f.DKPAwardContainer:SetPoint("TOPLEFT", f.MiscContainer, "BOTTOMLEFT", 0, -8)
 
     	-- Online Only Checkbox
-	    if core.DB.modes.OnlineOnly == nil then core.DB.modes.OnlineOnly = false end
+	    if core.DB.modes.OnlineOnly == nil then core.DB.modes.OnlineOnly = false end -- AD-47 normalize
 		f.DKPAwardContainer.OnlineOnly = W.CreateCheckbox(f.DKPAwardContainer.Body, nil, L["ONLINEONLY"]);
 		f.DKPAwardContainer.OnlineOnly:SetChecked(core.DB.modes.OnlineOnly)
 		PlaceCheck(f.DKPAwardContainer.OnlineOnly, f.DKPAwardContainer, 1, 1)
 		f.DKPAwardContainer.OnlineOnly:SetScript("OnClick", function(self)
-			core.DB.modes.OnlineOnly = self:GetChecked();
+			M().OnlineOnly = self:GetChecked();
 			PlaySound(808);
 		end)
 		f.DKPAwardContainer.OnlineOnly:SetScript("OnEnter", function(self)
@@ -254,12 +259,12 @@ function CommDKP:DKPModes_Misc()
 		end)
 
 		-- Same Zone Only Checkbox
-	    if core.DB.modes.SameZoneOnly == nil then core.DB.modes.SameZoneOnly = false end
+	    if core.DB.modes.SameZoneOnly == nil then core.DB.modes.SameZoneOnly = false end -- AD-47 normalize
 		f.DKPAwardContainer.SameZoneOnly = W.CreateCheckbox(f.DKPAwardContainer.Body, nil, L["INZONEONLY"]);
 		f.DKPAwardContainer.SameZoneOnly:SetChecked(core.DB.modes.SameZoneOnly)
 		PlaceCheck(f.DKPAwardContainer.SameZoneOnly, f.DKPAwardContainer, 2, 1)
 		f.DKPAwardContainer.SameZoneOnly:SetScript("OnClick", function(self)
-			core.DB.modes.SameZoneOnly = self:GetChecked();
+			M().SameZoneOnly = self:GetChecked();
 			PlaySound(808);
 		end)
 		f.DKPAwardContainer.SameZoneOnly:SetScript("OnEnter", function(self)
@@ -272,13 +277,24 @@ function CommDKP:DKPModes_Misc()
 			GameTooltip:Hide()
 		end)
 
+	-- AD-47 §5.1 WireStaging: every staged checkbox notifies the looting surface after its own OnClick.
+	for _, cb in ipairs({
+		f.AutoAwardContainer.AutoAward, f.AutoAwardContainer.IncStandby,
+		f.AnnounceBidContainer.AnnounceBid, f.AnnounceBidContainer.AnnounceBidName,
+		f.AnnounceBidContainer.AnnounceRaidWarning, f.AnnounceBidContainer.DeclineLowerBids,
+		f.MiscContainer.Standby, f.MiscContainer.AnnounceAward, f.MiscContainer.BroadcastBids, f.MiscContainer.StoreBids,
+		f.DKPAwardContainer.OnlineOnly, f.DKPAwardContainer.SameZoneOnly,
+	}) do
+		cb:HookScript("OnClick", function() S:Changed("looting") end)
+	end
+
 	-- Pane height = the 4 cards + 3 gaps (64 + 88 + 88 + 64 + 24): no empty scroll range below the last card.
 	f:SetHeight(328)
 
 	-- AD-35.6 (BR-27.7, G-27.10): read-only refresh. SetChecked from stored values only: no OnClick, no core.DB write
 	-- (the build-time OnlineOnly/SameZoneOnly nil -> false defaults are NOT repeated here; AC-27.11).
 	function f.RefreshFromDB()
-		local m, b = core.DB.modes or {}, core.DB.DKPBonus or {}
+		local m, b = S:View("modes") or {}, S:View("DKPBonus") or {}
 		local function chk(cb, v) if cb then cb:SetChecked(v == true) end end
 		chk(f.AutoAwardContainer.AutoAward, m.AutoAward)
 		chk(f.AutoAwardContainer.IncStandby, b.AutoIncStandby)

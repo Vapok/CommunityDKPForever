@@ -753,6 +753,23 @@ function Trust:NoteHeard(teamId, name)
 	local c = PRM.Store.CanonicalName(name)
 	if not c or c == PRM.Store.CanonicalName(CommDKP:GetPlayerName()) then return end
 	self:Runtime(teamId).heard = GetServerTime()
+	local rt = self:Runtime(teamId); rt.peers = rt.peers or {}; rt.peers[c] = true   -- AD-47 §2.8: session-only
+end
+
+-- AD-47 (O-3): distinct OTHER members this client knows for the team: officers with a stored HEAD attestation
+-- (team.attest, kept 14 days) plus members heard this session (rt.peers, NoteHeard). Pure read.
+function Trust:KnownPeerCount(teamId)
+	local team = PRM:ResolveTeam(teamId)
+	local me = PRM.Store.CanonicalName(CommDKP:GetPlayerName())
+	local seen, n = {}, 0
+	for officer, head in pairs(team and type(team.attest) == "table" and team.attest or {}) do
+		if officer ~= me and type(head) == "table" and not seen[officer] then seen[officer] = true; n = n + 1 end
+	end
+	local rt = self._rt[teamId]
+	for name in pairs(rt and rt.peers or {}) do
+		if name ~= me and not seen[name] then seen[name] = true; n = n + 1 end
+	end
+	return n
 end
 
 -- Someone's envelope named a newer roles version. Only a hint of what to ask for: any sender can claim it, so the

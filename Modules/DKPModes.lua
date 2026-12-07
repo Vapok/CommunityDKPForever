@@ -4,18 +4,6 @@ local CommDKP = core.CommDKP;
 local L = core.L;
 local W = CommDKP.Widgets
 
--- The teamId of a Community Team context, else nil.
-local function EditTeam(ctx)
-	if CommDKP.PRM:IsPRMContext(ctx) then return ctx.teamId end
-	return nil
-end
-
-local function ReadRollBoxes(f, rolls)
-	rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-	rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()
-	rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()
-end
-
 local function RollsInvalid(rolls)
 	if rolls.UsePerc then
 		return rolls.min < 0 or rolls.max > 100 or rolls.min > rolls.max
@@ -23,27 +11,6 @@ local function RollsInvalid(rolls)
 	return rolls.min > rolls.max and rolls.max ~= 0
 end
 CommDKP.RollsInvalid = RollsInvalid
-
--- AD-44 §5.4: the window is moving off teamId while open. Its roll boxes still show that team, so they are written
--- back there before the record. A switch cannot be refused here, so invalid roll bounds give way to the recorded ones.
-local function RecordLeftTeam(f, teamId)
-	local PRM = CommDKP.PRM
-	local ctx = PRM:TeamContext(teamId)
-	if not (ctx and CommDKP:CanManage("settings.edit", nil, ctx)) then return end
-	PRM:WithContext(ctx, function()
-		local rolls = core.DB.modes.rolls
-		local typed = { UsePerc = rolls.UsePerc }
-		ReadRollBoxes(f, typed)
-		if not RollsInvalid(typed) then
-			ReadRollBoxes(f, rolls)
-			return
-		end
-		local base = PRM.Ops:RecordedSettings(teamId)
-		local good = base and base.modes and base.modes.rolls
-		if good then rolls.min, rolls.max, rolls.AddToMax = good.min, good.max, good.AddToMax end
-	end)
-	PRM.Ops:RecordSettingsDiff(teamId)
-end
 
 function CommDKP:ToggleDKPModesWindow()
 	if CommDKP:CanManage("settings.edit") then
@@ -55,7 +22,6 @@ function CommDKP:ToggleDKPModesWindow()
 			CommDKP:DKPModes_Misc()
 		end
 	 	core.ModesWindow:SetShown(not core.ModesWindow:IsShown())
-		if core.ModesWindow:IsShown() then core.ModesWindow.cdkpEditTeam = EditTeam(CommDKP.PRM:GetActiveContext()) end   -- AD-44 §5.4
 		if core.ModesWindow:IsShown() then CommDKP:FocusWindow(core.ModesWindow) end   -- UX §9.1.4: floater strata
 		if core.BiddingWindow then core.BiddingWindow:SetFrameLevel(6) end
 		if CommDKP.UIConfig then CommDKP.UIConfig:SetFrameLevel(2) end
@@ -79,6 +45,8 @@ end
 function CommDKP:RefreshModesWindow()
 	local f = core.ModesWindow
 	if not f then return false end
+	local S = CommDKP.SettingsStaging
+	if S then S:Rebase() end   -- AD-47 §5.2: repaint from the rebased working copy
 	if f.DKPModesMain and f.DKPModesMain.RefreshFromDB then f.DKPModesMain.RefreshFromDB() end
 	if f.DKPModesMisc and f.DKPModesMisc.RefreshFromDB then f.DKPModesMisc.RefreshFromDB() end
 	return true
@@ -168,32 +136,17 @@ function CommDKP:DKPModesFrame_Create()
 	}
 	f.onSideTabClick = function(i) CommDKP:DKPModes_SelectTab(i) end
 	f.DKPModesMain, f.DKPModesMisc = CommDKP:SetTabs(f, 2, 466, 533, "Modes", L["OPTIONS"]);
-	f:HookScript("OnShow", function() CommDKP:DKPModes_SelectTab(1) end)   -- Modes selected on every open
+	f:HookScript("OnShow", function() if not f.cdkpReshow then CommDKP:DKPModes_SelectTab(1) end end)   -- Modes selected on every open
 	f:Hide()
 
-	f:SetScript("OnHide", function()
-		ReadRollBoxes(f, core.DB.modes.rolls)
-
-		if RollsInvalid(core.DB.modes.rolls) then
-			StaticPopupDialogs["NOTIFY_ROLLS"] = {
-				text = "|CFFFF0000"..L["WARNING"].."|r: "..L["INVALIDROLLPARAM"],
-				button1 = L["OK"],
-				timeout = 0,
-				whileDead = true,
-				hideOnEscape = true,
-				preferredIndex = 3,
-			}
-			-- UX §10.1.3: drop all floaters to MEDIUM and hold focus so the DIALOG-strata popup renders in front;
-			-- the f:Show() below only records the focus request, which is restored when the popup hides.
-			CommDKP:ShowPopupOverFloaters("NOTIFY_ROLLS", f)
-			f:Show()
-			return;
+	-- AD-47 §3.8: closing with pending edits asks first; a cancelled leave re-shows without jumping tabs.
+	f:SetScript("OnHide", function(self)
+		if self:IsShown() then return end   -- parent-only hide
+		if self.cdkpLeaveOK then self.cdkpLeaveOK = nil; return end
+		local S = CommDKP.SettingsStaging
+		if S and not S:GuardLeave({ "looting" }, function() self.cdkpLeaveOK = true; self:Hide() end) then
+			self.cdkpReshow = true; self:Show(); self.cdkpReshow = nil
 		end
-
-		-- AD-44 §5.4: record this team's edits. Still "shown" means only a parent was hidden: the edit goes on.
-		local team = f.cdkpEditTeam
-		if not f:IsShown() then f.cdkpEditTeam = nil end
-		if team then CommDKP.PRM.Ops:RecordSettingsDiff(team) end
 	end)
 	CommDKP:RegisterFloater(f)   -- UX §10.1.3: after SetScript("OnHide"/"OnMouseDown") so the registry hooks survive
 
@@ -206,10 +159,41 @@ function CommDKP:DKPModesFrame_Create()
 	W.BindWindowTeam(f, function() return CommDKP.PRM:GetActiveContext() end, {
 		onPaint = PaintScopeNote,
 		onCtxChange = function(_, _, new)
-			if f.cdkpEditTeam then RecordLeftTeam(f, f.cdkpEditTeam) end    -- before the boxes are refilled
 			CommDKP:RefreshModesWindow()
-			f.cdkpEditTeam = f:IsShown() and EditTeam(new) or nil
 		end,
 	})
+	-- AD-47 §5.2: Save / Discard footer (right), unsaved pill (header). Broadcast sits at BOTTOMLEFT (DKPModesMain).
+	local S, SD = CommDKP.SettingsStaging, CommDKP.SettingsDialogs
+	if not (S and SD and CommDKP.CreateButton) then return f end   -- staging modules absent (headless stubs)
+	local function BtnWidth(btn, min)
+		local fs = btn.GetFontString and btn:GetFontString()
+		local tw = fs and fs:GetStringWidth() or 0
+		return math.max(min, tw + 24)
+	end
+	f.SaveButton = CommDKP:CreateButton("BOTTOMRIGHT", inset, "BOTTOMRIGHT", 0, 0, L["STAGE_SAVE_LOOT"])
+	f.SaveButton:SetSize(BtnWidth(f.SaveButton, 176), W.H)
+	f.DiscardButton = CommDKP:CreateButton("RIGHT", f.SaveButton, "LEFT", -6, 0, L["STAGE_DISCARD"])
+	f.DiscardButton:SetSize(BtnWidth(f.DiscardButton, 74), W.H)
+	W.StyleButton(f.DiscardButton, "normal")
+	f.SaveButton.Discard = f.DiscardButton   -- SD.StyleSave finds the sibling here
+	f.UnsavedPill = SD.CreatePill(f.Header)
+	f.UnsavedPill:SetPoint("RIGHT", f.Header, "RIGHT", -12, 0)
+	f.SaveButton:SetScript("OnClick", function()
+		if not S:Validate("looting") then return end
+		SD:Confirm("looting", function() S:Commit("looting") end)
+	end)
+	f.DiscardButton:SetScript("OnClick", function() S:Discard("looting") end)
+	S:RegisterFlusher("looting", function()
+		if f.DKPModesMain and f.DKPModesMain.FlushBoxes then f.DKPModesMain.FlushBoxes() end
+	end)
+	S:OnUIChange(function()
+		local n = S:Count("looting")
+		f.UnsavedPill:SetCount(n)
+		SD.StyleSave(f.SaveButton, n > 0, S:Scope().name, "looting")
+		SD.GateBroadcast(f.DKPModesMain.BroadcastSettings, n > 0)
+	end)
+	SD.StyleSave(f.SaveButton, false, "", "looting")
+	SD.GateBroadcast(f.DKPModesMain.BroadcastSettings, false)
+
 	return f;
 end

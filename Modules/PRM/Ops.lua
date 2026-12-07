@@ -1598,15 +1598,8 @@ function Ops:RecordSettingsDiff(teamId)
 	return true, n
 end
 
--- Q-44.1: edits committed on Options but never saved, recorded when the main window closes or the team is left.
--- An open DKP Modes window on this team records for itself, after its roll boxes are written back.
-function Ops:RecordPendingSettings()
-	local ctx = PRM:GetActiveContext()
-	if not PRM:IsPRMContext(ctx) then return true, 0 end
-	local win = core.ModesWindow
-	if win and win:IsShown() and win.cdkpEditTeam == ctx.teamId then return true, 0 end
-	return self:RecordSettingsDiff(ctx.teamId)
-end
+-- AD-47 §3.9: Teams SETTINGS ops are recorded only from a confirmed Save (SettingsStaging:Commit);
+-- there is no close-time or team-leave recording.
 
 -- Runs inside the Player-Ran exec context, from the PRM branch of SendData. Never emits Guild Mode traffic.
 -- targetTeam and prio are unused: a context has one team and Wire picks the priority.

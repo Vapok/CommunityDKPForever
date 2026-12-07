@@ -52,6 +52,7 @@ Modules/PRM/Roster.lua
 Modules/PRM/TeamDialogs.lua
 Modules/PRM/TeamTab.lua
 Modules/SettingsStaging.lua
+Modules/UI/SettingsDialogs.lua
 Modules/UI/LootStrip.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua

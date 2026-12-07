@@ -1301,6 +1301,8 @@ function CommDKP:MonolithMigrationProcess(asNewTeam)
 		migrateDefaultsRecursive(tempDB)
 		local keepPRM = type(CommDKP_DB) == "table" and rawget(CommDKP_DB, "__prm") or nil   -- AD-37.5.1: never delete team data
 		if keepPRM ~= nil then tempDB.__prm = keepPRM end
+		local keepGS = type(CommDKP_DB) == "table" and rawget(CommDKP_DB, "__gsync") or nil   -- AD-46: never delete the guild sync journal
+		if keepGS ~= nil then tempDB.__gsync = keepGS end
 		CommDKP_DB         = tempDB
 
 		CommDKP_DKPTable   = MonDKP_DKPTable

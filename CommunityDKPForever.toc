@@ -54,6 +54,7 @@ Modules/PRM/TeamTab.lua
 Modules/SettingsStaging.lua
 Modules/UI/SettingsDialogs.lua
 Modules/UI/LootStrip.lua
+Modules/GuildSync/Journal.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua
 init.lua

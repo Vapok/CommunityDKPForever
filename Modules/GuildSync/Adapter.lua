@@ -737,6 +737,14 @@ function A:Bootstrap()
 	for _, h in pairs(E and E.hints or {}) do
 		if type(h.e) == "number" and h.e >= 1 then return end
 	end
+	-- R-46T2A-1: relayed guild state (any chain not mine, verified or quarantined) is existing guild state.
+	-- Return without setting self.bootstrapped so a later call can still run.
+	if type(st.q) == "table" and next(st.q) ~= nil then return end
+	local me = PRM and PRM.Store and PRM.Store.CanonicalName(CommDKP:GetPlayerName())
+	local mine = type(me) == "string" and me ~= "" and (me .. "#") or nil
+	for c, ch in pairs(type(st.log) == "table" and st.log or {}) do
+		if type(ch) == "table" and next(ch) ~= nil and not (mine and type(c) == "string" and c:sub(1, #mine) == mine) then return end
+	end
 	self.bootstrapped = true
 	local ct = tostring(CommDKP:GetCurrentTeamIndex())
 	self:RecordSettingsDiff{ scope = "guild", source = "bootstrap", tables = { modes = true, min = true, max = true } }

@@ -1239,13 +1239,127 @@ function CommDKP:StartTimer(seconds, ...)
 	end)
 end
 
--- AD-47 / AD-46 §6 seam. CDKP-041 replaces the body; callers (LootStrip) never change.
--- returns { state = "up_to_date"|"behind", missing = <int|nil>, tablesEmpty = bool }
--- (CDKP-041 extends state with "syncing"|"unverified"|"diverged"; missing = N when known.)
+-- AD-46 §16.1 (CDKP-041 46K). LootStrip (LootStrip.lua:252-256) dims on behind / unverified / diverged.
+-- returns { state = "up_to_date"|"behind"|"syncing"|"unverified"|"diverged", missing = <int|nil>, tablesEmpty = bool, legacy = bool }
+-- Priority: Diverged > Behind (N) > Syncing > Behind (legacy seed / tables empty) > Unverified > Up to date.
 function CommDKP:GetGuildSyncState()
 	if not IsInGuild() then return { state = "up_to_date", tablesEmpty = false } end
-	if core.OOD then return { state = "behind", missing = nil, tablesEmpty = core.GuildTablesEmpty == true } end
+	local GS = CommDKP.GuildSync
+	local js = { state = "up_to_date" }
+	if GS and GS.Engine and GS.Engine.State then
+		local ok, r = pcall(GS.Engine.State, GS.Engine)
+		if ok and type(r) == "table" then js = r end
+	end
+	local s = js.state
+	if s == "diverged" or (s == "behind" and (js.missing or 0) > 0) or s == "syncing" then
+		return { state = s, missing = js.missing, tablesEmpty = false }
+	end
+	if core.OOD then                                                    -- legacy seed / empty tables (StatusVerify_Update)
+		return { state = "behind", missing = nil, tablesEmpty = core.GuildTablesEmpty == true, legacy = true }
+	end
+	if s == "unverified" then return { state = "unverified", tablesEmpty = false } end
 	return { state = "up_to_date", tablesEmpty = false }
+end
+
+-- AD-46 §16.2 / ux_v1_2_1_spec.md §4 (O-1): literal hexes; Guild never reads an accent token
+local GPIP = {
+	up_to_date = { l = 0.000, r = 0.125, hex = "6CCB5F", title = "GPIP_UPTODATE"   },
+	behind     = { l = 0.375, r = 0.500, hex = "F0A23B", title = "GPIP_BEHIND"     },
+	syncing    = { l = 0.500, r = 0.625, hex = "4FB8B0", title = "GPIP_SYNCING"    },
+	unverified = { l = 0.250, r = 0.375, hex = "FFD100", title = "GPIP_UNVERIFIED" },
+	diverged   = { l = 0.625, r = 0.750, hex = "E8574A", title = "GPIP_DIVERGED"   },
+}
+CommDKP.GuildPipCells = GPIP          -- read by tests (T41-22)
+
+local function HexRGB(hex)
+	return tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255
+end
+
+local function ShowGuildPipTooltip(self)
+	local st = self.cdkpGuildState or CommDKP:GetGuildSyncState()
+	local state = st.state
+	local cell = GPIP[state] or GPIP.up_to_date
+	local hint = "GPIP_CLICK_BROADCAST"
+	GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0)
+	if state == "behind" then
+		local n = st.missing
+		if st.tablesEmpty then
+			GameTooltip:SetText(L["GPIP_BEHIND"], HexRGB(cell.hex))
+			GameTooltip:AddLine(L["TABLESAREEMPTY"], 1, 1, 1, true)
+			GameTooltip:AddLine(L["TABLESEMPTYRECOVERY"], 1, 1, 1, true)
+		elseif n and n > 0 then
+			GameTooltip:SetText(L["GPIP_BEHIND_N"]:format(n), HexRGB(cell.hex))
+			GameTooltip:AddLine(n == 1 and L["GPIP_BEHIND_TT1"] or L["GPIP_BEHIND_TT"]:format(n), 1, 1, 1, true)
+			GameTooltip:AddLine(L["GPIP_BEHIND_TT2"], 0.725, 0.655, 0.537, true)
+		else
+			GameTooltip:SetText(L["GPIP_BEHIND"], HexRGB(cell.hex))
+			GameTooltip:AddLine(L["GPIP_BEHIND_NOCOUNT_TT"], 1, 1, 1, true)
+			local missing = core.GuildMissingOfficers
+			if type(missing) == "table" and next(missing) ~= nil then
+				GameTooltip:AddLine(" ")
+				GameTooltip:AddLine(L["MISSINGENT"] .. ":", 0.25, 0.75, 0.90, 1, true)
+				GameTooltip:AddDoubleLine(L["PLAYER"], L["CREATED"], 1, 1, 1, 1, 1, 1)
+				local tbl = CommDKP:GetTable(CommDKP_DKPTable, true, CommDKP:GetCurrentTeamIndex())
+				for k, v in pairs(missing) do
+					local c = { hex = "ffffffff" }
+					local found = tbl and CommDKP:Table_Search(tbl, k)
+					if found then c = CommDKP:GetCColors(tbl[found[1][1]].class) or c end
+					GameTooltip:AddDoubleLine("|c" .. c.hex .. k .. "|r", v, 1, 1, 1, 1, 1, 1)
+				end
+			end
+		end
+	elseif state == "syncing" then
+		GameTooltip:SetText(L["GPIP_SYNCING"], HexRGB(cell.hex))
+		GameTooltip:AddLine(L["GPIP_SYNCING_TT"], 1, 1, 1, true)
+		GameTooltip:AddLine(L["GPIP_SYNCING_TT2"], 0.725, 0.655, 0.537, true)
+		hint = nil
+	elseif state == "unverified" then
+		GameTooltip:SetText(L["GPIP_UNVERIFIED"], HexRGB(cell.hex))
+		GameTooltip:AddLine(L["GPIP_UNVERIFIED_TT"], 1, 1, 1, true)
+		GameTooltip:AddLine(L["GPIP_UNVERIFIED_TT2"], 0.725, 0.655, 0.537, true)
+		hint = nil
+	elseif state == "diverged" then
+		GameTooltip:SetText(L["GPIP_DIVERGED"], HexRGB(cell.hex))
+		GameTooltip:AddLine(L["GPIP_DIVERGED_TT"], 1, 1, 1, true)
+		GameTooltip:AddLine(L["GPIP_DIVERGED_TT2"], 0.941, 0.635, 0.231, true)
+		hint = "GPIP_CLICK_FULL"
+	else
+		GameTooltip:SetText(L["GPIP_UPTODATE"], HexRGB(cell.hex))
+		GameTooltip:AddLine(L["GPIP_UPTODATE_TT"], 1, 1, 1, true)
+	end
+	if hint and core.IsOfficer then
+		GameTooltip:AddLine(" ")
+		GameTooltip:AddLine(L[hint], 1, 0.82, 0, true)
+	end
+	GameTooltip:Show()
+end
+
+-- Guild-mode footer pip painter (CB.PipArt supplies the art helpers; Teams owns the pip in PRM mode).
+function CommDKP:PaintGuildPip()
+	local PRM = CommDKP.PRM
+	if PRM and PRM.uiMode == "PRM" then return end
+	local tbl = CommDKP.DKPTable
+	local seed, tex = tbl and tbl.SeedVerify, tbl and tbl.SeedVerifyPRM
+	local art = PRM and PRM.ContextBar and PRM.ContextBar.PipArt
+	if not (seed and tex and art) then return end                       -- legacy disc path stays as the fallback
+	if not IsInGuild() then
+		art.SetSpinning(seed, tex, false)
+		tex:Hide()
+		art.SetGuildDiscShown(seed, true)
+		return
+	end
+	local st = CommDKP:GetGuildSyncState()
+	local cell = GPIP[st.state] or GPIP.up_to_date
+	art.SetGuildDiscShown(seed, false)
+	tex:Show()
+	art.DrawCell(seed, tex, cell.l, cell.r, cell.hex, st.state == "syncing")
+	seed:SetScript("OnEnter", ShowGuildPipTooltip)
+	local prev = seed.cdkpGuildState
+	seed.cdkpGuildState = st
+	if not prev or prev.state ~= st.state then                          -- LootStrip dims on behind / unverified / diverged
+		local LS = CommDKP.LootStrip
+		if LS and LS.Paint then pcall(LS.Paint, LS) end
+	end
 end
 
 function CommDKP:StatusVerify_Update()
@@ -1270,23 +1384,8 @@ function CommDKP:StatusVerify_Update()
 
 		if tablesEmpty then
 			core.OOD = true
-			if canPaint then
-				CommDKP.Widgets.SetPipState(CommDKP.DKPTable.SeedVerifyIcon, core.OOD)   -- §12.2.11: negative pip
-				CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
-					GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
-					GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
-					GameTooltip:AddLine(L["TABLESAREEMPTY"], 1.0, 1.0, 1.0, false);
-					GameTooltip:AddLine(L["TABLESEMPTYRECOVERY"], 1.0, 1.0, 1.0, true);   -- AD-29.3 (BR-21.4)
-					if core.IsOfficer then
-						GameTooltip:AddLine(" ")
-						GameTooltip:AddLine("|cffff0000"..L["CLICKQUERYGUILD"].."|r", 1.0, 1.0, 1.0, true);
-					end
-					GameTooltip:Show()
-				end)
-				CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
-					GameTooltip:Hide()
-				end)
-			end
+			core.GuildMissingOfficers = {}
+			if canPaint then CommDKP:PaintGuildPip() end   -- AD-46 §16.2 (tablesEmpty -> Behind)
 
 			return false;
 		end
@@ -1327,56 +1426,13 @@ function CommDKP:StatusVerify_Update()
 			end
 		end
 
+		core.GuildMissingOfficers = missing
 		if not core.OOD then
-			if canPaint then
-				CommDKP.Widgets.SetPipState(CommDKP.DKPTable.SeedVerifyIcon, core.OOD)   -- §12.2.11: positive pip
-				CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
-					GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
-					GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
-					GameTooltip:AddLine(L["ALLTABLES"].." |cff00ff00"..L["UPTODATE"].."|r.", 1.0, 1.0, 1.0, false);
-					if core.IsOfficer then
-						GameTooltip:AddLine(" ")
-						GameTooltip:AddLine("|cffff0000"..L["CLICKQUERYGUILD"].."|r", 1.0, 1.0, 1.0, true);
-					end
-					GameTooltip:Show()
-				end)
-				CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
-					GameTooltip:Hide()
-				end)
-			end
+			if canPaint then CommDKP:PaintGuildPip() end
 
 			return true;
 		else
-			if canPaint then
-				CommDKP.Widgets.SetPipState(CommDKP.DKPTable.SeedVerifyIcon, core.OOD)   -- §12.2.11: negative pip
-				CommDKP.DKPTable.SeedVerify:SetScript("OnEnter", function(self)
-					GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0);
-					GameTooltip:SetText(L["DKPSTATUS"], 0.25, 0.75, 0.90, 1, true);
-					GameTooltip:AddLine(L["ONETABLEOOD"].." |cffff0000"..L["OUTOFDATE"].."|r.", 1.0, 1.0, 1.0, false);
-					GameTooltip:AddLine(" ")
-					GameTooltip:AddLine(L["MISSINGENT"]..":", 0.25, 0.75, 0.90, 1, true);
-					GameTooltip:AddLine(" ")
-					GameTooltip:AddDoubleLine(L["PLAYER"], L["CREATED"],1,1,1,1,1,1)
-					for k,v in pairs(missing) do
-						local classSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true, CommDKP:GetCurrentTeamIndex()), k)
-
-						if classSearch then
-							c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true, CommDKP:GetCurrentTeamIndex())[classSearch[1][1]].class)
-						else
-							c = { hex="ffffffff" }
-						end
-						GameTooltip:AddDoubleLine("|c"..c.hex..k.."|r",v,1,1,1,1,1,1);
-					end
-					if core.IsOfficer then
-						GameTooltip:AddLine(" ")
-						GameTooltip:AddLine("|cffff0000"..L["CLICKQUERYGUILD"].."|r", 1.0, 1.0, 1.0, true);
-					end
-					GameTooltip:Show()
-				end)
-				CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
-					GameTooltip:Hide()
-				end)
-			end
+			if canPaint then CommDKP:PaintGuildPip() end
 
 			return false;
 		end

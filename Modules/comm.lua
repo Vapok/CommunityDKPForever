@@ -111,6 +111,7 @@ function CommDKP.Sync:OnEnable()
   --CommDKP.Sync:RegisterComm("CommDKPLogSync", CommDKP.Sync:OnCommReceived())    -- not in use
   CommDKP.Sync:RegisterComm("CDKProfileSend", CommDKP.Sync:OnCommReceived()) -- Broadcast Player Profile for Update or Create
   if CommDKP.PRM and CommDKP.PRM.Wire then CommDKP.PRM.Wire:RegisterPrefixes() end   -- AD-38 §4.2
+  if CommDKP.GuildSync and CommDKP.GuildSync.Engine then CommDKP.GuildSync.Engine:RegisterPrefix() end   -- CDKP-041 §14.1
 end
 
 function GetNameFromLink(link)
@@ -1680,8 +1681,8 @@ end
 -- CommDKPMinBid message HANDLERS
 ----------
 
-function CommDKP:MinBidReceived(commObject)
-  if core.IsOfficer then
+function CommDKP:MinBidReceived(commObject, fromJournal)
+  if core.IsOfficer or fromJournal == true then   -- CDKP-041 D-6: journaled min bids apply for everyone; the legacy wire path stays officer-only
     local data = type(commObject) == "table" and commObject.Data or nil
     if type(data) ~= "table" then return end
     core.DB.MinBidBySlot = data[1]
@@ -1718,8 +1719,8 @@ end
 -- CommDKPMaxBid message HANDLERS
 ----------
 
-function CommDKP:MaxbidReceived(commObject)
-  if core.IsOfficer then
+function CommDKP:MaxbidReceived(commObject, fromJournal)
+  if core.IsOfficer or fromJournal == true then   -- CDKP-041 D-6: journaled max bids apply for everyone
     local data = type(commObject) == "table" and commObject.Data or nil
     if type(data) ~= "table" then return end
     core.DB.MaxBidBySlot = data[1];                                   -- AD-36.1.2: the global leak is gone

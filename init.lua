@@ -167,8 +167,8 @@ CommDKP.Commands = {
     end
   end,
   -- CDKP-006 F6-a (AD-7): Guild-Leader-only in-game diagnostic. Not listed in /dkp help.
-  ["test"] = function()
-    CommDKP:RunSelfTest()
+  ["test"] = function(sub, arg)
+    CommDKP:RunSelfTest(sub, arg)
   end,
   -- CDKP-022 (AD-30.1.7): session-only comm trace. Not listed in /dkp help.
   ["trace"] = function() CommDKP:ToggleCommTrace() end,
@@ -561,6 +561,10 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 	elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then   		-- logs 15 recent zones entered while in a raid party
 		-- A zone change can skip ENCOUNTER_END (disconnect, release); resync the encounter flag.
 		core.InEncounter = (type(IsEncounterInProgress) == "function" and IsEncounterInProgress()) and true or false
+		if not CommDKP._probeLoginArmed and type(C_Timer) == "table" then
+			CommDKP._probeLoginArmed = true      -- AD-46 §10.3 step 8: login safety net, once per session
+			C_Timer.After(10, function() if CommDKP.ProbeLoginCheck then CommDKP:ProbeLoginCheck() end end)
+		end
 		if IsInRaid() and core.Initialized then					-- only processes combat log events if in raid
 			CommDKP:CheckOfficer()
 			if core.IsOfficer then
@@ -1297,6 +1301,8 @@ function CommDKP:MonolithMigrationProcess(asNewTeam)
 		migrateDefaultsRecursive(tempDB)
 		local keepPRM = type(CommDKP_DB) == "table" and rawget(CommDKP_DB, "__prm") or nil   -- AD-37.5.1: never delete team data
 		if keepPRM ~= nil then tempDB.__prm = keepPRM end
+		local keepGS = type(CommDKP_DB) == "table" and rawget(CommDKP_DB, "__gsync") or nil   -- AD-46: never delete the guild sync journal
+		if keepGS ~= nil then tempDB.__gsync = keepGS end
 		CommDKP_DB         = tempDB
 
 		CommDKP_DKPTable   = MonDKP_DKPTable

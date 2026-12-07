@@ -1163,6 +1163,17 @@ core.L = {
   BIDINT_TEAMLINE = "Bidding in %s",
   SETTINGS_SCOPE_NOTE = "Settings for %s. Not shared with other teams.",
 
+  -- CDKP-041 46-0 probe
+  PROBE_CONFIRM = "Probe test: this writes a test tag to Guild Info and your officer note for a few seconds, then restores the original text exactly. Continue?",
+  PROBE_RESTORED = "Probe test: Guild Info and officer note restored.",
+  PROBE_RESTORE_FAIL = "Probe test: could not confirm the restore. Your original text is saved; type /dkp test probe restore.",
+  PROBE_STALE = "Probe test: Guild Info was changed since the probe; nothing was restored.",
+  PROBE_SKIP_COMBAT = "Probe test skipped: not available in combat or during an encounter.",
+  PROBE_SKIP_PERM = "Probe test skipped: you cannot edit Guild Info.",
+  PROBE_SKIP_API = "Probe test skipped: the Guild Info API is not available on this client.",
+  PROBE_SKIP_PENDING = "Probe test: a previous probe was not restored. Type /dkp test probe restore first.",
+  PROBE_WATCH_START = "Probe watch: recording guild events for 60 seconds.",
+
   -- CDKP-042 (AD-47): Looting Mode strip and buffered settings
   LOOTSTRIP_C_1ST = "1st Bidder",
   LOOTSTRIP_C_2ND = "2nd Bidder",
@@ -1309,6 +1320,35 @@ core.L = {
   ZSB_NORECIPIENTS = "No players to distribute to. The Zero Sum bank was not changed.",
   ZSB_RAIDCHANGED = "Your raid status changed; nothing was distributed. Click Distribute again.",
   ZSB_DISTRIBUTE_TT_TEAM = "Distribute banked DKP evenly to all raid members, or to the team's active roster when you are not in a raid.",
+
+  -- CDKP-041 Guild sync pip and Guild Sync messages
+  GPIP_UPTODATE = "Up to date",
+  GPIP_UPTODATE_TT = "Your DKP, history and settings match the guild's latest.",
+  GPIP_BEHIND = "Behind",
+  GPIP_BEHIND_N = "Behind (%d)",
+  GPIP_BEHIND_TT = "Missing %d updates. Balances may be wrong.",
+  GPIP_BEHIND_TT1 = "Missing 1 update. Balances may be wrong.",
+  GPIP_BEHIND_TT2 = "Asking online players for them.",
+  GPIP_BEHIND_NOCOUNT_TT = "Missing updates from an officer. Balances may be wrong.",
+  GPIP_SYNCING = "Syncing",
+  GPIP_SYNCING_TT = "Receiving updates from online players.",
+  GPIP_SYNCING_TT2 = "This clears on its own.",
+  GPIP_UNVERIFIED = "Unverified",
+  GPIP_UNVERIFIED_TT = "Updates from a non-officer player are held until an officer confirms them.",
+  GPIP_UNVERIFIED_TT2 = "Your tables are unchanged. Applies as soon as an officer is online.",
+  GPIP_DIVERGED = "Diverged",
+  GPIP_DIVERGED_TT = "Your data does not match the guild's.",
+  GPIP_DIVERGED_TT2 = "Ask an officer to send a Full Broadcast.",
+  GPIP_CLICK_BROADCAST = "Click to open Broadcast.",
+  GPIP_CLICK_FULL = "Click to start a Full Broadcast.",
+  GSYNC_LWW_LOST = "Guild Sync: your %s change was replaced by a newer change from %s.",
+  GSYNC_GRP_MODES = "Looting Modes",
+  GSYNC_GRP_MIN = "Min Bids",
+  GSYNC_GRP_MAX = "Max Bids",
+  GSYNC_GRP_TEAMS = "Raid Teams",
+  GSYNC_NOTRECORDED = "Guild Sync: this change was sent to online players but could not be journaled (%s: %s).",
+  GSYNC_READONLY = "Guild Sync is paused: your saved data was written by a newer version. Update CommunityDKP Forever.",
+  GSYNC_PREFIX_FAIL = "Guild Sync: could not register %s (code %s). Run /dkp test.",
 }
 
 -- AD-6.5: keep the English table as the fallback for keys other locales don't translate.

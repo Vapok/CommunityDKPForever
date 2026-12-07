@@ -579,7 +579,38 @@ end
 ------------------------------------------------
 -- §4.6 Card badges
 ------------------------------------------------
-function SD.CreateBadge(card, kind)
+SD._badges = SD._badges or setmetatable({}, { __mode = "k" })
+
+-- The VIEWED context decides: nil = Guild Mode; GM_CTX = { mode = "GM" }.
+function SD.IsTeamView()
+	local PRM = CommDKP.PRM
+	local ctx = PRM and PRM.GetActiveContext and PRM:GetActiveContext()
+	return (ctx ~= nil and ctx.mode ~= "GM") and true or false
+end
+
+function SD.SharedLabels()   -- label, tooltip
+	if SD.IsTeamView() then return L.STAGE_BADGE_SHARED_TEAM, L.STAGE_BADGE_SHARED_TT_TEAM end
+	return L.STAGE_BADGE_SHARED_GUILD, L.STAGE_BADGE_SHARED_TT_GUILD
+end
+
+function SD.PaintBadge(badge)
+	if not (badge and badge.text) then return end
+	local shared = badge.cdkpKind == "shared"
+	local label, tt
+	if shared then label, tt = SD.SharedLabels() else label, tt = L.STAGE_BADGE_PERSONAL, L.STAGE_BADGE_PERSONAL_TT end
+	badge.text:SetText((shared and "|cffFFD100" or "|cffB9A789") .. (label or "") .. "|r")
+	local tw = (badge.text.GetUnboundedStringWidth and badge.text:GetUnboundedStringWidth()) or badge.text:GetStringWidth() or 0
+	local w = 20 + tw + 6
+	if (badge.cdkpMinW or 0) > w then w = badge.cdkpMinW end
+	badge:SetWidth(w)
+	badge.cdkpTT = tt
+end
+
+function SD.RefreshBadges()
+	for b in pairs(SD._badges) do SD.PaintBadge(b) end
+end
+
+function SD.CreateBadge(card, kind, opts)
 	local header = card and card.Header
 	if not header then return end
 	local shared = kind == "shared"
@@ -605,12 +636,13 @@ function SD.CreateBadge(card, kind)
 	badge.text = W.CreateText(badge, "GameFontHighlightSmall", "", "LEFT")
 	badge.text:SetPoint("LEFT", badge, "LEFT", 20, 0)
 	badge.text:SetWordWrap(false)
-	local label = (shared and L.STAGE_BADGE_SHARED or L.STAGE_BADGE_PERSONAL) or ""
-	badge.text:SetText((shared and "|cffFFD100" or "|cffB9A789") .. label .. "|r")
-	local tw = (badge.text.GetUnboundedStringWidth and badge.text:GetUnboundedStringWidth()) or badge.text:GetStringWidth() or 0
-	badge:SetWidth(20 + tw + 6)
-	local tt = shared and L.STAGE_BADGE_SHARED_TT or L.STAGE_BADGE_PERSONAL_TT
+	badge.cdkpKind = shared and "shared" or "personal"
+	badge.cdkpMinW = opts and opts.minW or nil
+	SD._badges[badge] = true
+	SD.PaintBadge(badge)
+	badge:SetScript("OnShow", SD.PaintBadge)
 	badge:SetScript("OnEnter", function(self)
+		local tt = self.cdkpTT
 		if tt and GameTooltip then
 			GameTooltip:SetOwner(self, "ANCHOR_TOP")
 			GameTooltip:SetText(tt, nil, nil, nil, nil, true)

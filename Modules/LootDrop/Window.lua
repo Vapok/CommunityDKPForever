@@ -112,9 +112,9 @@ function Win.OnBid()
 end
 
 -- BR-44.19: the ONLY call is ToggleBidWindow; it never starts an auction (the officer presses Start in that window).
+-- R-48.6: Open Bidding is local-only (also on /dkp loottest rows); it starts nothing and sends nothing.
 function Win.OnOpenBidding(row, sec)
 	if not IsOfficer() or LD.Busy() then return end
-	if sec and sec.localTest then return end                       -- A-9: a fixture must never open the live bidding window
 	CommDKP:ToggleBidWindow(row.link, row.icon or LD.FALLBACK_ICON, ItemName(row))
 end
 
@@ -244,7 +244,19 @@ local function Build()
 	end)
 	frame.Subtitle = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	frame.Subtitle:SetTextColor(unpack(P("textMuted")))
-	if frame.TitleLabel then frame.Subtitle:SetPoint("LEFT", frame.TitleLabel, "RIGHT", 10, 0) else frame.Subtitle:SetPoint("TOPLEFT", frame, "TOPLEFT", 130, -9) end
+	frame.Subtitle:SetJustifyH("LEFT")
+	if frame.Subtitle.SetWordWrap then frame.Subtitle:SetWordWrap(false) end   -- single line; overflow truncates with "..."
+	if frame.Subtitle.SetMaxLines then frame.Subtitle:SetMaxLines(1) end
+	local title = frame.TitleLabel
+	local titleW = (title and title.GetStringWidth and title:GetStringWidth()) or 0
+	if titleW < 1 then titleW = 78 end                                          -- fallback: "Loot Drops" at the kit title font
+	local gap = 12
+	if title then frame.Subtitle:SetPoint("LEFT", title, "LEFT", titleW + gap, 0)
+	else frame.Subtitle:SetPoint("TOPLEFT", frame, "TOPLEFT", 16 + 78 + gap, -9) end
+	local xBtn = frame.closeBtn                                                  -- the kit X; frame.CloseButton is re-pointed to the footer button later
+	if xBtn then frame.Subtitle:SetPoint("RIGHT", xBtn, "LEFT", -6, 0)
+	elseif title then frame.Subtitle:SetPoint("RIGHT", title, "RIGHT", -12, 0)
+	else frame.Subtitle:SetPoint("RIGHT", frame, "TOPRIGHT", -36, -9) end
 
 	frame.Body = W.CreateScrollRegion(frame, { step = ROW_PITCH })
 	frame.Body:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE, -HEADER_H)
@@ -346,7 +358,7 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	local text = StateLine(row, isOfficer)
 	rf.State:SetText(text)
 
-	local showOpenBtn = isOfficer and not sec.localTest and (st == "WAITING" or st == "NOBIDS")
+	local showOpenBtn = isOfficer and (st == "WAITING" or st == "NOBIDS")
 	local showSkipBtn = isOfficer and (st == "WAITING" or st == "NOBIDS")
 	if showSkipBtn then EnsureOfficerButtons(rf, showOpenBtn) end
 	if rf.SkipButton then

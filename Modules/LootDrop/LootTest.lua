@@ -66,8 +66,11 @@ function LT.Run(raw)
 
 	local me = CommDKP:GetPlayerName()
 	LT.counter = (LT.counter or 0) + 1
+	-- R-48.9 c.6: stamped at run time with the raid's claimed context, else the active context (nil without PRM); pure reads.
+	local C = LD.Ctx
+	local cid = C and C.IdOf(C.RaidAttached() or C.Active()) or nil
 	local sec = Model.AddSection(LD.session, {
-		name = boss, announcer = me, kind = "ML", localTest = true,
+		cid = cid, name = boss, announcer = me, kind = "ML", localTest = true,
 		key = "localtest|" .. LT.counter, items = items,
 	}, GetTime())
 	if not sec then return end

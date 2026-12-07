@@ -41,6 +41,80 @@ local function StripEsc(s)
 end
 
 ------------------------------------------------
+-- R-48.9: raid-attached context helpers (shared with Tracker / Window / LootTest; resolved at call time).
+-- Every function degrades to nil / true when CommDKP.PRM is missing.
+------------------------------------------------
+local Ctx = LD.Ctx or {}
+LD.Ctx = Ctx
+
+function Ctx.Active() local P = CommDKP.PRM; return P and P:GetActiveContext() or nil end
+
+function Ctx.IdOf(ctx)                                    -- "g" | teamId | nil
+	local P = CommDKP.PRM
+	if not (P and ctx) then return nil end
+	if ctx == P.GM_CTX or ctx.mode == "GM" then return "g" end
+	return (P:IsPRMContext(ctx) and type(ctx.teamId) == "string") and ctx.teamId or nil
+end
+
+function Ctx.FromId(cid)                                  -- GM_CTX | interned team ctx | nil (invalid)
+	local P = CommDKP.PRM
+	if not (P and type(cid) == "string") then return nil end
+	if cid == "g" then return P.GM_CTX end
+	return P:TeamContext(cid)
+end
+
+-- ctx, usable, attached. No cid / invalid cid -> the ACTIVE context, usable, attached == false (legacy fallback).
+function Ctx.Resolve(sec)
+	local P = CommDKP.PRM
+	local c = sec and Ctx.FromId(sec.cid)
+	if c then return c, (P:ValidateContext(c) == true), true end
+	return Ctx.Active(), true, false
+end
+
+function Ctx.Key(ctx) return Ctx.IdOf(ctx) or "~" end     -- ledger / group key
+
+-- The window's context = the NEWEST section's; no section -> active.
+function Ctx.WindowCtx()
+	local s = LD.session
+	local sec = s and s.sections[#s.sections]
+	return (Ctx.Resolve(sec))
+end
+
+-- pcall-wrapped scoped execution: ok, results...  WithContext returns NOTHING when it refuses the ctx: callers nil-check.
+function Ctx.In(ctx, fn, ...)
+	local P = CommDKP.PRM
+	if not (P and ctx) or P:SameContext(ctx, P:GetExecContext()) then return pcall(fn, ...) end
+	return pcall(P.WithContext, P, ctx, fn, ...)
+end
+
+-- The raid claim every client resolves from the same facts. nil unless a claim has WON.
+function Ctx.RaidAttached()
+	local P = CommDKP.PRM
+	local R = P and P.Raid and P.Raid.Current and P.Raid:Current()
+	if type(R) == "table" and R.state == "won" then return P.Raid:TargetContext(R.target) end
+	return nil
+end
+
+-- P-4: the Announce settings of ctx (the raid's), not the viewer's tab. Refused / no ctx -> the exec ctx's (legacy).
+function Ctx.SettingsFor(ctx)
+	if ctx then
+		local ok, s = Ctx.In(ctx, CommDKP.GetLootAnnounceSettings, CommDKP)
+		if ok and type(s) == "table" then return s end
+	end
+	return CommDKP:GetLootAnnounceSettings()
+end
+
+-- Open Bidding: attach the viewed context to the section's. true | false, reason.
+function Ctx.SwitchTo(ctx)
+	local P = CommDKP.PRM
+	if not (P and ctx) then return false, "no_ctx" end
+	if P:SameContext(ctx, P:GetActiveContext()) then return true end
+	if type(CommDKP.SetUIMode) ~= "function" then return false, "no_ui" end
+	if P:IsPRMContext(ctx) then return CommDKP:SetUIMode("PRM", { teamId = ctx.teamId, persist = false }) end
+	return CommDKP:SetUIMode("GM", { persist = false })
+end
+
+------------------------------------------------
 -- Window access (deferred, restricted-safe)
 ------------------------------------------------
 local pendingShow = false
@@ -262,7 +336,7 @@ end
 function Announce.Produce(snap, kind, me)
 	local session = LD.session
 	if not session then return nil end
-	local src = { name = snap.name, announcer = me, kind = kind, items = snap.items }
+	local src = { name = snap.name, announcer = me, kind = kind, items = snap.items, cid = snap.cid }
 	local section = Model.AddSection(session, src, Now())
 	if not section then return nil end                       -- dedup
 	RequestShow()
@@ -272,18 +346,22 @@ function Announce.Produce(snap, kind, me)
 	if #header > LD.MAX_HEADER then header = header:sub(1, LD.MAX_HEADER) end
 	local lines = Model.BuildChatLines(header, links)
 	Filter.Expect(me, lines)                                  -- the ML sees no echo (AC-44.11)
-	Announce.SendWire({ v = LD.WIRE_VERSION, k = section.key, n = section.name, h = header, i = links, a = kind }, section.key)
+	local payload = { v = LD.WIRE_VERSION, k = section.key, n = section.name, h = header, i = links, a = kind }
+	if snap.cid ~= nil then payload.x = snap.cid end          -- additive optional field: absent when no raid claim
+	Announce.SendWire(payload, section.key)
 	Chat:Queue(section.key, lines)
 	return section
 end
 
 function Announce.OnLootOpened()
-	local s = CommDKP:GetLootAnnounceSettings()
+	local ctx = Ctx.RaidAttached()                           -- nil = no claim: legacy path
+	local s = Ctx.SettingsFor(ctx)                           -- P-4: settings of the RAID's context
 	if not s.on then return end
 	if not IsInGroup() then return end
 	local isAnn, kind, me = CommDKP:IsLootAnnouncer(nil)
 	if not isAnn then return end
 	local snap = Announce.ReadSlots(s.quality)
+	snap.cid = Ctx.IdOf(ctx)                                 -- captured NOW, stable across the After(0) hop
 	LD.lastKeyMode = snap.mode
 	if #snap.items == 0 then return end
 	After(0, function() Announce.Produce(snap, kind, me or CommDKP:GetPlayerName()) end)   -- binding #3
@@ -314,6 +392,21 @@ local function Decode(msg)
 	if ok and type(t) == "table" then return t end
 end
 
+local QUALITY_BY_HEX = { ["9d9d9d"] = 0, ["ffffff"] = 1, ["1eff00"] = 2, ["0070dd"] = 3, ["a335ee"] = 4, ["ff8000"] = 5, ["e6cc80"] = 6 }
+-- P-1 (R-48.8): wire items carry no quality field; derive it from the link (cache-independent), then from the item cache.
+local function QualityFromLink(link)
+	local n = link:match("^|cnIQ(%d+):")
+	if n then return tonumber(n) end
+	local hex = link:match("^|cff(%x%x%x%x%x%x)")
+	local q = hex and QUALITY_BY_HEX[hex:lower()]
+	if q then return q end
+	if C_Item and C_Item.GetItemInfo then
+		local ok, _, _, iq = pcall(C_Item.GetItemInfo, link)
+		if ok and type(iq) == "number" then return iq end
+	end
+	return nil                                   -- MakeRow keeps its default (1)
+end
+
 local function Handle(prefix, msg, dist, sender)
 	if prefix ~= PREFIX then return end
 	if not VALID_DIST[dist] then return end
@@ -328,7 +421,11 @@ local function Handle(prefix, msg, dist, sender)
 	if not t then return end
 
 	if t.op == "SKIP" then
-		if CommDKP:CanManage("any.officer", sender) ~= true then return end         -- officer-authenticated, not announcer
+		local sec = Model.FindSection(session, t.k)
+		if not sec then return end                                                   -- unknown section: nothing to skip
+		local ctx, usable = Ctx.Resolve(sec)
+		if not usable then return end                                                -- fail closed: cannot read that team's roles
+		if CommDKP:CanManage("any.officer", sender, ctx) ~= true then return end     -- officer-authenticated, not announcer
 		local row = Model.OnSkip(session, t.k, t.r, t.i)
 		if row then RefreshWindow() end
 		return
@@ -338,9 +435,9 @@ local function Handle(prefix, msg, dist, sender)
 	local items = {}
 	for i, link in ipairs(t.i) do
 		local _, pIcon, _, key = ParseLinkInfo(link)
-		items[i] = { link = link, itemKey = key or link:match("|Hitem:(%d+)"), icon = pIcon or LD.FALLBACK_ICON }
+		items[i] = { link = link, itemKey = key or link:match("|Hitem:(%d+)"), icon = pIcon or LD.FALLBACK_ICON, quality = QualityFromLink(link) }
 	end
-	local section = Model.AddSection(session, { key = t.k, name = t.n, announcer = sender, kind = t.a, items = items }, Now())
+	local section = Model.AddSection(session, { key = t.k, name = t.n, announcer = sender, kind = t.a, items = items, cid = t.x }, Now())
 	if not section then return end
 	Filter.Expect(sender, Model.BuildChatLines(t.h, t.i))
 	RequestShow()

@@ -21,7 +21,8 @@ local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
 ------------------------------------------------
 local ROW_H, ROW_PITCH, SEC_H, SEC_PITCH = 44, 46, 20, 22
 local SEC_GAP = 4
-local HEADER_H, FOOTER_H, SIDE = 34, 36, 8
+local TITLE_BAND, SUB_H = 30, 18
+local HEADER_H, FOOTER_H, SIDE = TITLE_BAND + SUB_H + 4, 36, 8   -- 52
 local MAX_VISIBLE_ROWS = 8
 local MAX_BODY_H = MAX_VISIBLE_ROWS * ROW_PITCH + 2 * (SEC_PITCH + SEC_GAP)
 local BTN_RIGHT, OPEN_W, SKIP_W, BTN_H, BTN_GAP = 8, 96, 48, 22, 6
@@ -42,7 +43,19 @@ local FALLBACK_PAL = {
 	rule = { 0.30, 0.24, 0.18, 1 }, textMuted = { 0.75, 0.68, 0.55, 1 }, textDisabled = { 0.49, 0.44, 0.35, 1 }, gold = { 1, 0.82, 0, 1 },
 	text = { 0.95, 0.90, 0.81, 1 },
 }
+local f                       -- CommDKPLootWindow
+-- G2-8: Community Teams surfaces (Guild path unchanged); state colours and item qualities never change.
+local TEAM_TOKEN = {
+	bg0 = "prmBgWindow", bg1 = "prmBgCard", bg2 = "prmBgBand", bg3 = "prmBgHover", bg4 = "prmBgPressed",
+	trim = "prmHi", trimQuiet = "prm", line = "prmActive", rule = "prmActive", gold = "prmHi",
+}
 local function P(role)
+	local tok = TEAM_TOKEN[role]
+	local Theme = CommDKP.Theme
+	if tok and f ~= nil and f.cdkpIsPRM == true and Theme and Theme.Color then
+		local r, g, b, a = Theme:Color(tok)
+		if r then return { r, g, b, a or 1 } end
+	end
 	local pal = core.Palette
 	return (pal and pal[role]) or FALLBACK_PAL[role] or { 1, 1, 1, 1 }
 end
@@ -68,6 +81,17 @@ end
 
 local function IsOfficer() return core.IsOfficer == true end
 
+-- R-48.9 c.5: officer rights are per section (the section's attached context), fail closed on an unusable team.
+local function SecOfficer(sec)
+	local C = LD.Ctx
+	if not (C and sec) then return IsOfficer() end
+	local ctx, usable = C.Resolve(sec)
+	if not usable then return false end
+	local PRM = CommDKP.PRM
+	if not (PRM and ctx) or PRM:SameContext(ctx, PRM:GetExecContext()) then return IsOfficer() end
+	return CommDKP:CanManage("any.officer", nil, ctx) == true
+end
+
 local function ItemName(row)
 	if type(row.name) == "string" and row.name ~= "" then return row.name end
 	if type(row.link) == "string" and not IsSecret(row.link) then return row.link:match("|h%[(.-)%]|h") or "" end
@@ -77,7 +101,7 @@ end
 ------------------------------------------------
 -- Frame build (lazy)
 ------------------------------------------------
-local f                       -- CommDKPLootWindow
+local fills = {}              -- static Fill textures, repainted by Win:ApplyTheme
 local secPool, rowPool = {}, {}
 local secUsed, rowUsed = 0, 0
 local rowW = LD.ROW_W or 434
@@ -85,6 +109,8 @@ local rowW = LD.ROW_W or 434
 local function Fill(parent, layer, role)
 	local t = parent:CreateTexture(nil, layer or "BACKGROUND")
 	t:SetColorTexture(unpack(P(role)))
+	t.cdkpRole = role
+	fills[#fills + 1] = t
 	return t
 end
 
@@ -104,25 +130,47 @@ local function SetLook(btn, enabled, role)
 end
 
 -- Binding #1 / #2: open BidInterface only when hidden, then raise it through the floater registry.
-function Win.OnBid()
+function Win.OnBid(sec)
 	local bi = core.BidInterface
 	if not (bi and bi:IsShown()) then CommDKP:BidInterface_Toggle() end
 	bi = core.BidInterface
 	if bi and bi:IsShown() then CommDKP:FocusWindow(bi) end
+	-- R-48.9: pre-auction only; a running auction's own cdkpCtx is never overwritten.
+	local C = LD.Ctx
+	if bi and sec and sec.cid ~= nil and C and core.BiddingInProgress ~= true and core.BidInProgress ~= true then
+		local ctx, usable = C.Resolve(sec)
+		if ctx and usable then
+			bi.cdkpCtx = ctx
+			local W = CommDKP.Widgets
+			if W and W.RepaintWindowTeam then W.RepaintWindowTeam(bi) end
+		end
+	end
 end
 
 -- BR-44.19: the ONLY call is ToggleBidWindow; it never starts an auction (the officer presses Start in that window).
 -- R-48.6: Open Bidding is local-only (also on /dkp loottest rows); it starts nothing and sends nothing.
 function Win.OnOpenBidding(row, sec)
-	if not IsOfficer() or LD.Busy() then return end
+	local C = LD.Ctx
+	if C then
+		local ctx, usable = C.Resolve(sec)
+		if not usable or not SecOfficer(sec) or LD.Busy() then return end
+		local ok, why = true, nil
+		if ctx then ok, why = C.SwitchTo(ctx) end                -- same entry point as the mismatch band's Switch
+		if not ok then
+			CommDKP:Print(why == "locked" and Str("MODELOCKED", "Finish the running auction/timer before switching modes.")
+				or Str("NOPERMISSION", "No permission."))
+			return
+		end
+	elseif not IsOfficer() or LD.Busy() then return end
 	CommDKP:ToggleBidWindow(row.link, row.icon or LD.FALLBACK_ICON, ItemName(row))
 end
 
 -- BR-44.20: display-only Skip.
 function Win.OnSkip(row)
-	if not IsOfficer() or LD.Busy() then return end
+	if LD.Busy() then return end
 	local s = LD.session
 	local sec, idx = Model.Locate(s, row)
+	if not SecOfficer(sec) then return end
 	if sec and Model.OnSkip(s, sec.key, idx, row.itemKey) then
 		if not sec.localTest and LD.Announce and LD.Announce.SendSkip then pcall(LD.Announce.SendSkip, sec, idx, row) end
 		Win:Refresh()
@@ -179,7 +227,7 @@ local function BuildRow(n)
 		if type(link) == "string" and not IsSecret(link) and HandleModifiedItemClick then pcall(HandleModifiedItemClick, link) end
 	end)
 	-- Bid (always enabled on ACTIVE rows, G1-a)
-	rf.BidButton = W.CreateButton(rf, Str("BID", "Bid"), function() Win.OnBid() end, { tone = "primary", width = BID_W })
+	rf.BidButton = W.CreateButton(rf, Str("BID", "Bid"), function() Win.OnBid(rf.sec) end, { tone = "primary", width = BID_W })
 	rf.BidButton:SetHeight(BID_H); rf.BidButton:SetPoint("RIGHT", rf, "RIGHT", -BTN_RIGHT, 0)
 	rf.BidButton:HookScript("OnEnter", function(self) ShowTip(self, Str("BID", "Bid"), Str("LOOTWIN_BID_TT")) end)
 	rf.BidButton:HookScript("OnLeave", HideTip)
@@ -242,28 +290,29 @@ local function Build()
 		end
 		Win:Tick()                                                  -- an auto-close that waited for the drag fires now
 	end)
-	local host = CreateFrame("Frame", nil, frame)          -- G2-7: child frame so it draws ABOVE NineSlice / TitleContainer
-	host:SetAllPoints(frame)
-	host:EnableMouse(false)
+	if W.BindWindowTeam then                                -- G2-8 / G2-9: team tint + context pill (before hooks; CloseButton is the kit X)
+		W.BindWindowTeam(frame, function()
+			local C = LD.Ctx
+			if C then return C.WindowCtx() end
+			local PRM = CommDKP.PRM; return PRM and PRM:GetActiveContext() or nil
+		end,
+			{ onPaint = function() Win:ApplyTheme() end })
+	end
+
+	local sub = CreateFrame("Frame", nil, frame)             -- G2-9: Master Looter bar below the title bar
+	sub:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE, -TITLE_BAND)
+	sub:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -SIDE, -TITLE_BAND)
+	sub:SetHeight(SUB_H); sub:EnableMouse(false)
 	local lvl = frame:GetFrameLevel()
-	local ns, tc = frame.NineSlice, frame.TitleContainer
-	if ns and ns.GetFrameLevel then lvl = math.max(lvl, ns:GetFrameLevel()) end
-	if tc and tc.GetFrameLevel then lvl = math.max(lvl, tc:GetFrameLevel()) end
-	host:SetFrameLevel(lvl + 5)
-	frame.SubtitleHost = host
-	frame.Subtitle = host:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	for _, r in ipairs({ frame.NineSlice, frame.TitleContainer }) do if r and r.GetFrameLevel then lvl = math.max(lvl, r:GetFrameLevel()) end end
+	sub:SetFrameLevel(lvl + 2)
+	sub.Fill = Fill(sub, "BACKGROUND", "bg2"); sub.Fill:SetAllPoints()
+	sub.Rule = Fill(sub, "BORDER", "line"); sub.Rule:SetPoint("BOTTOMLEFT"); sub.Rule:SetPoint("BOTTOMRIGHT"); sub.Rule:SetHeight(1)
+	frame.SubHeader = sub
+	frame.Subtitle = sub:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	frame.Subtitle:SetPoint("LEFT", sub, "LEFT", 8, 0); frame.Subtitle:SetPoint("RIGHT", sub, "RIGHT", -8, 0)
+	frame.Subtitle:SetJustifyH("LEFT"); frame.Subtitle:SetWordWrap(false); frame.Subtitle:SetMaxLines(1)
 	frame.Subtitle:SetTextColor(unpack(P("textMuted")))
-	frame.Subtitle:SetJustifyH("LEFT")
-	if frame.Subtitle.SetWordWrap then frame.Subtitle:SetWordWrap(false) end   -- single line; overflow truncates with "..."
-	if frame.Subtitle.SetMaxLines then frame.Subtitle:SetMaxLines(1) end
-	local title = frame.TitleLabel
-	local titleW = (title and title.GetStringWidth and title:GetStringWidth()) or 0
-	if titleW < 60 then titleW = 78 end                   -- unmeasured / tiny -> "Loot Drops" fallback
-	if titleW > 120 then titleW = 120 end                 -- never trust a stretched measure
-	frame.Subtitle:SetPoint("LEFT", frame, "TOPLEFT", 16 + titleW + 12, -9)   -- fixed offset, not TitleLabel-relative
-	local xBtn = frame.closeBtn                           -- the kit X; frame.CloseButton is re-pointed to the footer button later
-	if xBtn then frame.Subtitle:SetPoint("RIGHT", xBtn, "LEFT", -6, 0)
-	else frame.Subtitle:SetPoint("RIGHT", frame, "TOPRIGHT", -36, -9) end
 
 	frame.Body = W.CreateScrollRegion(frame, { step = ROW_PITCH })
 	frame.Body:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE, -HEADER_H)
@@ -284,16 +333,19 @@ local function Build()
 	foot.Rule:SetPoint("TOPLEFT"); foot.Rule:SetPoint("TOPRIGHT"); foot.Rule:SetHeight(1)
 	foot.Caption = foot:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	foot.Caption:SetPoint("LEFT", foot, "LEFT", 12, 0); foot.Caption:SetJustifyH("LEFT")
-	frame.CloseButton = W.CreateButton(foot, Str("CLOSE", "Close"), function() Win:Hide() end, { tone = "normal", width = 74 })
-	frame.CloseButton:SetHeight(BTN_H); frame.CloseButton:SetPoint("RIGHT", foot, "RIGHT", -12, 0)
+	frame.FooterClose = W.CreateButton(foot, Str("CLOSE", "Close"), function() Win:Hide() end, { tone = "normal", width = 74 })
+	frame.FooterClose:SetHeight(BTN_H); frame.FooterClose:SetPoint("RIGHT", foot, "RIGHT", -12, 0)
 	frame.AutoBar = Fill(foot, "OVERLAY", "trim")
 	frame.AutoBar:SetPoint("TOPLEFT", foot, "TOPLEFT", 0, 0); frame.AutoBar:SetHeight(2); frame.AutoBar:SetWidth(1); frame.AutoBar:Hide()
 
 	frame:HookScript("OnShow", function(self) if self.dirty then Win:Refresh() end end)
-	frame:HookScript("OnHide", function(self)                       -- Close / CloseX / Esc: hide only, the session survives (G1-b)
+	frame:HookScript("OnHide", function(self)                       -- single choke point: Close / X / Esc / auto-close (G2-10)
 		self.closeAt = nil
 		self.isDragging = false
 		self:SetScript("OnUpdate", nil)
+		if self:IsShown() then return end                           -- hidden parent (Alt-Z): not a user close, keep the session
+		local s = LD.session
+		if s then Model.ClearResolved(s) end                        -- fully resolved -> cleared; any unresolved row keeps it (G1-b)
 	end)
 
 	local info = CreateFrame("Frame")                               -- GET_ITEM_INFO_RECEIVED: one repaint while any row lacks data
@@ -399,6 +451,7 @@ local function PaintSection(sf, sec)
 	local name = CommDKP.Widgets.StripEscapes(sec.name or "")
 	sf.Name:SetText(name)
 	sf.Name:SetWidth(max(40, rowW - 110))
+	sf.Name:SetTextColor(unpack(P("gold")))                       -- G2-8: follows the Guild/Team palette on every paint
 	local done, total = Model.Counts(sec)
 	sf.Count:SetText(Str("LOOTWIN_RESOLVED_N"):format(done, total))
 	sf:Show()
@@ -454,7 +507,7 @@ local function PaintFooter(s)
 	end
 	if f.closeTone ~= (armed and "primary" or "normal") then
 		f.closeTone = armed and "primary" or "normal"
-		CommDKP.Widgets.StyleButton(f.CloseButton, f.closeTone)
+		CommDKP.Widgets.StyleButton(f.FooterClose, f.closeTone)
 	end
 end
 
@@ -482,6 +535,7 @@ function Win:Tick()
 	if not f or not f.closeAt then return end
 	local left = f.closeAt - Now()
 	if left <= 0 then
+		if not Model.AllResolved(LD.session) then f.closeAt = nil; PaintFooter(LD.session); return end
 		if f.isDragging then left = 0 else Win:Hide(); return end    -- waits for OnDragStop while dragging
 	end
 	PaintFooter(LD.session)
@@ -495,7 +549,12 @@ function Win:Refresh()
 	if not f or not s then return end
 	if not f:IsShown() then f.dirty = true; return end
 	f.dirty = false
-	local isOfficer = IsOfficer()                                   -- re-read on every paint (F-1)
+	local C = LD.Ctx                                                -- R-48.9: theme/pill follow the newest section's context, now
+	local sig = C and C.Key(C.WindowCtx()) or "~"
+	if sig ~= f.ctxSig then
+		f.ctxSig = sig
+		if CommDKP.Widgets and CommDKP.Widgets.RepaintWindowTeam then CommDKP.Widgets.RepaintWindowTeam(f) end
+	end
 	local busy = LD.Busy()
 	local nSec, contentH = #s.sections, 0
 	for _, sec in ipairs(s.sections) do contentH = contentH + SEC_PITCH + #sec.rows * ROW_PITCH + SEC_GAP end
@@ -512,13 +571,14 @@ function Win:Refresh()
 	local y, activeY = 0, nil
 	for _, sec in ipairs(s.sections) do
 		local sf = AcquireSection()
+		local secOfficer = SecOfficer(sec)                          -- re-read on every paint (F-1), per section
 		sf:ClearAllPoints(); sf:SetPoint("TOPLEFT", f.Child, "TOPLEFT", 0, -y)
 		PaintSection(sf, sec)
 		y = y + SEC_PITCH
 		for _, row in ipairs(sec.rows) do
 			local rf = AcquireRow()
 			rf:ClearAllPoints(); rf:SetPoint("TOPLEFT", f.Child, "TOPLEFT", 0, -y)
-			PaintRow(rf, row, sec, isOfficer, busy)
+			PaintRow(rf, row, sec, secOfficer, busy)
 			if row.state == "ACTIVE" and row.phase ~= "closed" then activeY = y end
 			y = y + ROW_PITCH
 		end
@@ -531,6 +591,8 @@ function Win:Refresh()
 	f:SetHeight(HEADER_H + bodyH + 4 + FOOTER_H + SIDE + 6)
 	f.Body:SetWidth(LD.ROW_W or 434)
 	f.Subtitle:SetText(SubtitleText(s))
+	local first = s.sections[1] and s.sections[1].id
+	if first ~= f.firstSecId then f.firstSecId = first; f.Body:SetVerticalScroll(0) end
 	if f.Body.UpdateRail then f.Body:UpdateRail() end
 
 	-- auto-scroll: a new corpse only when the user was within 20 px of the bottom; the active row when it is off-screen (§2.6)
@@ -569,6 +631,17 @@ function Win:UpdateTimer(remaining, only)
 			end
 		end
 	end
+end
+
+function Win:ApplyTheme()
+	if not f then return end
+	local Theme = CommDKP.Theme
+	local sig = (f.cdkpIsPRM == true and "T" or "G") .. tostring(Theme and Theme.raw or "")
+	if f.themeSig == sig then return end                          -- the 1 s poll calls onPaint every second: gate it
+	f.themeSig = sig
+	for _, t in ipairs(fills) do t:SetColorTexture(unpack(P(t.cdkpRole))) end
+	f.dirty = true
+	if f:IsShown() then Win:Refresh() end
 end
 
 function Win:Hide() if f then f:Hide() end end

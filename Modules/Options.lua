@@ -138,6 +138,7 @@ end
 -- CDKP-038 D-38.7 (AD-44 §3.2): Options() builds every control once; this shows, hides and re-stacks them for the
 -- context being viewed. No-op until the pane is built. Fresh builds and context switches both run this path.
 function CommDKP:ApplyOptionsContext()
+  if SD and SD.RefreshBadges then SD.RefreshBadges() end   -- R-49-2: repaint Shared with Guild/Team pills on every switch
   local tab4 = CommDKP.ConfigTab4
   if not (tab4 and tab4.cdkpRestack) then return end
   if core.UISuppressed then                    -- AD-37.7.3: scoped work outside the viewed context only owes a redraw
@@ -439,36 +440,30 @@ function CommDKP:Options()
     return tab4.GeneralCard.Body
   end
 
-  -- CDKP-045 (AD-49 §3): "Shared rules vs Only-you options" explainer, first card of the stack, visible to everyone.
-  -- It is not in ApplyOptionsContext's SetShown(edit) list. ModesButton is re-parented into its header further down.
+  -- CDKP-045 (AD-49 §3, R-49-2 §11.B): "Shared vs Personal" explainer, first card of the stack, visible to everyone.
+  -- Button-free, two static single-line rows (78 px). Not in ApplyOptionsContext's SetShown(edit) list.
   local rulesBody
-  tab4.RulesBanner, rulesBody = NextCard("rules", L.OPTIONS_RULES_TITLE, 90)
+  tab4.RulesBanner, rulesBody = NextCard("rules", L.OPTIONS_RULES_TITLE, 78)
   do
-    local textW = OPT_CARD_W - 2 * W.PAD
+    local textW = OPT_CARD_W - 2 * W.PAD - 148 - 8
     local function Row(kind, text, prev)
-      local badge = SD.CreateBadge(tab4.RulesBanner, kind)
+      local badge = SD.CreateBadge(tab4.RulesBanner, kind, { minW = 148 })
       badge:SetParent(rulesBody)
       badge:ClearAllPoints()
-      if prev then badge:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, -8) else badge:SetPoint("TOPLEFT", rulesBody, "TOPLEFT", W.PAD, -8) end
+      if prev then badge:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, -6) else badge:SetPoint("TOPLEFT", rulesBody, "TOPLEFT", W.PAD, -6) end
       local fs = W.CreateText(rulesBody, "caption", text, "LEFT")
       fs:SetPoint("LEFT", badge, "RIGHT", 8, 0)
-      fs:SetWidth(textW - badge:GetWidth() - 8)
-      fs:SetWordWrap(true)
-      local h = math.max(16, (fs.GetStringHeight and fs:GetStringHeight()) or 16)
-      return badge, fs, h
+      fs:SetWidth(textW)
+      fs:SetWordWrap(false)
+      if fs.SetMaxLines then fs:SetMaxLines(1) end
+      return badge
     end
-    local b1, _, h1 = Row("shared", L.OPTIONS_RULES_SHARED)
-    local b2, _, h2 = Row("personal", L.OPTIONS_RULES_PERSONAL, b1)
-    b1.cdkpRowH, b2.cdkpRowH = h1, h2
-    local extra = math.max(0, h1 - 16) + math.max(0, h2 - 16)
-    local rulesH = math.min(112, math.max(90, 26 + 8 + 16 + 8 + 16 + 10 + extra))
-    tab4.RulesBanner:SetHeight(rulesH)
-    stack[#stack].h = rulesH
-    stackY = stackY + (rulesH - 90)
+    local b1 = Row("shared", L.OPTIONS_RULES_SHARED)
+    local b2 = Row("personal", L.OPTIONS_RULES_PERSONAL, b1)
     tab4.RulesBadges = { b1, b2 }
   end
 
-  -- AD-20.3.1 (CDKP-013b, BR-13.3.1): the Actions card is created first so it sits at the pane top (y = 0).
+  -- AD-20.3.1 (CDKP-013b, BR-13.3.1): the Actions card is created first so it sits below the Shared vs Personal banner.
   -- Its buttons are created further down and re-parented into it by ActionSlot(), so creation order is irrelevant.
   local actBody
   tab4.ActionsCard, actBody = NextCard("actions", L["CARDACTIONS"], 71)
@@ -541,12 +536,8 @@ function CommDKP:Options()
     -- Modes Button
     CommDKP.ConfigTab4.ModesButton = self:CreateButton("TOPRIGHT", CommDKP.ConfigTab4, "TOPRIGHT", -40, -20, L["DKPMODES"]);
     local mb = CommDKP.ConfigTab4.ModesButton
-    mb:SetParent(tab4.RulesBanner.Header)                                   -- CDKP-045 (AD-49 §3.3): the banner's button
-    mb:ClearAllPoints()
-    mb:SetPoint("RIGHT", tab4.RulesBanner.Header, "RIGHT", -8, 0)
-    mb:SetSize(156, W.H)
     mb:SetText(L.OPTIONS_OPEN_MODES)
-    W.StyleButton(mb, "normal")
+    ActionSlot(mb, 2)                                                       -- R-49-2: Actions card, column 2
     mb:SetScript("OnClick", function()
       if not CommDKP:CanManage("settings.edit") then return end            -- AD-20.2.5 (PM-13.3): click-time officer gate
       CommDKP.LootStrip.OpenModes()                                        -- INV-49.2: focus-or-open, one window
@@ -1441,7 +1432,7 @@ function CommDKP:Options()
       GameTooltip:Hide()
     end)
 
-  -- Actions card (created at the top of the pane, AD-20.3.1): 3 equal buttons; Save lives in the sticky footer (AD-47 §5.4)
+  -- Actions card (created at the top of the pane, AD-20.3.1): 3 equal buttons (Move Bid Timer, Open Looting Modes, Wipe Tables); Save lives in the sticky footer (AD-47 §5.4)
 
   -- Chatframe Selection 
   CommDKP.ConfigTab4.ChatFrame = DD:Create_UIDropDownMenu("CommDKPChatFrameSelectDropDown", GenBody());

@@ -1239,6 +1239,15 @@ function CommDKP:StartTimer(seconds, ...)
 	end)
 end
 
+-- AD-47 / AD-46 §6 seam. CDKP-041 replaces the body; callers (LootStrip) never change.
+-- returns { state = "up_to_date"|"behind", missing = <int|nil>, tablesEmpty = bool }
+-- (CDKP-041 extends state with "syncing"|"unverified"|"diverged"; missing = N when known.)
+function CommDKP:GetGuildSyncState()
+	if not IsInGuild() then return { state = "up_to_date", tablesEmpty = false } end
+	if core.OOD then return { state = "behind", missing = nil, tablesEmpty = core.GuildTablesEmpty == true } end
+	return { state = "up_to_date", tablesEmpty = false }
+end
+
 function CommDKP:StatusVerify_Update()
 	local PRM = CommDKP.PRM                              -- AD-40 §2.5: Community Teams owns the pip (PaintPips: 34E)
 	if PRM and PRM.ContextBar and PRM.ContextBar.PaintPips and PRM.uiMode == "PRM" then return PRM.ContextBar:PaintPips() end
@@ -1257,6 +1266,7 @@ function CommDKP:StatusVerify_Update()
 		local dkpHist = CommDKP:GetTable(CommDKP_DKPHistory, true, CommDKP:GetCurrentTeamIndex())
 		local lootHist = CommDKP:GetTable(CommDKP_Loot, true, CommDKP:GetCurrentTeamIndex())
 		local tablesEmpty = (#dkpHist == 0 and #lootHist == 0)
+		core.GuildTablesEmpty = tablesEmpty
 
 		if tablesEmpty then
 			core.OOD = true

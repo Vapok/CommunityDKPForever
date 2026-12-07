@@ -1,7 +1,7 @@
 --[[
-	CDKP-042 (AD-47 §4, chunk 47I): modal dialogs and staged-state widgets for the Looting Modes window / DKP Options tab.
-	This chunk: SD.Pure (ButtonRow, Truncate) and the §4.1 Save confirmation modal (SD:Confirm).
-	Later chunks add SD:Leave, SD.CreatePill, SD.StyleSave and SD.GateBroadcast to this same table.
+	CDKP-042 (AD-47 §4, chunks 47I/47J): modal dialogs and staged-state widgets for the Looting Modes window / DKP Options tab.
+	SD.Pure (ButtonRow, Truncate), §4.1 SD:Confirm, §4.2 SD:Leave, §4.3 SD.CreatePill, §4.4 SD.StyleSave,
+	§4.5 SD.GateBroadcast, §4.6 SD.CreateBadge.
 
 	- Plain frames only (no templates). Backdrops only through the kit (CreateForeverWindow / CreatePixelBorder).
 	- Pure helpers sit on SD.Pure and touch no frame, so the headless suite can load this file with a stub core.
@@ -114,29 +114,43 @@ end
 local ROW_H, MAX_ROWS = 18, 5
 local confirm   -- built once, re-filled on each open
 
+-- Strictly idempotent: a second call (Enter + button click, OnHide re-entry) is a no-op until the modal is re-opened.
 local function Dismiss(s, which)
+	if s.dismissed then return end
+	s.dismissed = true
 	local cb = s[which]
-	s.onApply, s.onCancel = nil, nil
+	s.onApply, s.onCancel, s.onSave, s.onDiscard, s.onKeep = nil, nil, nil, nil, nil
 	s.f:Hide()
 	if cb then cb() end
 end
 
-local function Build()
-	local f = CommDKP:CreateForeverWindow("CommDKP_StageConfirm", 440, 200, L.STAGE_CONFIRM_TITLE_LOOT or "",
-		{ style = "plaque", escape = false, floater = false, movable = false })
-	f:SetFrameStrata("FULLSCREEN_DIALOG")
-	f:SetToplevel(true)
-	local s = { f = f }
+-- API-016: no OnKeyDown / EnableKeyboard. A hidden 1x1 EditBox owns keyboard focus while the modal is shown, so
+-- Enter / Escape reach us as EditBox scripts and nothing leaks to the action bars or to a propagating handler.
+local function AttachKeySink(s, blocker, onEnter, onEscape)
+	local f = s.f
+	local sink = CreateFrame("EditBox", nil, f)
+	W.StyleEditBox(sink, { keepSize = true })   -- UI-005; invisible anyway (alpha 0)
+	sink:SetSize(1, 1)
+	sink:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+	sink:SetAutoFocus(false)
+	sink:SetMaxLetters(1)
+	sink:SetAlpha(0)
+	sink:SetScript("OnTextChanged", function(self) if self:GetText() ~= "" then self:SetText("") end end)
+	sink:SetScript("OnEnterPressed", function() onEnter() end)
+	sink:SetScript("OnEscapePressed", function() onEscape() end)
+	s.sink = sink
+	f:HookScript("OnShow", function()
+		sink:SetFocus()
+		blocker:Show()
+	end)
+	f:HookScript("OnHide", function()
+		sink:ClearFocus()
+		blocker:Hide()
+	end)
+end
 
-	local blocker = CreateFrame("Frame", nil, UIParent)
-	blocker:SetAllPoints(UIParent)
-	blocker:SetFrameStrata("FULLSCREEN_DIALOG")
-	blocker:EnableMouse(true)
-	local bt = blocker:CreateTexture(nil, "BACKGROUND")
-	bt:SetAllPoints()
-	bt:SetColorTexture(0, 0, 0, 0.25)
-	blocker:Hide()
-	s.blocker = blocker
+local function MakeBlocker(s)
+	local blocker = MakeBlocker(s)
 
 	s.scope1 = W.CreateText(f, "body", "", "LEFT")
 	s.scope1:SetWordWrap(true)
@@ -195,19 +209,7 @@ local function Build()
 
 	if f.CloseButton then f.CloseButton:SetScript("OnClick", function() Dismiss(s, "onCancel") end) end
 
-	-- No SetPropagateKeyboardInput: the modal swallows every key while shown.
-	f:SetScript("OnKeyDown", function(_, key)
-		if key == "ESCAPE" then Dismiss(s, "onCancel")
-		elseif key == "ENTER" or key == "NUMPADENTER" then Dismiss(s, "onApply") end
-	end)
-	f:HookScript("OnShow", function(self)
-		self:EnableKeyboard(true)
-		blocker:Show()
-	end)
-	f:HookScript("OnHide", function(self)
-		self:EnableKeyboard(false)
-		blocker:Hide()
-	end)
+	AttachKeySink(s, blocker, function() Dismiss(s, "onApply") end, function() Dismiss(s, "onCancel") end)
 	return s
 end
 
@@ -271,6 +273,7 @@ function SD:Confirm(surface, onApply, onCancel)
 	local sum = S:Summary(surface)
 	local scope = S:Scope()
 	s.onApply, s.onCancel = onApply, onCancel
+	s.dismissed = false
 
 	local title = isLoot and L.STAGE_CONFIRM_TITLE_LOOT or L.STAGE_CONFIRM_TITLE_DKP
 	if f.SetTitle then f:SetTitle(title) end
@@ -328,4 +331,279 @@ function SD:Confirm(surface, onApply, onCancel)
 	s.blocker:SetFrameLevel(max(0, f:GetFrameLevel() - 1))
 	f:Show()
 	f:Raise()
+end
+
+------------------------------------------------
+-- §4.2 Leave-with-pending-edits prompt
+------------------------------------------------
+local leave
+local LEAVE_W = 400
+
+local function BuildLeave()
+	local f = CommDKP:CreateForeverWindow("CommDKP_StageLeave", LEAVE_W, 160, L.STAGE_LEAVE_TITLE or "",
+		{ style = "plaque", escape = false, floater = false, movable = false })
+	f:SetFrameStrata("FULLSCREEN_DIALOG")
+	f:SetToplevel(true)
+	local s = { f = f }
+	local blocker = MakeBlocker(s)
+
+	s.pre = W.CreateText(f, "body", "", "LEFT")
+	s.pre:SetWordWrap(true)
+	s.name = W.CreateText(f, "body", "", "LEFT")
+	s.name:SetWordWrap(false)
+	s.post = W.CreateText(f, "body", "", "LEFT")
+	s.post:SetWordWrap(true)
+
+	s.tip = CreateFrame("Frame", nil, f)
+	s.tip:EnableMouse(true)
+	s.tip:SetScript("OnEnter", function(self)
+		if self.full and GameTooltip then
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(self.full)
+			GameTooltip:Show()
+		end
+	end)
+	s.tip:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+
+	s.save = W.CreateButton(f, L.STAGE_SAVE or "Save", function() Dismiss(s, "onSave") end, { tone = "primary" })
+	s.discard = W.CreateButton(f, L.STAGE_DISCARD or "Discard", function() Dismiss(s, "onDiscard") end, { tone = "caution" })
+	s.keep = W.CreateButton(f, L.STAGE_KEEP or "Keep Editing", function() Dismiss(s, "onKeep") end)
+	s.ring = CreateFrame("Frame", nil, f)
+	s.ring:SetPoint("TOPLEFT", s.keep, "TOPLEFT", -2, 2)
+	s.ring:SetPoint("BOTTOMRIGHT", s.keep, "BOTTOMRIGHT", 2, -2)
+	s.ringEdges = CommDKP:CreatePixelBorder(s.ring, { Col("trim", 0.55) })
+
+	if f.CloseButton then f.CloseButton:SetScript("OnClick", function() Dismiss(s, "onKeep") end) end
+	-- Enter and Escape both mean Keep Editing (the safe default).
+	AttachKeySink(s, blocker, function() Dismiss(s, "onKeep") end, function() Dismiss(s, "onKeep") end)
+	return s
+end
+
+-- surface: "looting" | "dkp". Callbacks run after the prompt is hidden.
+function SD:Leave(surface, count, name, onSave, onDiscard, onKeep)
+	if not (W and CreateFrame and CommDKP.SettingsStaging) then return end
+	leave = leave or BuildLeave()
+	local s, f = leave, leave.f
+	local isLoot = surface ~= "dkp"
+	s.onSave, s.onDiscard, s.onKeep = onSave, onDiscard, onKeep
+	s.dismissed = false
+
+	local one = count == 1
+	local preFmt
+	if isLoot then preFmt = one and L.STAGE_LEAVE_PRE_LOOT_ONE or L.STAGE_LEAVE_PRE_LOOT
+	else preFmt = one and L.STAGE_LEAVE_PRE_DKP_ONE or L.STAGE_LEAVE_PRE_DKP end
+	preFmt = preFmt or ""
+	local title = L.STAGE_LEAVE_TITLE or ""
+	if f.SetTitle then f:SetTitle(title) end
+	if f.TitleLabel then f.TitleLabel:SetText(title) end
+
+	-- Buttons first: overflow widens the dialog to min(480, needW + 32).
+	local txt = { L.STAGE_SAVE or "Save", L.STAGE_DISCARD or "Discard", L.STAGE_KEEP or "Keep Editing" }
+	s.save:SetText(txt[1]); s.discard:SetText(txt[2]); s.keep:SetText(txt[3])
+	local labels = {
+		{ textW = Measure(txt[1]), minW = 90 },
+		{ textW = Measure(txt[2]), minW = 90 },
+		{ textW = Measure(txt[3]), minW = 110 },
+	}
+	local widths, _, needW = P.ButtonRow(labels, 368, 6)
+	local width = LEAVE_W
+	if needW > 368 then
+		width = min(480, needW + 32)
+		widths = P.ButtonRow(labels, width - 32, 6)
+	end
+	local colW = width - 32
+
+	s.pre:SetWidth(colW)
+	s.pre:SetText(preFmt:find("%%d") and preFmt:format(count) or preFmt)
+	s.post:SetWidth(colW)
+	s.post:SetText((one and L.STAGE_LEAVE_POST_ONE or L.STAGE_LEAVE_POST) or "")
+	local shown, truncated = P.Truncate(name, "", colW, Measure)
+	s.name:SetWidth(colW)
+	s.name:SetText("|cffFFD100" .. shown .. "|r")
+	s.tip.full = truncated and tostring(name) or nil
+
+	f:SetWidth(width)
+	s.pre:ClearAllPoints()
+	s.pre:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -(23 + 20))
+	s.name:ClearAllPoints()
+	s.name:SetPoint("TOPLEFT", s.pre, "BOTTOMLEFT", 0, -2)
+	s.post:ClearAllPoints()
+	s.post:SetPoint("TOPLEFT", s.name, "BOTTOMLEFT", 0, -2)
+	s.tip:ClearAllPoints()
+	s.tip:SetPoint("TOPLEFT", s.name, "TOPLEFT", 0, 0)
+	s.tip:SetPoint("BOTTOMRIGHT", s.name, "BOTTOMRIGHT", 0, 0)
+	local bodyH = s.pre:GetStringHeight() + 2 + s.name:GetStringHeight() + 2 + s.post:GetStringHeight()
+	local H = 23 + 20 + bodyH + 18 + 22 + 12
+	f:SetHeight(H)
+
+	local x = 16
+	for i, b in ipairs({ s.save, s.discard, s.keep }) do
+		b:SetSize(widths[i], 22)
+		b:ClearAllPoints()
+		b:SetPoint("TOPLEFT", f, "TOPLEFT", x, -(H - 34))
+		x = x + widths[i] + 6
+	end
+
+	f:ClearAllPoints()
+	f:SetPoint("CENTER", Opener(), "CENTER", 0, 0)
+	f:SetFrameStrata("FULLSCREEN_DIALOG")
+	s.blocker:SetFrameLevel(max(0, f:GetFrameLevel() - 1))
+	f:Show()
+	f:Raise()
+end
+
+------------------------------------------------
+-- §4.3 Unsaved pill
+------------------------------------------------
+local AMBER = { 240 / 255, 162 / 255, 59 / 255 }
+
+function SD.CreatePill(parent)
+	local pill = CreateFrame("Frame", nil, parent)
+	pill:SetHeight(18)
+	pill.fill = pill:CreateTexture(nil, "BACKGROUND")
+	pill.fill:SetAllPoints()
+	pill.fill:SetColorTexture(AMBER[1], AMBER[2], AMBER[3], 0.14)
+	pill.edges = CommDKP:CreatePixelBorder(pill, { AMBER[1], AMBER[2], AMBER[3], 1 })
+	pill.glyph = pill:CreateTexture(nil, "ARTWORK")
+	pill.glyph:SetSize(10, 10)
+	pill.glyph:SetPoint("LEFT", pill, "LEFT", 6, 0)
+	W.SetGlyph(pill.glyph, "traydot")
+	pill.glyph:SetVertexColor(AMBER[1], AMBER[2], AMBER[3], 1)
+	pill.text = W.CreateText(pill, "GameFontHighlightSmall", "", "LEFT")
+	pill.text:SetPoint("LEFT", pill, "LEFT", 20, 0)
+	pill.text:SetWordWrap(false)
+	function pill:SetCount(n)
+		n = tonumber(n) or 0
+		if n <= 0 then self:Hide(); return end
+		self.text:SetText("|cffFFE3B0" .. (L.STAGE_PILL or "Unsaved changes (%d)"):format(n) .. "|r")
+		local tw = (self.text.GetUnboundedStringWidth and self.text:GetUnboundedStringWidth()) or self.text:GetStringWidth() or 0
+		self:SetWidth(24 + tw + 8)
+		self:Show()
+	end
+	pill:Hide()
+	return pill
+end
+
+------------------------------------------------
+-- §4.4 Save / Discard styling
+------------------------------------------------
+local function SetTip(btn, text)
+	btn.cdkpStageTip = text
+	if btn.cdkpStageTipHooked then return end
+	btn.cdkpStageTipHooked = true
+	btn:HookScript("OnEnter", function(self)
+		if self.cdkpStageTip and GameTooltip then
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(self.cdkpStageTip)
+			GameTooltip:Show()
+		end
+	end)
+	btn:HookScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+end
+
+local function EnsureRing(btn)
+	if not btn.cdkpStageRing then
+		local ring = CreateFrame("Frame", nil, btn)
+		ring:SetPoint("TOPLEFT", btn, "TOPLEFT", -2, 2)
+		ring:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 2, -2)
+		ring.edges = CommDKP:CreatePixelBorder(ring, { Col("trim", 0.55) })
+		btn.cdkpStageRing = ring
+	end
+	return btn.cdkpStageRing
+end
+
+-- btn is the Save button; btn.Discard (optional) is its sibling Discard button.
+function SD.StyleSave(btn, dirty, scopeName, surface)
+	if not btn then return end
+	local discard = btn.Discard
+	if btn.SetMotionScriptsWhileDisabled then btn:SetMotionScriptsWhileDisabled(true) end
+	if discard and discard.SetMotionScriptsWhileDisabled then discard:SetMotionScriptsWhileDisabled(true) end
+	local ring = EnsureRing(btn)
+	if dirty then
+		W.StyleButton(btn, "primary")
+		btn:Enable()
+		ring:Show()
+		local fmt = surface == "dkp" and L.STAGE_SAVE_TT_DKP or L.STAGE_SAVE_TT_LOOT
+		SetTip(btn, (fmt or "%s"):format(tostring(scopeName or "")))
+		if discard then
+			discard:Enable()
+			SetTip(discard, L.STAGE_DISCARD_TT)
+		end
+	else
+		btn:Disable()
+		ring:Hide()
+		SetTip(btn, L.STAGE_SAVE_TT_CLEAN)
+		if discard then
+			discard:Disable()
+			SetTip(discard, nil)
+		end
+	end
+end
+
+------------------------------------------------
+-- §4.5 Broadcast gate (O-6)
+------------------------------------------------
+function SD.GateBroadcast(btn, dirty)
+	if not btn then return end
+	if btn.SetMotionScriptsWhileDisabled then btn:SetMotionScriptsWhileDisabled(true) end
+	if btn.cdkpBcastOrigTip == nil then
+		btn.cdkpBcastOrigTip = btn.tooltipText or btn.cdkpStageTip or false
+	end
+	if dirty then
+		btn:Disable()
+		SetTip(btn, L.STAGE_BCAST_DIRTY_TT)
+	else
+		btn:Enable()
+		SetTip(btn, btn.cdkpBcastOrigTip or nil)
+	end
+end
+
+------------------------------------------------
+-- §4.6 Card badges
+------------------------------------------------
+function SD.CreateBadge(card, kind)
+	local header = card and card.Header
+	if not header then return end
+	local shared = kind == "shared"
+	local badge = CreateFrame("Frame", nil, header)
+	badge:SetHeight(16)
+	badge:SetPoint("RIGHT", header, "RIGHT", -10, 0)
+	badge:EnableMouse(true)
+	badge.fill = badge:CreateTexture(nil, "BACKGROUND")
+	badge.fill:SetAllPoints()
+	if shared then
+		badge.fill:SetColorTexture(217 / 255, 173 / 255, 51 / 255, 0.14)
+		badge.edges = CommDKP:CreatePixelBorder(badge, { 217 / 255, 173 / 255, 51 / 255, 1 })
+	else
+		badge.fill:SetColorTexture(Col("bg1"))
+		badge.edges = CommDKP:CreatePixelBorder(badge, { Col("line") })
+	end
+	badge.glyph = badge:CreateTexture(nil, "ARTWORK")
+	badge.glyph:SetSize(11, 11)
+	badge.glyph:SetPoint("LEFT", badge, "LEFT", 5, 0)
+	W.SetGlyph(badge.glyph, shared and "banner" or "shield")
+	if shared then badge.glyph:SetVertexColor(217 / 255, 173 / 255, 51 / 255, 1)
+	else badge.glyph:SetVertexColor(185 / 255, 167 / 255, 137 / 255, 1) end
+	badge.text = W.CreateText(badge, "GameFontHighlightSmall", "", "LEFT")
+	badge.text:SetPoint("LEFT", badge, "LEFT", 20, 0)
+	badge.text:SetWordWrap(false)
+	local label = (shared and L.STAGE_BADGE_SHARED or L.STAGE_BADGE_PERSONAL) or ""
+	badge.text:SetText((shared and "|cffFFD100" or "|cffB9A789") .. label .. "|r")
+	local tw = (badge.text.GetUnboundedStringWidth and badge.text:GetUnboundedStringWidth()) or badge.text:GetStringWidth() or 0
+	badge:SetWidth(20 + tw + 6)
+	local tt = shared and L.STAGE_BADGE_SHARED_TT or L.STAGE_BADGE_PERSONAL_TT
+	badge:SetScript("OnEnter", function(self)
+		if tt and GameTooltip then
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(tt, nil, nil, nil, nil, true)
+			GameTooltip:Show()
+		end
+	end)
+	badge:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+	local note = header.Note
+	if note then
+		note:ClearAllPoints()
+		note:SetPoint("RIGHT", badge, "LEFT", -8, 0)
+	end
+	return badge
 end

@@ -1,0 +1,373 @@
+-- LootDrop/Announce.lua: producer (LOOT_OPENED on the announcer), display-only prefix CDKPF-Loot (list + SKIP),
+-- deferred Raid/Party chat list and the fail-safe chat filter (AD-48 §4.1-§4.4, §8, CDKP-044 chunk 48D).
+-- Display-only: writes ONLY LD.session / LD.Announce / LD.Chat / LD.Filter state. Never touches CommDKP_* SVs or core.DB.
+-- Own event frame (init.lua untouched). Cross-file calls (Window/Tracker) are resolved at call time through CommDKP.LootDrop.
+-- Load order: after Modules/LootDrop/Model.lua.
+local _, core = ...
+local CommDKP = core.CommDKP
+local L = core.L or {}
+
+local LD = CommDKP.LootDrop or {}
+CommDKP.LootDrop = LD
+local Model = LD.Model
+LD.session = LD.session or (Model and Model.New and Model.New()) or nil
+
+local Announce = LD.Announce or {}
+LD.Announce = Announce
+local Chat = LD.Chat or {}
+LD.Chat = Chat
+local Filter = LD.Filter or {}
+LD.Filter = Filter
+
+local PREFIX = "CDKPF-Loot"
+local pcall, type, pairs, ipairs, next, tostring, tonumber = pcall, type, pairs, ipairs, next, tostring, tonumber
+
+local function IsSecret(v) return issecretvalue ~= nil and v ~= nil and issecretvalue(v) end
+local function Now() return (GetTime and GetTime()) or 0 end
+local function After(sec, fn)
+	if C_Timer and C_Timer.After then C_Timer.After(sec, fn) else fn() end
+end
+local function Trace(...) if CommDKP.PRM and CommDKP.PRM.Trace and false then CommDKP.PRM:Trace(...) end end
+
+local function Restricted()
+	return CommDKP.IsMessagingRestricted ~= nil and CommDKP:IsMessagingRestricted() == true
+end
+
+local function StripEsc(s)
+	local W = CommDKP.Widgets
+	if W and W.StripEscapes then return W.StripEscapes(s) end
+	if type(s) ~= "string" then return "" end
+	return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h", ""):gsub("|h", ""):gsub("|", ""))
+end
+
+------------------------------------------------
+-- Window access (deferred, restricted-safe)
+------------------------------------------------
+local pendingShow = false
+local function ShowWindowNow()
+	local W = LD.Window
+	if not W then return end
+	if W.ShowPassive then pcall(W.ShowPassive, W) end
+	if W.Refresh then pcall(W.Refresh, W) end
+end
+
+-- Show() is held while the encounter lockdown is active (AC-44.16); the Chat ticker releases it.
+local StartTicker
+local function RequestShow()
+	After(0, function()
+		if Restricted() then pendingShow = true; StartTicker(); return end
+		ShowWindowNow()
+	end)
+end
+
+local function RefreshWindow()
+	After(0, function()
+		local W = LD.Window
+		if W and W.Refresh then pcall(W.Refresh, W) end
+	end)
+end
+
+------------------------------------------------
+-- 4.4 Fail-safe chat suppression
+------------------------------------------------
+local expected, expectedN = {}, 0
+Filter.expected = expected
+
+local function Purge(now)
+	for fp, e in pairs(expected) do
+		if now > e.untilT then expected[fp] = nil; expectedN = expectedN - 1 end
+	end
+end
+
+function Filter.Expect(sender, lines)
+	if type(sender) ~= "string" or type(lines) ~= "table" then return end
+	local now = Now()
+	for _, line in ipairs(lines) do
+		local fp = Model.Fingerprint(line)
+		if fp ~= "" then
+			if not expected[fp] then expectedN = expectedN + 1 end
+			expected[fp] = { sender = sender, untilT = now + 600 }
+		end
+	end
+	if expectedN > 200 then
+		Purge(now)
+		while expectedN > 200 do                           -- still too many: drop the oldest
+			local oldKey, oldT
+			for fp, e in pairs(expected) do
+				if not oldT or e.untilT < oldT then oldKey, oldT = fp, e.untilT end
+			end
+			if not oldKey then break end
+			expected[oldKey] = nil; expectedN = expectedN - 1
+		end
+	end
+end
+
+function Filter.Clear()
+	for k in pairs(expected) do expected[k] = nil end
+	expectedN = 0
+end
+
+function Filter.Count() return expectedN end
+
+local function LootChatFilter(_, _, msg, author, ...)
+	if next(expected) == nil then return false end                       -- fast path
+	local ok, hide = pcall(function()
+		if issecretvalue and (issecretvalue(msg) or issecretvalue(author)) then return false end   -- Secret -> show
+		if type(msg) ~= "string" or type(author) ~= "string" then return false end
+		local e = expected[Model.Fingerprint(msg)]
+		if not e or Now() > e.untilT then return false end
+		if not CommDKP:SamePlayer(author, e.sender) then return false end
+		e.untilT = math.min(e.untilT, Now() + 120)                       -- every chat frame gets the same line
+		return true
+	end)
+	return ok and hide == true                                           -- any error -> show (fail safe)
+end
+Filter.Handler = LootChatFilter
+
+local FILTER_EVENTS = { "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER", "CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER" }
+function Filter.Install()
+	if Filter.installed then return end
+	if type(ChatFrame_AddMessageEventFilter) ~= "function" then return end
+	for _, ev in ipairs(FILTER_EVENTS) do ChatFrame_AddMessageEventFilter(ev, LootChatFilter) end
+	Filter.installed = true
+end
+
+------------------------------------------------
+-- 4.3 Chat list (deferred FIFO)
+------------------------------------------------
+local fifo = {}
+Chat.fifo = fifo
+local ticker
+
+function Chat:Queue(key, lines)
+	fifo[#fifo + 1] = { key = key, lines = lines, released = false, readyAt = Now() + 5 }
+	StartTicker()
+end
+
+function Chat:Release(key)
+	for _, e in ipairs(fifo) do
+		if e.key == key then e.released = true end
+	end
+end
+
+function Chat:Clear()
+	for i = #fifo, 1, -1 do fifo[i] = nil end
+	pendingShow = false
+end
+
+function Chat:Flush()
+	if pendingShow and not Restricted() then
+		pendingShow = false
+		ShowWindowNow()
+	end
+	local head = fifo[1]
+	while head do
+		if Restricted() then break end                          -- defer, never drop (BR-44.13)
+		if not IsInGroup() then Chat:Clear(); break end         -- never fall to GUILD
+		if head.released or Now() >= head.readyAt then
+			local chan = IsInRaid() and "RAID" or "PARTY"
+			for _, line in ipairs(head.lines) do pcall(CommDKP.SendChat, CommDKP, line, chan) end
+			table.remove(fifo, 1)
+			head = fifo[1]
+		else
+			break
+		end
+	end
+	if #fifo == 0 and not pendingShow and ticker then
+		ticker:Cancel(); ticker = nil
+	end
+end
+
+StartTicker = function()
+	if ticker or not (C_Timer and C_Timer.NewTicker) then return end
+	ticker = C_Timer.NewTicker(1, function() Chat:Flush() end)
+end
+
+------------------------------------------------
+-- 4.1 Producer
+------------------------------------------------
+local function ParseLinkInfo(link)
+	local _, parsedLink, icon, id, key = CommDKP:ParseItemLink(link)
+	return parsedLink, icon, id, key
+end
+
+local function ReadMobName()
+	local name
+	pcall(function()
+		if UnitExists and UnitExists("target") then
+			local dead, friend = UnitIsDead("target"), UnitIsFriend("player", "target")
+			if not IsSecret(dead) and not IsSecret(friend) and dead and not friend then
+				local n = UnitName("target")
+				if type(n) == "string" and not IsSecret(n) and n ~= "" then name = n end
+			end
+		end
+	end)
+	if not name and type(core.LastKilledBoss) == "string" and not IsSecret(core.LastKilledBoss) and core.LastKilledBoss ~= "" then
+		name = core.LastKilledBoss
+	end
+	name = name or L.LOOTWIN_UNKNOWN_SOURCE or "Unknown"
+	name = StripEsc(name)
+	if #name > LD.MAX_NAME then name = name:sub(1, LD.MAX_NAME) end
+	return name
+end
+
+-- Synchronous: loot slots are only readable while the loot frame is open.
+function Announce.ReadSlots(quality)
+	local items, anyGuid = {}, false
+	local n = (GetNumLootItems and GetNumLootItems()) or 0
+	for i = 1, n do
+		if LootSlotHasItem and LootSlotHasItem(i) then
+			local link = GetLootSlotLink and GetLootSlotLink(i)
+			local icon, _, _, _, q = nil, nil, nil, nil, nil
+			if GetLootSlotInfo then icon, _, _, _, q = GetLootSlotInfo(i) end
+			if type(link) == "string" and not IsSecret(link) and type(q) == "number" and not IsSecret(q)
+				and Model.QualityPasses(q, quality) then
+				local guid
+				if type(GetLootSourceInfo) == "function" then
+					local ok, g = pcall(GetLootSourceInfo, i)
+					if ok and type(g) == "string" and not IsSecret(g) and g ~= "" then guid = g; anyGuid = true end
+				end
+				local _, pIcon, _, key = ParseLinkInfo(link)
+				if type(icon) ~= "string" and type(icon) ~= "number" or IsSecret(icon) then icon = nil end
+				items[#items + 1] = {
+					link = link, itemKey = key or link:match("|Hitem:(%d+)"), icon = icon or pIcon or LD.FALLBACK_ICON,
+					quality = q, guid = guid,
+				}
+			end
+		end
+	end
+	return { items = items, name = ReadMobName(), mode = anyGuid and "guid" or "fallback" }
+end
+
+function Announce.OnSent(key, sent, total)
+	if type(sent) == "number" and type(total) == "number" and sent >= total then Chat:Release(key) end
+end
+
+local function SerializePayload(payload)
+	local ok, text = pcall(CommDKP.Sync.SerializeTableToString, CommDKP.Sync, payload)
+	if ok and type(text) == "string" then return text end
+end
+
+function Announce.SendWire(payload, cbKey)
+	if not (CommDKP.Sync and CommDKP.Sync.SendCommMessage) then return false end
+	local dist = CommDKP:GetGroupCommChannel(false)           -- RAID / PARTY / nil, never GUILD
+	if not dist then return false end
+	local text = SerializePayload(payload)
+	if not text then return false end
+	local ok = pcall(CommDKP.Sync.SendCommMessage, CommDKP.Sync, PREFIX, text, dist, nil, "NORMAL",
+		cbKey and Announce.OnSent or nil, cbKey)
+	return ok
+end
+
+function Announce.Produce(snap, kind, me)
+	local session = LD.session
+	if not session then return nil end
+	local src = { name = snap.name, announcer = me, kind = kind, items = snap.items }
+	local section = Model.AddSection(session, src, Now())
+	if not section then return nil end                       -- dedup
+	RequestShow()
+	local links = {}
+	for i, row in ipairs(section.rows) do links[i] = row.link end
+	local header = (L.LOOTWIN_CHAT_HEADER or "Loot from %s (%d):"):format(section.name or "?", #links)
+	if #header > LD.MAX_HEADER then header = header:sub(1, LD.MAX_HEADER) end
+	local lines = Model.BuildChatLines(header, links)
+	Filter.Expect(me, lines)                                  -- the ML sees no echo (AC-44.11)
+	Announce.SendWire({ v = LD.WIRE_VERSION, k = section.key, n = section.name, h = header, i = links, a = kind }, section.key)
+	Chat:Queue(section.key, lines)
+	return section
+end
+
+function Announce.OnLootOpened()
+	local s = CommDKP:GetLootAnnounceSettings()
+	if not s.on then return end
+	if not IsInGroup() then return end
+	local isAnn, kind, me = CommDKP:IsLootAnnouncer(nil)
+	if not isAnn then return end
+	local snap = Announce.ReadSlots(s.quality)
+	LD.lastKeyMode = snap.mode
+	if #snap.items == 0 then return end
+	After(0, function() Announce.Produce(snap, kind, me or CommDKP:GetPlayerName()) end)   -- binding #3
+end
+
+------------------------------------------------
+-- 4.2 Skip (sender side)
+------------------------------------------------
+function Announce.SendSkip(section, rowIdx, row)
+	if section and section.localTest then return false end   -- BR-44.21: fixtures never reach the wire
+	if type(section) ~= "table" or type(row) ~= "table" or type(section.key) ~= "string" then return false end
+	return Announce.SendWire({ v = LD.WIRE_VERSION, op = "SKIP", k = section.key, r = rowIdx, i = tostring(row.itemKey) }, nil)
+end
+
+------------------------------------------------
+-- 4.2 Receive
+------------------------------------------------
+local VALID_DIST = { RAID = true, PARTY = true, INSTANCE_CHAT = true }
+
+local function Decode(msg)
+	local LibDeflate = LibStub and LibStub:GetLibrary("LibDeflate", true)
+	local Ser = LibStub and LibStub:GetLibrary("AceSerializer-3.0", true)
+	if not (LibDeflate and Ser) then return nil end
+	local decoded = LibDeflate:DecodeForWoWAddonChannel(msg)
+	local raw = decoded and LibDeflate:DecompressDeflate(decoded)
+	if type(raw) ~= "string" then return nil end
+	local ok, t = Ser:Deserialize(raw)
+	if ok and type(t) == "table" then return t end
+end
+
+local function Handle(prefix, msg, dist, sender)
+	if prefix ~= PREFIX then return end
+	if not VALID_DIST[dist] then return end
+	if type(msg) ~= "string" or IsSecret(msg) or #msg > LD.MAX_WIRE then return end
+	if type(sender) ~= "string" or IsSecret(sender) then return end
+	if CommDKP:IsSelf(sender) then return end
+	local session = LD.session
+	if not session then return end
+	local raw = Decode(msg)
+	if not raw then return end
+	local t = Model.ValidateWire(raw)
+	if not t then return end
+
+	if t.op == "SKIP" then
+		if CommDKP:CanManage("any.officer", sender) ~= true then return end         -- officer-authenticated, not announcer
+		local row = Model.OnSkip(session, t.k, t.r, t.i)
+		if row then RefreshWindow() end
+		return
+	end
+
+	if CommDKP:IsLootAnnouncer(sender) ~= true then return end                       -- ML/leader only (BR-44.16)
+	local items = {}
+	for i, link in ipairs(t.i) do
+		local _, pIcon, _, key = ParseLinkInfo(link)
+		items[i] = { link = link, itemKey = key or link:match("|Hitem:(%d+)"), icon = pIcon or LD.FALLBACK_ICON }
+	end
+	local section = Model.AddSection(session, { key = t.k, name = t.n, announcer = sender, kind = t.a, items = items }, Now())
+	if not section then return end
+	Filter.Expect(sender, Model.BuildChatLines(t.h, t.i))
+	RequestShow()
+end
+
+function Announce.OnComm(prefix, msg, dist, sender)
+	local ok, err = pcall(Handle, prefix, msg, dist, sender)
+	if not ok then Trace("LootDrop OnComm: %s", tostring(err)) end
+end
+
+if CommDKP.Sync and CommDKP.Sync.RegisterComm then
+	CommDKP.Sync:RegisterComm(PREFIX, Announce.OnComm)
+end
+
+------------------------------------------------
+-- Own event frame
+------------------------------------------------
+if type(CreateFrame) == "function" then
+	local f = CreateFrame("Frame")
+	Announce.frame = f
+	f:RegisterEvent("LOOT_OPENED")
+	f:RegisterEvent("PLAYER_LOGIN")
+	f:SetScript("OnEvent", function(_, event)
+		if event == "LOOT_OPENED" then
+			pcall(Announce.OnLootOpened)
+		elseif event == "PLAYER_LOGIN" then
+			pcall(Filter.Install)
+		end
+	end)
+end

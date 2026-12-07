@@ -92,6 +92,56 @@ end
 -- AD-15.1: normalized names of the current group, including the player. Never uses name-as-unit APIs.
 local function IsSecret(v) return issecretvalue ~= nil and v ~= nil and issecretvalue(v) end
 
+-- AD-48 §2: shared with PRM Raid.lua. Returns unit token or nil, plus the API that answered ("C_PartyInfo" | "GetLootMethod" | "none").
+function CommDKP:GetMasterLooterUnit(inRaid)
+	local source = "C_PartyInfo"
+	local ok, method, partyID, raidID = pcall(function() return C_PartyInfo.GetLootMethod() end)
+	if not ok then
+		source = "GetLootMethod"
+		ok, method, partyID, raidID = pcall(function() return GetLootMethod() end)
+	end
+	source = ok and source or "none"
+	if not ok or IsSecret(method) or IsSecret(partyID) or IsSecret(raidID) then return nil, source end
+	local master = Enum and Enum.LootMethod and Enum.LootMethod.Masterlooter
+	if not (method == "master" or (master ~= nil and method == master)) then return nil, source end
+	if inRaid then return (type(raidID) == "number" and "raid" .. raidID or nil), source end
+	if type(partyID) ~= "number" then return nil, source end
+	return (partyID == 0 and "player" or "party" .. partyID), source
+end
+
+-- Announcer = Master Looter, else group leader (BR-44.1, Q-44.1). kind: "ML" | "RL" | "PL". nil outside a group.
+function CommDKP:GetLootAnnouncerUnit()
+	if not IsInGroup() then return nil end
+	local inRaid = IsInRaid()
+	local ml = CommDKP:GetMasterLooterUnit(inRaid)
+	if ml then return ml, "ML" end
+	local units = {}
+	if inRaid then for i = 1, (GetNumGroupMembers() or 0) do units[#units + 1] = "raid" .. i end
+	else units = { "player", "party1", "party2", "party3", "party4" } end
+	for _, u in ipairs(units) do
+		local ok, v = pcall(UnitIsGroupLeader, u)
+		if ok and not IsSecret(v) and v == true then return u, inRaid and "RL" or "PL" end
+	end
+	return nil
+end
+
+-- who = full name (nil = self). Returns isAnnouncer, kind, announcerFullName.
+function CommDKP:IsLootAnnouncer(who)
+	local unit, kind = CommDKP:GetLootAnnouncerUnit()
+	if not unit then return false end
+	local ok, name = pcall(CommDKP.GetUnitFullName, CommDKP, unit)
+	if not ok or type(name) ~= "string" or IsSecret(name) then return false end
+	return CommDKP:SamePlayer(name, who or CommDKP:GetPlayerName()) == true, kind, name
+end
+
+-- AD-48 §6.1: saved (not staged) values, normalized. Readers never write.
+function CommDKP:GetLootAnnounceSettings()
+	local m = core.DB and core.DB.modes or {}
+	local q = m.AnnounceQuality
+	if q ~= "RARE" and q ~= "ALL" then q = "EPIC" end
+	return { on = m.AnnounceLoot == true, quality = q }
+end
+
 function CommDKP:GetGroupRosterNames()
 	local set = {}
 	if IsInRaid() then

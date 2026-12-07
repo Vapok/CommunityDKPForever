@@ -3,6 +3,7 @@ local _G = _G;
 local CommDKP = core.CommDKP;
 local L = core.L;
 local W = CommDKP.Widgets
+local SD = CommDKP.SettingsDialogs
 
 -- AD-47 §5.1: handler reads/writes target the staged working copies; saved values change only on confirmed Save.
 local S = CommDKP.SettingsStaging
@@ -277,19 +278,123 @@ function CommDKP:DKPModes_Misc()
 			GameTooltip:Hide()
 		end)
 
+	-- CDKP-044 (AD-48 §6.3, UX §3, U-6): Loot Announcements card (Shared). nil keys read as OFF / EPIC (no migration).
+	local DD = CommDKP.DD
+	local QUALITY_ROWS = {
+		{ value = "EPIC", key = "MODES_QUALITY_EPIC", color = "|cffC77BFF" },
+		{ value = "RARE", key = "MODES_QUALITY_RARE", color = "|cff3D9BFF" },
+		{ value = "ALL",  key = "MODES_QUALITY_ALL",  color = "|cffFFFFFF" },
+	}
+	local function QualityText(value, withDefault)
+		for _, r in ipairs(QUALITY_ROWS) do
+			if r.value == value then
+				local t = r.color .. (L[r.key] or r.value) .. "|r"
+				if withDefault and value == "EPIC" then t = t .. " " .. (L["MODES_DEFAULT_TAG"] or "(Default)") end
+				return t
+			end
+		end
+		return QualityText("EPIC", true)
+	end
+
+	f.LootAnnounceCard = W.CreateCard(f, L["MODES_ANNOUNCE_CARD"], CARD_W, 268, { name = "CommDKPLootAnnounceCard" })
+	local ac = f.LootAnnounceCard
+	ac:SetPoint("TOPLEFT", f.DKPAwardContainer, "BOTTOMLEFT", 0, -8)
+	if SD and SD.CreateBadge then SD.CreateBadge(ac, "shared") end
+
+	ac.Rail = ac:CreateTexture(nil, "OVERLAY")                        -- O-10: 3 px amber dirty rail
+	ac.Rail:SetColorTexture(240 / 255, 162 / 255, 59 / 255, 1)
+	ac.Rail:SetWidth(3)
+	ac.Rail:SetPoint("TOPLEFT", ac, "TOPLEFT", 0, 0)
+	ac.Rail:SetPoint("BOTTOMLEFT", ac, "BOTTOMLEFT", 0, 0)
+	ac.Rail:Hide()
+
+	if core.DB.modes.AnnounceLoot == nil then core.DB.modes.AnnounceLoot = false end            -- AD-47 normalize
+	if core.DB.modes.AnnounceQuality == nil then core.DB.modes.AnnounceQuality = "EPIC" end     -- AD-47 normalize
+
+	ac.AnnounceLoot = W.CreateCheckbox(ac.Body, nil, L["MODES_ANNOUNCE_CHECK"])
+	ac.AnnounceLoot:SetChecked(core.DB.modes.AnnounceLoot == true)
+	PlaceCheck(ac.AnnounceLoot, ac, 1, 1)
+	ac.DefaultNote = W.CreateText(ac.Body, "caption", L["MODES_ANNOUNCE_DEFAULT"], "RIGHT", "textMuted")
+	ac.DefaultNote:SetPoint("TOPRIGHT", ac.Body, "TOPRIGHT", -W.PAD, -16)
+	ac.Micro = W.CreateText(ac.Body, "caption", L["MODES_ANNOUNCE_MICRO"], "LEFT", "textMuted")   -- multi-line caption
+	if ac.Micro.SetWordWrap then ac.Micro:SetWordWrap(true) end
+	ac.Micro:SetPoint("TOPLEFT", ac.Body, "TOPLEFT", 40, -36)
+	ac.Micro:SetWidth(380)
+	ac.QualityLabel = W.CreateText(ac.Body, "body", L["MODES_QUALITY_LABEL"], "LEFT", "text")
+	ac.QualityLabel:SetPoint("TOPLEFT", ac.Body, "TOPLEFT", W.PAD, -124)
+
+	ac.Quality = DD:Create_UIDropDownMenu("CommDKPLootAnnounceQuality", ac.Body)
+	ac.Quality:SetPoint("TOPLEFT", ac.Body, "TOPLEFT", W.PAD, -144)
+	DD:UIDropDownMenu_SetWidth(ac.Quality, 190)
+	DD:UIDropDownMenu_Initialize(ac.Quality, function()
+		for _, r in ipairs(QUALITY_ROWS) do
+			local info = DD:UIDropDownMenu_CreateInfo()
+			info.text = QualityText(r.value, true)
+			info.value = r.value
+			info.checked = ((M().AnnounceQuality or "EPIC") == r.value)
+			info.isNotRadio = false
+			info.func = function(b)
+				M().AnnounceQuality = b and b.value or r.value
+				DD:UIDropDownMenu_SetText(ac.Quality, QualityText(M().AnnounceQuality, true))
+				S:Changed("looting")
+			end
+			DD:UIDropDownMenu_AddButton(info)
+		end
+	end)
+	DD:UIDropDownMenu_SetText(ac.Quality, QualityText(core.DB.modes.AnnounceQuality, true))
+
+	-- Read-only (S:View): never starts a staging session at build time (M() would).
+	local function PaintAnnounce()
+		local on = (S:View("modes") or {}).AnnounceLoot == true
+		if ac.Quality.SetEnabled then ac.Quality:SetEnabled(on) end
+		ac.QualityLabel:SetAlpha(on and 1 or 0.5)
+	end
+	local function PaintRail()
+		local dirty = false
+		for _, row in ipairs(S:Diff("looting") or {}) do
+			local path = row.path or row[1]
+			if path == "modes.AnnounceLoot" or path == "modes.AnnounceQuality" then dirty = true; break end
+		end
+		ac.Rail:SetShown(dirty)
+	end
+	ac.PaintAnnounce, ac.PaintRail = PaintAnnounce, PaintRail
+
+	ac.AnnounceLoot:SetScript("OnClick", function(self)
+		M().AnnounceLoot = self:GetChecked() == true
+		PaintAnnounce()
+		PlaySound(808)
+	end)
+	ac.AnnounceLoot:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(L["MODES_ANNOUNCE_CHECK"], 0.25, 0.75, 0.90, 1, true)
+		GameTooltip:AddLine(L["MODES_ANNOUNCE_TT"], 1.0, 1.0, 1.0, true)
+		GameTooltip:Show()
+	end)
+	ac.AnnounceLoot:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	ac.Quality:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(L["MODES_QUALITY_LABEL"], 0.25, 0.75, 0.90, 1, true)
+		GameTooltip:AddLine(L["MODES_QUALITY_TT"], 1.0, 1.0, 1.0, true)
+		GameTooltip:Show()
+	end)
+	ac.Quality:HookScript("OnLeave", function() GameTooltip:Hide() end)
+	PaintAnnounce()
+	S:OnUIChange(function() PaintRail() end)
+
 	-- AD-47 §5.1 WireStaging: every staged checkbox notifies the looting surface after its own OnClick.
 	for _, cb in ipairs({
 		f.AutoAwardContainer.AutoAward, f.AutoAwardContainer.IncStandby,
 		f.AnnounceBidContainer.AnnounceBid, f.AnnounceBidContainer.AnnounceBidName,
 		f.AnnounceBidContainer.AnnounceRaidWarning, f.AnnounceBidContainer.DeclineLowerBids,
 		f.MiscContainer.Standby, f.MiscContainer.AnnounceAward, f.MiscContainer.BroadcastBids, f.MiscContainer.StoreBids,
-		f.DKPAwardContainer.OnlineOnly, f.DKPAwardContainer.SameZoneOnly,
+		f.DKPAwardContainer.OnlineOnly, f.DKPAwardContainer.SameZoneOnly, f.LootAnnounceCard.AnnounceLoot,
 	}) do
 		cb:HookScript("OnClick", function() S:Changed("looting") end)
 	end
 
-	-- Pane height = the 4 cards + 3 gaps (64 + 88 + 88 + 64 + 24): no empty scroll range below the last card.
-	f:SetHeight(328)
+	-- Pane height = the 4 cards + 3 gaps (328) + gap 8 + Loot Announcements card 268 + 90 px bottom padding so the
+	-- quality dropdown can expand (AD-48 binding #5) = 694.
+	f:SetHeight(328 + 8 + 268 + 90)
 
 	-- AD-35.6 (BR-27.7, G-27.10): read-only refresh. SetChecked from stored values only: no OnClick, no core.DB write
 	-- (the build-time OnlineOnly/SameZoneOnly nil -> false defaults are NOT repeated here; AC-27.11).
@@ -309,5 +414,10 @@ function CommDKP:DKPModes_Misc()
 		chk(f.MiscContainer.StoreBids, m.StoreBids)
 		chk(f.DKPAwardContainer.OnlineOnly, m.OnlineOnly)
 		chk(f.DKPAwardContainer.SameZoneOnly, m.SameZoneOnly)
+		local lac = f.LootAnnounceCard
+		if lac.AnnounceLoot then lac.AnnounceLoot:SetChecked(m.AnnounceLoot == true) end
+		DD:UIDropDownMenu_SetText(lac.Quality, QualityText(m.AnnounceQuality or "EPIC", true))
+		lac.PaintAnnounce()
+		lac.PaintRail()
 	end
 end

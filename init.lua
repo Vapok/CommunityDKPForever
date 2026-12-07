@@ -167,8 +167,8 @@ CommDKP.Commands = {
     end
   end,
   -- CDKP-006 F6-a (AD-7): Guild-Leader-only in-game diagnostic. Not listed in /dkp help.
-  ["test"] = function()
-    CommDKP:RunSelfTest()
+  ["test"] = function(sub, arg)
+    CommDKP:RunSelfTest(sub, arg)
   end,
   -- CDKP-022 (AD-30.1.7): session-only comm trace. Not listed in /dkp help.
   ["trace"] = function() CommDKP:ToggleCommTrace() end,

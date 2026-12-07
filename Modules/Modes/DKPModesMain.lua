@@ -1138,31 +1138,14 @@ if core.DB.modes.rolls.maxKarma == nil then
 
 
   -- Broadcast DKP Modes Button
-  -- §12.4.4: primary, 170 wide, at BOTTOMRIGHT of the frame's content area (outside the scroll region, so it never
-  -- scrolls or clips). AD-35.5 (BR-27.6): ONE button and ONE handler, shown on BOTH tabs (Modes and Options): it
-  -- shows and hides with the window only (no pane OnShow/OnHide hooks).
-  f.DKPModesMain.BroadcastSettings = self:CreateButton("BOTTOMRIGHT", f.Content, "BOTTOMRIGHT", 0, 0, L["BROADCASTSETTINGS"]);
-  f.DKPModesMain.BroadcastSettings:SetSize(170, W.H)
-  W.StyleButton(f.DKPModesMain.BroadcastSettings, "primary")
+  -- AD-47 §5.2/§4.5: normal tone, 136 wide, BOTTOMLEFT of the content area (Save/Discard take the right side).
+  -- ONE button and ONE handler on BOTH tabs. Disabled while edits are pending (SD.GateBroadcast); it sends SAVED values.
+  f.DKPModesMain.BroadcastSettings = self:CreateButton("BOTTOMLEFT", f.Content, "BOTTOMLEFT", 0, 0, L["BROADCASTSETTINGS"]);
+  f.DKPModesMain.BroadcastSettings:SetSize(136, W.H)
+  W.StyleButton(f.DKPModesMain.BroadcastSettings, "normal")
   f.DKPModesMain.BroadcastSettings:Show()
   f.DKPModesMain.BroadcastSettings:SetScript("OnClick", function()
-    core.DB.modes.rolls.min = f.DKPModesMain.RollContainer.rollMin:GetNumber()
-    core.DB.modes.rolls.max = f.DKPModesMain.RollContainer.rollMax:GetNumber()  
-    core.DB.modes.rolls.AddToMax = f.DKPModesMain.RollContainer.AddMax:GetNumber()  
-    core.DB.modes.rolls.maxKarma = f.DKPModesMain.RollContainer.maxKarma:GetNumber()
-
-    if CommDKP.RollsInvalid(core.DB.modes.rolls) then
-      StaticPopupDialogs["NOTIFY_ROLLS"] = {
-        text = "|CFFFF0000"..L["WARNING"].."|r: "..L["INVALIDROLLRANGE"],
-        button1 = L["OK"],
-        timeout = 0,
-        whileDead = true,
-        hideOnEscape = true,
-        preferredIndex = 3,
-      }
-      StaticPopup_Show ("NOTIFY_ROLLS")
-      return;
-    end
+    if CommDKP.SettingsStaging and CommDKP.SettingsStaging:Count("looting", { flush = true }) > 0 then return end
 
     StaticPopupDialogs["SEND_MODES"] = {
       text = L["AREYOUSUREBROADCAST"],

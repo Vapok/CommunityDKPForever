@@ -293,6 +293,13 @@ local spec = {
       if not W then return false, "Community Teams wire not loaded" end
       return W:RunSelfTest()
     end },
+  -- AD-46 §14.1 (CDKP-041 46F)
+  { "Guild Sync prefix registered (CDKPF-GSync)", function()
+      if not IsInGuild() then return true, "not in a guild" end
+      local ps = CommDKP.GuildSync and CommDKP.GuildSync.PrefixStatus
+      return (ps and ps.ok == true) and true or false,
+        "code=" .. tostring(ps and ps.code) .. " err=" .. tostring(ps and ps.err)
+    end },
 }
 
 -- Fold the section markers into the following check so #checks is exactly the number of checks.

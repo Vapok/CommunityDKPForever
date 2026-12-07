@@ -81,6 +81,17 @@ end
 
 local function IsOfficer() return core.IsOfficer == true end
 
+-- R-48.9 c.5: officer rights are per section (the section's attached context), fail closed on an unusable team.
+local function SecOfficer(sec)
+	local C = LD.Ctx
+	if not (C and sec) then return IsOfficer() end
+	local ctx, usable = C.Resolve(sec)
+	if not usable then return false end
+	local PRM = CommDKP.PRM
+	if not (PRM and ctx) or PRM:SameContext(ctx, PRM:GetExecContext()) then return IsOfficer() end
+	return CommDKP:CanManage("any.officer", nil, ctx) == true
+end
+
 local function ItemName(row)
 	if type(row.name) == "string" and row.name ~= "" then return row.name end
 	if type(row.link) == "string" and not IsSecret(row.link) then return row.link:match("|h%[(.-)%]|h") or "" end
@@ -119,25 +130,47 @@ local function SetLook(btn, enabled, role)
 end
 
 -- Binding #1 / #2: open BidInterface only when hidden, then raise it through the floater registry.
-function Win.OnBid()
+function Win.OnBid(sec)
 	local bi = core.BidInterface
 	if not (bi and bi:IsShown()) then CommDKP:BidInterface_Toggle() end
 	bi = core.BidInterface
 	if bi and bi:IsShown() then CommDKP:FocusWindow(bi) end
+	-- R-48.9: pre-auction only; a running auction's own cdkpCtx is never overwritten.
+	local C = LD.Ctx
+	if bi and sec and sec.cid ~= nil and C and core.BiddingInProgress ~= true and core.BidInProgress ~= true then
+		local ctx, usable = C.Resolve(sec)
+		if ctx and usable then
+			bi.cdkpCtx = ctx
+			local W = CommDKP.Widgets
+			if W and W.RepaintWindowTeam then W.RepaintWindowTeam(bi) end
+		end
+	end
 end
 
 -- BR-44.19: the ONLY call is ToggleBidWindow; it never starts an auction (the officer presses Start in that window).
 -- R-48.6: Open Bidding is local-only (also on /dkp loottest rows); it starts nothing and sends nothing.
 function Win.OnOpenBidding(row, sec)
-	if not IsOfficer() or LD.Busy() then return end
+	local C = LD.Ctx
+	if C then
+		local ctx, usable = C.Resolve(sec)
+		if not usable or not SecOfficer(sec) or LD.Busy() then return end
+		local ok, why = true, nil
+		if ctx then ok, why = C.SwitchTo(ctx) end                -- same entry point as the mismatch band's Switch
+		if not ok then
+			CommDKP:Print(why == "locked" and Str("MODELOCKED", "Finish the running auction/timer before switching modes.")
+				or Str("NOPERMISSION", "No permission."))
+			return
+		end
+	elseif not IsOfficer() or LD.Busy() then return end
 	CommDKP:ToggleBidWindow(row.link, row.icon or LD.FALLBACK_ICON, ItemName(row))
 end
 
 -- BR-44.20: display-only Skip.
 function Win.OnSkip(row)
-	if not IsOfficer() or LD.Busy() then return end
+	if LD.Busy() then return end
 	local s = LD.session
 	local sec, idx = Model.Locate(s, row)
+	if not SecOfficer(sec) then return end
 	if sec and Model.OnSkip(s, sec.key, idx, row.itemKey) then
 		if not sec.localTest and LD.Announce and LD.Announce.SendSkip then pcall(LD.Announce.SendSkip, sec, idx, row) end
 		Win:Refresh()
@@ -194,7 +227,7 @@ local function BuildRow(n)
 		if type(link) == "string" and not IsSecret(link) and HandleModifiedItemClick then pcall(HandleModifiedItemClick, link) end
 	end)
 	-- Bid (always enabled on ACTIVE rows, G1-a)
-	rf.BidButton = W.CreateButton(rf, Str("BID", "Bid"), function() Win.OnBid() end, { tone = "primary", width = BID_W })
+	rf.BidButton = W.CreateButton(rf, Str("BID", "Bid"), function() Win.OnBid(rf.sec) end, { tone = "primary", width = BID_W })
 	rf.BidButton:SetHeight(BID_H); rf.BidButton:SetPoint("RIGHT", rf, "RIGHT", -BTN_RIGHT, 0)
 	rf.BidButton:HookScript("OnEnter", function(self) ShowTip(self, Str("BID", "Bid"), Str("LOOTWIN_BID_TT")) end)
 	rf.BidButton:HookScript("OnLeave", HideTip)
@@ -258,7 +291,11 @@ local function Build()
 		Win:Tick()                                                  -- an auto-close that waited for the drag fires now
 	end)
 	if W.BindWindowTeam then                                -- G2-8 / G2-9: team tint + context pill (before hooks; CloseButton is the kit X)
-		W.BindWindowTeam(frame, function() local PRM = CommDKP.PRM; return PRM and PRM:GetActiveContext() or nil end,
+		W.BindWindowTeam(frame, function()
+			local C = LD.Ctx
+			if C then return C.WindowCtx() end
+			local PRM = CommDKP.PRM; return PRM and PRM:GetActiveContext() or nil
+		end,
 			{ onPaint = function() Win:ApplyTheme() end })
 	end
 
@@ -512,7 +549,12 @@ function Win:Refresh()
 	if not f or not s then return end
 	if not f:IsShown() then f.dirty = true; return end
 	f.dirty = false
-	local isOfficer = IsOfficer()                                   -- re-read on every paint (F-1)
+	local C = LD.Ctx                                                -- R-48.9: theme/pill follow the newest section's context, now
+	local sig = C and C.Key(C.WindowCtx()) or "~"
+	if sig ~= f.ctxSig then
+		f.ctxSig = sig
+		if CommDKP.Widgets and CommDKP.Widgets.RepaintWindowTeam then CommDKP.Widgets.RepaintWindowTeam(f) end
+	end
 	local busy = LD.Busy()
 	local nSec, contentH = #s.sections, 0
 	for _, sec in ipairs(s.sections) do contentH = contentH + SEC_PITCH + #sec.rows * ROW_PITCH + SEC_GAP end
@@ -529,13 +571,14 @@ function Win:Refresh()
 	local y, activeY = 0, nil
 	for _, sec in ipairs(s.sections) do
 		local sf = AcquireSection()
+		local secOfficer = SecOfficer(sec)                          -- re-read on every paint (F-1), per section
 		sf:ClearAllPoints(); sf:SetPoint("TOPLEFT", f.Child, "TOPLEFT", 0, -y)
 		PaintSection(sf, sec)
 		y = y + SEC_PITCH
 		for _, row in ipairs(sec.rows) do
 			local rf = AcquireRow()
 			rf:ClearAllPoints(); rf:SetPoint("TOPLEFT", f.Child, "TOPLEFT", 0, -y)
-			PaintRow(rf, row, sec, isOfficer, busy)
+			PaintRow(rf, row, sec, secOfficer, busy)
 			if row.state == "ACTIVE" and row.phase ~= "closed" then activeY = y end
 			y = y + ROW_PITCH
 		end

@@ -356,7 +356,7 @@ function J.Validate(op)
 	return true
 end
 
--- Chain id "<me>#<4hex>"; created on first author and persisted in store.me.
+-- Chain id "<me>#<4hex>"; created on first author and persisted per canonical character in store.me[<me>] (R-46R-1 B-3).
 -- No shared PRNG draw here (7a determinism): the suffix is the first 4 hex chars of a SHA-256 of clock entropy.
 local chainSeed = 0
 function J:Chain()
@@ -366,13 +366,18 @@ function J:Chain()
 	if not NonEmpty(me) then return nil end
 	if type(st.me) ~= "table" then st.me = {} end
 	local m = st.me
-	if m.a ~= me or type(m.c) ~= "string" or m.c:sub(1, #me + 1) ~= me .. "#" then
+	if type(m.a) == "string" and type(m.c) == "string" then      -- dev shape { a, c } -> per-character map
+		m[m.a] = m[m.a] or m.c
+		m.a, m.c = nil, nil
+	end
+	local c = m[me]
+	if type(c) ~= "string" or c:sub(1, #me + 1) ~= me .. "#" then
 		chainSeed = chainSeed + 1
 		local h = CommDKP.PRM.Hash.H32_SHA(me .. "|" .. tostring(GetTime()) .. "|" .. tostring(time()) .. "|" .. chainSeed)
-		m.a = me
-		m.c = me .. "#" .. h:sub(1, 4)
+		c = me .. "#" .. h:sub(1, 4)
+		m[me] = c
 	end
-	return m.c
+	return c
 end
 
 J.heard = J.heard or {}     -- [c] = highest contiguous seq heard in any HEAD this session
@@ -415,7 +420,7 @@ function J:Author(k, t, x)
 	if not c then return nil, "chain" end
 	local ve = type(st.vv) == "table" and st.vv[c]
 	local op = {
-		a = st.me.a, c = c, s = self:NextSeq(c),
+		a = CommDKP.PRM.Store.CanonicalName(CommDKP:GetPlayerName()), c = c, s = self:NextSeq(c),
 		p = (type(ve) == "table" and ve.h) or CommDKP.PRM.Hash.ZERO,
 		L = st.lamport + 1, ts = GetServerTime and GetServerTime() or time(), e = st.epoch,
 		k = k, t = t, x = Copy(x),

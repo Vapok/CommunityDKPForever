@@ -430,3 +430,181 @@ function A:ApplyVerified(list)
 	end)
 	C_Timer.After(0, step)
 end
+
+------------------------------------------------
+-- §13.4 settings diff (chunk 46G) and the AD-47 commit seam
+------------------------------------------------
+local function SameValue(a, b)
+	if a == b then return true end
+	if type(a) == "table" or type(b) == "table" then
+		if type(a) ~= "table" or type(b) ~= "table" then return false end
+		for k, v in pairs(a) do
+			if not SameValue(v, b[k]) then return false end
+		end
+		for k in pairs(b) do
+			if a[k] == nil then return false end
+		end
+		return true
+	end
+	local n = tonumber(a)
+	return n ~= nil and n == tonumber(b)
+end
+
+local function StripModes(m)
+	local out = {}
+	if type(m) ~= "table" then return out end
+	for k, v in pairs(m) do
+		if k ~= "ZeroSumBank" and not (type(k) == "string" and k:sub(1, 1) == "_") then out[k] = Copy(v) end
+	end
+	return out
+end
+
+local function RecordedFail(k, why)
+	local L = core.L
+	local fmt = L and rawget(L, "GSYNC_NOTRECORDED") or "Guild Sync: %s was not recorded (%s)."
+	CommDKP:Print(fmt:format(k, tostring(why)))
+end
+
+local function ValueSize(v)
+	local H = CommDKP.PRM and CommDKP.PRM.Hash
+	local ok, s = pcall(H.CanonicalEncode, v)
+	return ok and type(s) == "string" and #s or 256
+end
+
+-- Changed price items of group g ("min"|"max") per team vs the per-item LWW value.
+-- Returns { { team = "1", items = { { gid, key, v }, ... } }, ... }, items sorted by gid.
+local function PriceChanges(g, list)
+	local st = GS.Journal:Get()
+	local lww = st and st.lww or {}
+	local teams = {}
+	if type(list) ~= "table" then return teams end
+	for _, info in ipairs(list) do
+		local team = type(info) == "table" and info[1] or nil
+		local items = type(info) == "table" and info[2] or nil
+		if (type(team) == "string" or type(team) == "number") and type(items) == "table" then
+			local ts = tostring(team)
+			local rows = {}
+			for k, v in pairs(items) do
+				local gid = ItemId(g, ts, v, k)
+				if gid then
+					local key = g == "min" and tostring(v.itemID ~= nil and v.itemID or k) or nil
+					local e = lww[gid]
+					if not (type(e) == "table" and e.v ~= nil and SameValue(v, e.v)) then
+						rows[#rows + 1] = { gid = gid, key = key, v = v }
+					end
+				end
+			end
+			if #rows > 0 then
+				table.sort(rows, function(a, b) return a.gid < b.gid end)
+				teams[#teams + 1] = { team = ts, items = rows }
+			end
+		end
+	end
+	return teams
+end
+
+-- Packs changed items into PRICES ops under the MAX_OP budget. Every items table is built fresh from the
+-- sorted rows (contiguous array for max, string-keyed map for min): never a filtered copy of a sparse table.
+function A:RecordPrices(g, list, ct)
+	local J, E = GS.Journal, GS.Engine
+	local teams = PriceChanges(g, list)
+	if #teams == 0 then return 0 end
+	local budget = (C().MAX_OP or 2000) - 700
+	local n = 0
+	local d, meta, size, count, items, curTeam
+
+	local function Flush()
+		if d and count > 0 then
+			EnsureChain()
+			local op, why = J:Author("PRICES", ct, { g = g, d = d, ct = ct, tt = ct })
+			if not op then
+				RecordedFail("PRICES", why)
+			else
+				for _, r in ipairs(meta) do J:SetLWW(r.gid, op, r.v) end
+				if E and E.BroadcastOp then E:BroadcastOp(op) end
+				n = n + 1
+			end
+		end
+		d, meta, size, count, items, curTeam = nil, nil, 0, 0, nil, nil
+	end
+	Flush()
+
+	for _, tm in ipairs(teams) do
+		for _, r in ipairs(tm.items) do
+			local sz = ValueSize(r.v) + #(r.key or "") + 12
+			if count > 0 and size + sz > budget then Flush() end
+			if not d then d, meta = {}, {} end
+			if curTeam ~= tm.team then
+				items = {}
+				d[#d + 1] = { tm.team, items }
+				curTeam = tm.team
+				size = size + 24
+			end
+			if g == "max" then items[#items + 1] = Copy(r.v) else items[r.key] = Copy(r.v) end
+			meta[#meta + 1] = r
+			count = count + 1
+			size = size + sz
+		end
+		curTeam = nil          -- the next team opens its own { team, items } entry
+	end
+	Flush()
+	return n
+end
+
+-- ev = { scope, source, tables, items }. Idempotent: one op per changed group (nothing changed -> 0 ops).
+function A:RecordSettingsDiff(ev)
+	ev = type(ev) == "table" and ev or {}
+	local J, E = GS.Journal, GS.Engine
+	local PRM = CommDKP.PRM
+	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready() and not (PRM and PRM.routing)) then
+		return true, 0
+	end
+	local t = ev.tables
+	local want = {
+		modes = t == nil or t.modes or t.DKPBonus or false,
+		min = t == nil or t.MinBidBySlot or t.min or false,
+		max = t == nil or t.MaxBidBySlot or t.max or false,
+	}
+	local ct = tostring(CommDKP:GetCurrentTeamIndex())
+	local st = J:Get()
+	local n = 0
+	for _, g in ipairs({ "modes", "min", "max" }) do
+		if want[g] then
+			local cur
+			if g == "modes" then
+				local db = core.DB or {}
+				cur = { StripModes(db.modes), Copy(db.DKPBonus), Copy(db.raiders) }
+			else
+				cur = { Copy(core.DB and core.DB[g == "min" and "MinBidBySlot" or "MaxBidBySlot"]) or {}, {} }
+			end
+			local e = st and st.lww and st.lww[g]
+			if not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
+				EnsureChain()
+				local k = g == "modes" and "SET_MODES" or (g == "min" and "SET_MIN" or "SET_MAX")
+				local op, why = J:Author(k, "*", { d = cur, ct = ct, tt = ct })
+				if not op then
+					RecordedFail(k, why)
+				else
+					J:SetLWW(g, op, cur)           -- same value shape the receiver stores (x.d)
+					self.lastOwn[g] = { L = op.L, at = GetTime() }
+					if E and E.BroadcastOp then E:BroadcastOp(op) end
+					n = n + 1
+				end
+			end
+		end
+	end
+	if ev.items ~= nil then
+		for _, g in ipairs({ "min", "max" }) do
+			if want[g] then n = n + self:RecordPrices(g, ev.items, ct) end
+		end
+	end
+	if n > 0 and E and E.ScheduleHead then E:ScheduleHead("authored") end
+	return true, n
+end
+
+if CommDKP.RegisterSettingsCommitListener and not A.listener then
+	A.listener = GS.GM(function(ev)
+		if type(ev) == "table" and ev.scope == "guild" then A:RecordSettingsDiff(ev) end
+	end)
+	CommDKP.RegisterSettingsCommitListener(A.listener)
+end

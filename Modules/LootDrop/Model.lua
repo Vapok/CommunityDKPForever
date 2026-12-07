@@ -66,20 +66,15 @@ local function Resolve(s, row, state)
 	return row
 end
 
--- Iterates rows in display order (oldest section first, row order). Fixture rows (localTest, A-8) are skipped when real = true.
-local function EachRow(s, real)
+-- Iterates rows in display order (oldest section first, row order). Fixture rows (localTest) are included (R-48.7 supersedes A-8).
+local function EachRow(s)
 	local si, ri = 1, 0
 	return function()
 		while s.sections[si] do
-			local sec = s.sections[si]
-			if real and sec.localTest then
-				si, ri = si + 1, 0
-			else
-				ri = ri + 1
-				local row = sec.rows[ri]
-				if row then return row, sec, ri end
-				si, ri = si + 1, 0
-			end
+			ri = ri + 1
+			local row = s.sections[si].rows[ri]
+			if row then return row, s.sections[si], ri end
+			si, ri = si + 1, 0
 		end
 	end
 end
@@ -109,9 +104,9 @@ end
 ------------------------------------------------
 -- 3.3 State machine
 ------------------------------------------------
--- First row in display order matching itemKey and one of the states (a set), fixtures excluded.
+-- First row in display order matching itemKey and one of the states (a set); fixtures included (R-48.7).
 local function FindRow(s, itemKey, states)
-	for row in EachRow(s, true) do
+	for row in EachRow(s) do
 		if row.itemKey == itemKey and states[row.state] then return row end
 	end
 end

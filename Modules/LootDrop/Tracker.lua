@@ -46,13 +46,12 @@ local function HasLocalTest(s)
 	return false
 end
 
--- True when some real (non-fixture) row can still change state.
+-- True while some row (fixtures included, R-48.7) can still change state, or a bid is in progress (busy poll).
 local function NeedsTicker(s)
+	if CurrentBusy() == true then return true end
 	for _, sec in ipairs(s.sections) do
-		if not sec.localTest then
-			for _, row in ipairs(sec.rows) do
-				if not LD.RESOLVED[row.state] then return true end
-			end
+		for _, row in ipairs(sec.rows) do
+			if not LD.RESOLVED[row.state] then return true end
 		end
 	end
 	return false
@@ -130,12 +129,10 @@ function Tracker.Reconcile()
 	local minBids = SafeTable(CommDKP_MinBids)
 	if minBids then
 		for _, sec in ipairs(s.sections) do
-			if not sec.localTest then
-				for _, row in ipairs(sec.rows) do
-					if (row.state == LD.STATES.ACTIVE or row.state == LD.STATES.NOBIDS) and row.itemKey then
-						local cur = tonumber((minBids[row.itemKey] or minBids[tonumber(row.itemKey)] or {}).disenchants) or 0
-						if cur > (row.deBase or 0) and Model.OnDisenchant(s, row.itemKey) then changed = true end
-					end
+			for _, row in ipairs(sec.rows) do
+				if (row.state == LD.STATES.ACTIVE or row.state == LD.STATES.NOBIDS) and row.itemKey then
+					local cur = tonumber((minBids[row.itemKey] or minBids[tonumber(row.itemKey)] or {}).disenchants) or 0
+					if cur > (row.deBase or 0) and Model.OnDisenchant(s, row.itemKey) then changed = true end
 				end
 			end
 		end
@@ -213,10 +210,9 @@ function Tracker.OnBidStart(title)
 	if minBids then
 		deBase = tonumber((minBids[key] or minBids[tonumber(key)] or {}).disenchants) or 0
 	end
-	if Model.OnBidStart(s, key, Now(), deBase) then
-		Tracker.StartTicker()
-		RefreshWindow()
-	end
+	Model.OnBidStart(s, key, Now(), deBase)
+	Tracker.StartTicker()                                    -- R-48.7: always, even for an unlisted/external auction (busy poll)
+	RefreshWindow()
 end
 
 ------------------------------------------------

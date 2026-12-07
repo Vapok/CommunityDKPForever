@@ -242,20 +242,27 @@ local function Build()
 		end
 		Win:Tick()                                                  -- an auto-close that waited for the drag fires now
 	end)
-	frame.Subtitle = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	local host = CreateFrame("Frame", nil, frame)          -- G2-7: child frame so it draws ABOVE NineSlice / TitleContainer
+	host:SetAllPoints(frame)
+	host:EnableMouse(false)
+	local lvl = frame:GetFrameLevel()
+	local ns, tc = frame.NineSlice, frame.TitleContainer
+	if ns and ns.GetFrameLevel then lvl = math.max(lvl, ns:GetFrameLevel()) end
+	if tc and tc.GetFrameLevel then lvl = math.max(lvl, tc:GetFrameLevel()) end
+	host:SetFrameLevel(lvl + 5)
+	frame.SubtitleHost = host
+	frame.Subtitle = host:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	frame.Subtitle:SetTextColor(unpack(P("textMuted")))
 	frame.Subtitle:SetJustifyH("LEFT")
 	if frame.Subtitle.SetWordWrap then frame.Subtitle:SetWordWrap(false) end   -- single line; overflow truncates with "..."
 	if frame.Subtitle.SetMaxLines then frame.Subtitle:SetMaxLines(1) end
 	local title = frame.TitleLabel
 	local titleW = (title and title.GetStringWidth and title:GetStringWidth()) or 0
-	if titleW < 1 then titleW = 78 end                                          -- fallback: "Loot Drops" at the kit title font
-	local gap = 12
-	if title then frame.Subtitle:SetPoint("LEFT", title, "LEFT", titleW + gap, 0)
-	else frame.Subtitle:SetPoint("TOPLEFT", frame, "TOPLEFT", 16 + 78 + gap, -9) end
-	local xBtn = frame.closeBtn                                                  -- the kit X; frame.CloseButton is re-pointed to the footer button later
+	if titleW < 60 then titleW = 78 end                   -- unmeasured / tiny -> "Loot Drops" fallback
+	if titleW > 120 then titleW = 120 end                 -- never trust a stretched measure
+	frame.Subtitle:SetPoint("LEFT", frame, "TOPLEFT", 16 + titleW + 12, -9)   -- fixed offset, not TitleLabel-relative
+	local xBtn = frame.closeBtn                           -- the kit X; frame.CloseButton is re-pointed to the footer button later
 	if xBtn then frame.Subtitle:SetPoint("RIGHT", xBtn, "LEFT", -6, 0)
-	elseif title then frame.Subtitle:SetPoint("RIGHT", title, "RIGHT", -12, 0)
 	else frame.Subtitle:SetPoint("RIGHT", frame, "TOPRIGHT", -36, -9) end
 
 	frame.Body = W.CreateScrollRegion(frame, { step = ROW_PITCH })

@@ -389,7 +389,7 @@ function J:NextSeq(c)
 		local ch = type(st.log) == "table" and st.log[c]
 		if type(ch) == "table" then
 			for s in pairs(ch) do
-				if type(s) == "number" and s > hi then hi = s end
+				if type(s) == "number" and s > hi and st.q[c .. SEP .. s] == nil then hi = s end      -- verified only (R-46R-1 B-1)
 			end
 		end
 	end

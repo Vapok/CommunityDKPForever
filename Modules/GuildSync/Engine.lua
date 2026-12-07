@@ -557,6 +557,7 @@ function E:SendPlan(p)
 	local ops = {}
 	for c, from in pairs(p.start) do
 		local ch, top = st.log[c], vv[c] and vv[c].s or 0
+		if top - from > C.MAX_LOG_OPS then top = from end      -- R-46R-1 B-1: corrupt store; keep the loop bounded
 		for s = from + 1, top do
 			local op = ch and ch[s]
 			if type(op) == "table" and st.q[c .. SEP .. s] == nil then ops[#ops + 1] = op end     -- verified only
@@ -663,8 +664,7 @@ local function Ingest(list, sender)
 					end
 				end
 				if Put(op, verdict) ~= false then
-					j:Observe(op.L)
-					if verdict == "verified" then addVerified(op) end
+					if verdict == "verified" then j:Observe(op.L); addVerified(op) end
 				end
 			end
 		end
@@ -679,8 +679,8 @@ E.H.HEAD = function(self, d, sender)
 	local j, tr = J(), Tr()
 	local vv = CleanVV(d.vv)
 	local officer = tr:IsOfficer(sender)
-	for c, e in pairs(vv) do j:NoteHeard(c, e.s) end
 	if officer then
+		for c, e in pairs(vv) do j:NoteHeard(c, e.s) end      -- R-46R-1 B-1: non-officer HEADs are hints only
 		tr:Attest(sender, d.vv, d.e)
 		self.officerHeads[sender] = { at = GetTime(), vv = vv }
 	end

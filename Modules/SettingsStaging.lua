@@ -114,6 +114,7 @@ local ORDER_LIST = {
 	"modes.AutoAward", "DKPBonus.AutoIncStandby", "modes.AnnounceBid", "modes.AnnounceBidName",
 	"modes.AnnounceRaidWarning", "modes.DeclineLowerBids", "modes.StandbyOptIn", "modes.AnnounceAward",
 	"modes.BroadcastBids", "modes.StoreBids", "modes.OnlineOnly", "modes.SameZoneOnly",
+	"modes.AnnounceLoot", "modes.AnnounceQuality",   -- CDKP-044 (AD-48 §6.2): after SameZoneOnly, T42 order unchanged
 }
 for _, k in ipairs(S.DKP_BONUS) do ORDER_LIST[#ORDER_LIST + 1] = "DKPBonus." .. k end
 for _, s in ipairs(S.SLOTS) do ORDER_LIST[#ORDER_LIST + 1] = "MinBidBySlot." .. s end
@@ -145,6 +146,7 @@ local LABEL_KEY = {
 	["modes.StandbyOptIn"] = "STANDBYOPTIN", ["modes.AnnounceAward"] = "ANNOUNCEAWARD",
 	["modes.BroadcastBids"] = "BROADCASTBIDS", ["modes.StoreBids"] = "LOGBIDS",
 	["modes.OnlineOnly"] = "ONLINEONLY", ["modes.SameZoneOnly"] = "INZONEONLY",
+	["modes.AnnounceLoot"] = "MODES_ANNOUNCE_CHECK", ["modes.AnnounceQuality"] = "MODES_QUALITY_LABEL",
 	["DKPBonus.OnTimeBonus"] = "ONTIMEBONUS", ["DKPBonus.BossKillBonus"] = "BOSSKILLBONUS",
 	["DKPBonus.CompletionBonus"] = "RAIDCOMPLETIONBONUS", ["DKPBonus.NewBossKillBonus"] = "NEWBOSSKILLBONUS",
 	["DKPBonus.UnexcusedAbsence"] = "UNEXCUSEDABSENCE", ["DKPBonus.DecayPercentage"] = "DECAYPERCENTAGE",
@@ -191,6 +193,8 @@ function P.Format(path, v)
 		if type(v) == "string" then key = string.upper(v) end
 	elseif path == "modes.ZeroSumBidType" then
 		key = ZSTYPE_KEY[v]
+	elseif path == "modes.AnnounceQuality" then
+		key = "MODES_QUALITY_" .. tostring(v)
 	end
 	if key and L[key] then return tostring(L[key]) end
 	return tostring(v)

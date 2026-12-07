@@ -26,7 +26,7 @@ E.C = {
 	CP_DELAY = 60, CP_INTERVAL = 600,
 	HEARD_SECONDS = 600, SYNC_SECONDS = 15,
 	ATTEST_KEEP = 14 * 86400, QUARANTINE_KEEP = 14 * 86400, PREV_EPOCH_KEEP = 14 * 86400,
-	MAX_LOG_OPS = 5000, PRUNE_TO = 4000,
+	MAX_LOG_OPS = 5000, PRUNE_TO = 4000, MAX_QUARANTINE = 2000,
 	APPLY_SLICE = 25, RECHECK_SLICE = 500, PRUNE_SLICE = 200,
 	DIGEST_WINDOW = 120, BOOTSTRAP_WAIT = 30, BOOTSTRAP_JITTER = 10,
 	BASE_AFTER_FULL = 30, BULK_QUIET = 30, IMPORT_JITTER_MIN = 8, IMPORT_JITTER_MAX = 14,
@@ -291,9 +291,7 @@ function E:BuildHead()
 	table.sort(names)
 	local vv = {}
 	for i = 1, math.min(#names, 64) do vv[names[i]] = cur[names[i]] end
-	local qn = 0
-	for _ in pairs(st.q) do qn = qn + 1 end
-	return { vv = vv, e = st.epoch, L = st.lamport, b = core.BuildNumber, q = qn }
+	return { vv = vv, e = st.epoch, L = st.lamport, b = core.BuildNumber, q = j:QCount() }
 end
 
 function E:AnnounceHead(reason)
@@ -663,7 +661,13 @@ local function Ingest(list, sender)
 						end
 					end
 				end
-				if Put(op, verdict) ~= false then
+				local held = type(st.log[op.c]) == "table" and st.log[op.c][op.s] ~= nil
+				if verdict == "quarantine" and not held and j:QCount() >= C.MAX_QUARANTINE then
+					if not E.quarantineFullTraced then       -- R-46R-1 B-2: keep the earliest, drop the rest
+						E.quarantineFullTraced = true
+						if E.Trace then E:Trace("quarantine full (" .. C.MAX_QUARANTINE .. "): dropping new quarantined ops") end
+					end
+				elseif Put(op, verdict) ~= false then
 					if verdict == "verified" then j:Observe(op.L); addVerified(op) end
 				end
 			end

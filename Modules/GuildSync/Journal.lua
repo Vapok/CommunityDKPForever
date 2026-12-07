@@ -380,6 +380,15 @@ function J:NoteHeard(c, s)
 	if type(c) == "string" and type(s) == "number" and s > (J.heard[c] or 0) then J.heard[c] = s end
 end
 
+function J:QCount()
+	local st = self:Get()
+	local n = 0
+	if st and type(st.q) == "table" then
+		for _ in pairs(st.q) do n = n + 1 end
+	end
+	return n
+end
+
 function J:NextSeq(c)
 	local st = self:Get()
 	local hi = J.heard[c] or 0

@@ -170,6 +170,12 @@ CommDKP.Commands = {
   ["test"] = function()
     CommDKP:RunSelfTest()
   end,
+  -- CDKP-044 (AD-48 §4.5, BR-44.21): local Loot Drops test harness. Hidden: NOT listed in /dkp help.
+  ["loottest"] = function(...)
+    if CommDKP.LootDrop and CommDKP.LootDrop.LootTest then
+      CommDKP.LootDrop.LootTest.Run(strjoin(" ", ...))
+    end
+  end,
   -- CDKP-022 (AD-30.1.7): session-only comm trace. Not listed in /dkp help.
   ["trace"] = function() CommDKP:ToggleCommTrace() end,
   ["help"] = function()

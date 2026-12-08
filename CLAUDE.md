@@ -23,11 +23,11 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 |---|---|
 | Bootstrap | `Core.lua` (defaults, helpers, palettes/backdrops), `Modules/CoreIndex.lua` (session-only indexes/caches: guild roster cache, `ValidateSender` memo, `GetTable` realm/guild key cache, per-bucket hash indexes; `AD-55`, loads right after `Core.lua`; also hosts the frame-free time-slice runner `Slice_*` and `GetGMTeamBucket`, `AD-56`), `init.lua` (events, slash commands, DB setup), `CommunityDKP.lua` + `.xml` (main window), `Data/TableUpgrades.lua` (SV upgrades) |
 | Shared UI | `ConfigMenuTabs.lua`, `TableFunctions.lua`, `Modules/UI/{Theme,Widgets,MinimapButton}.lua`, `Modules/{Options,SettingsPanel}.lua` |
-| Guild comms | `Modules/comm.lua` (legacy GM wire: live/bulk only; officer data and meta via `CDKPF-GSync`, AD-57), `Modules/CommGate.lua` (defers sends in encounter lockdown), `Modules/Sync.lua` (Guild broadcast windows) |
+| Guild comms | `Modules/comm.lua` (legacy GM wire: live only (AD-58); officer data, meta and bulk via `CDKPF-GSync`; `AllTabs`/`Merge`/`PreBroad` are retired and only produce a `LEGACY_PEER_NOTICE`), `Modules/CommGate.lua` (defers sends in encounter lockdown), `Modules/Sync.lua` (AceComm object; the Broadcast UI, `BroadcastFull`/`MergeTable_Create` and the sync-pip click are retired, AD-58) |
 | DKP features | `Modules/{Bidding,BidInterface,Award,AutoAward,AdjustDKP,DKPHistory,LootHistory,LootPriceTab,ManageEntries,Standby,RaidTimer,ZeroSumBank,DKPModes,exportDKP,Validate,Repair,ClassGraph}.lua`, `Modules/Modes/` |
 | PRM data / trust | `Modules/PRM/{Context,Store,Roles,Hash,Wire,Ops,Trust,Shell,Sync}.lua` (PRM sync engine is `PRM.SyncEngine`; `CommDKP.Sync` is the AceComm object) |
 | PRM UI / flows | `Modules/PRM/{Gate,GuildState,ContextBar,Join,Raid,Toasts,Roster,TeamDialogs,TeamTab}.lua` |
-| Guild sync | `Modules/GuildSync/{Journal,Trust,Engine,Adapter}.lua` (prefix `CDKPF-GSync`, outside PRM; GS-001/GS-002) |
+| Guild sync | `Modules/GuildSync/{Journal,Trust,Engine,Apply,Adapter}.lua` (prefix `CDKPF-GSync`, outside PRM; GS-001/GS-002). `Apply.lua` direct-applies verified ops via `ApplyVerified` (time-sliced, UI flush deferred while the main window is hidden; AD-58) |
 
 ## Lua Namespace, Globals & Forever Name Rules
 - Never pollute `_G`. Use the addon namespace table (`local _, core = ...`) and `CommDKP` addon object.
@@ -68,7 +68,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
   - Never call `SendAddonMessage*` directly inside `Modules/PRM/`; route all sends through `CommGate` / `Sync`.
 
 ## QA & Tests
-- Static QA: `python3 ../Harness/tools/wow_qa.py --addon CommunityDKPForever` (addon rules: `../Harness/projects/CommunityDKPForever/tests/qa_rules.py`, incl. `LEG-001..004` guarding retired legacy GM prefixes, AD-57). It does not run the Lua suites.
+- Static QA: `python3 ../Harness/tools/wow_qa.py --addon CommunityDKPForever` (addon rules: `../Harness/projects/CommunityDKPForever/tests/qa_rules.py`, incl. `LEG-001..005` guarding retired legacy GM prefixes, AD-57). It does not run the Lua suites.
 - Headless suites live in `../Harness/projects/CommunityDKPForever/tests/`: the files listed in `addon.harness.json` `test_suites` (`lua5.1 <suite> "$PWD"`).
 - Multi-client PRM simulator: `lua5.1 ../Harness/projects/CommunityDKPForever/tests/sim/run.lua [--scenario <name>] "$PWD"` (see `../Harness/projects/CommunityDKPForever/tests/sim/README.md`). Not in `test_suites`: a full run is very long. Use `lua5.1`; under `luajit` the golden-wire (7a) checks fail.
 

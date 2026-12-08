@@ -1423,7 +1423,6 @@ local function ShowGuildPipTooltip(self)
 	local st = self.cdkpGuildState or CommDKP:GetGuildSyncState()
 	local state = st.state
 	local cell = GPIP[state] or GPIP.up_to_date
-	local hint = "GPIP_CLICK_BROADCAST"
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0)
 	if state == "behind" then
 		local n = st.missing
@@ -1456,24 +1455,17 @@ local function ShowGuildPipTooltip(self)
 		GameTooltip:SetText(L["GPIP_SYNCING"], HexRGB(cell.hex))
 		GameTooltip:AddLine(L["GPIP_SYNCING_TT"], 1, 1, 1, true)
 		GameTooltip:AddLine(L["GPIP_SYNCING_TT2"], 0.725, 0.655, 0.537, true)
-		hint = nil
 	elseif state == "unverified" then
 		GameTooltip:SetText(L["GPIP_UNVERIFIED"], HexRGB(cell.hex))
 		GameTooltip:AddLine(L["GPIP_UNVERIFIED_TT"], 1, 1, 1, true)
 		GameTooltip:AddLine(L["GPIP_UNVERIFIED_TT2"], 0.725, 0.655, 0.537, true)
-		hint = nil
 	elseif state == "diverged" then
 		GameTooltip:SetText(L["GPIP_DIVERGED"], HexRGB(cell.hex))
 		GameTooltip:AddLine(L["GPIP_DIVERGED_TT"], 1, 1, 1, true)
 		GameTooltip:AddLine(L["GPIP_DIVERGED_TT2"], 0.941, 0.635, 0.231, true)
-		hint = "GPIP_CLICK_FULL"
 	else
 		GameTooltip:SetText(L["GPIP_UPTODATE"], HexRGB(cell.hex))
 		GameTooltip:AddLine(L["GPIP_UPTODATE_TT"], 1, 1, 1, true)
-	end
-	if hint and core.IsOfficer then
-		GameTooltip:AddLine(" ")
-		GameTooltip:AddLine(L[hint], 1, 0.82, 0, true)
 	end
 	GameTooltip:Show()
 end

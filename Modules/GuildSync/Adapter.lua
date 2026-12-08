@@ -342,6 +342,7 @@ local function Step(job, deadline)
 			pcall(GS.Journal.MarkApplied, GS.Journal, op)
 			Trace("gsync: ApplyOne failed: %s", tostring(err))
 		end
+		A.replay[op] = nil                      -- 60D-2: st.log keeps ops alive past the weak key; never leak a replay mark
 		A.queue[A.qHead] = nil
 		A.qHead = A.qHead + 1
 		did = did + 1
@@ -383,6 +384,7 @@ function A:ApplyVerified(list, opts)
 		end,
 		onError = function()
 			A.queue, A.qHead, A.qTail, A.applyPending = {}, 1, 0, 0
+			for k in pairs(A.replay) do A.replay[k] = nil end
 			local cbs = A.doneCbs
 			A.doneCbs = nil
 			if cbs then for i = 1, #cbs do pcall(cbs[i]) end end

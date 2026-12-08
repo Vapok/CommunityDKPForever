@@ -113,6 +113,8 @@ function CommDKP:ShowTabPane(frame, id)
 			CommDKP:RefreshPriceTable() -- AD-25.2.8: Pricing always reflects MinBids on show (keeps offset)
 		elseif id == 8 then
 			if CommDKP.PRM and CommDKP.PRM.TeamTab then CommDKP.PRM.TeamTab:Refresh() end   -- AD-44 §2.1
+		elseif id == 1 and CommDKP.UIRefresh_Flush then
+			CommDKP:UIRefresh_Flush("graph")             -- AD-62 (62A) §8.3: a graph marked dirty while another tab was selected
 		end
 	end
 
@@ -228,11 +230,7 @@ end
 -- AD-43 §13.5: SetCurrentTeam runs on every mode and team switch and resets core.WorkingTable to the unfiltered table.
 local rosterSwitchHooked = false
 local function FollowTeamSwitch()
-	CommDKP:LayoutRosterFilterCard()
-	local PRM, tab = CommDKP.PRM, CommDKP.ConfigTab1
-	if PRM and PRM.routing == true and PRM:IsUIActiveContext() and not core.UISuppressed and tab and tab.RosterFilterCard then
-		CommDKP:FilterDKPTable(core.currentSort, "reset")
-	end
+	CommDKP:LayoutRosterFilterCard()   -- AD-62 §7.5: layout only; SetCurrentTeam filters
 end
 
 local function BuildRosterFilterCard(tab)
@@ -426,12 +424,9 @@ function CommDKP:ConfigMenuTabs()
 	-- Populate Loot History (LootHistory.lua). Entries live on the Loot Log scroll content (LogContent).
 	local looter = {}
 	CommDKP.ConfigTab5.looter = looter
-	local lootFrame = {}
-	CommDKP.ConfigTab5.lootFrame = lootFrame
-	for i=1, #CommDKP:GetTable(CommDKP_Loot, true) do
-		CommDKP.ConfigTab5.lootFrame[i] = CreateFrame("Frame", "CommDKPLootHistoryFrame"..i, CommDKP.ConfigTab5.LogContent);
-	end
-	if #CommDKP:GetTable(CommDKP_Loot, true) > 0 then
+	CommDKP.ConfigTab5.lootFrame = {}            -- AD-62 (62A) F4-5: kept for compatibility (LootHistory.lua); no frames are pre-created
+	local loot = CommDKP:GetTable(CommDKP_Loot, true)                -- F4-6: one GetTable per table
+	if #loot > 0 then
 		CommDKP:LootHistory_Update(L["NOFILTER"])
 		CommDKP:CreateSortBox();
 	end

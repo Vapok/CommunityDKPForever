@@ -999,7 +999,7 @@ end
 -- AD-40 §3.5: the single mode entry point
 ------------------------------------------------
 -- mode "GM"|"PRM"; opts = { teamId = id|nil, persist = bool, force = bool }. Returns ok, reason.
-function CommDKP:SetUIMode(mode, opts)
+local function SetUIModeNow(mode, opts)
 	opts = opts or {}
 	if not core.Initialized then return false, "not_ready" end
 	if not opts.force and PRM:IsContextLocked() then return false, "locked" end
@@ -1020,7 +1020,13 @@ function CommDKP:SetUIMode(mode, opts)
 	local entry = CB:Entry()
 	if opts.persist ~= false and entry and not PRM.Store.readOnly then entry.mode = mode end   -- explicit choice
 	CommDKP:SetModeChrome(mode == "PRM", { empty = (mode == "PRM" and ctx == nil) })
-	CB:Refresh()
 	CommDKP:StatusVerify_Update()
 	return true
+end
+
+-- AD-62 §7.5: one batch; CB:Refresh now runs from the batch end / SetModeChrome path
+function CommDKP:SetUIMode(mode, opts)
+	local run = CommDKP.RunUIBatch
+	if not run then return SetUIModeNow(mode, opts) end
+	return run(CommDKP, SetUIModeNow, mode, opts)
 end

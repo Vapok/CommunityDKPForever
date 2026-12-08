@@ -85,33 +85,31 @@ end
 
 function CommDKP:ClassGraph_Update()
 	if not (core.ClassGraph and core.ClassGraph.icons) then return end   -- D-38.12: graph not built (tab 1 / failed build)
-	local classCount = {}
-	local perc_height = {}
-	local perc = {}
-
-	for k, v in pairs(core.classes) do
-		local classSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), v)
-		if classSearch and #classSearch > 0 then
-			tinsert(classCount, #classSearch)
-			local classPerc = CommDKP_round(#classSearch / #CommDKP:GetTable(CommDKP_DKPTable, true), 4);
-			tinsert(perc, classPerc * 100)
-			local adjustBar = BAR_MAX_HEIGHT * classPerc;
-			tinsert(perc_height, adjustBar)
-		else
-			tinsert(classCount, 0)
-			local classPerc = 0;
-			tinsert(perc, 0)
-			local adjustBar = 3;
-			tinsert(perc_height, adjustBar)
-		end
+	if CommDKP.UIConfig and not (CommDKP.PaneSelected and CommDKP:PaneSelected(CommDKP.ConfigTab1)) then   -- AD-62 (62A) I-62.2
+		if CommDKP.UIRefresh_Mark then CommDKP:UIRefresh_Mark("graph") end
+		return
 	end
-
+	if CommDKP.UIRefresh_Clear then CommDKP:UIRefresh_Clear("graph") end
+	local probe = core.UIProbe; if probe then probe.graphPass = (probe.graphPass or 0) + 1 end
+	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
+	local n = #rows
+	local byVal = {}                                                      -- one O(N) pass over row.class (D-62.3)
+	for i = 1, n do
+		local r = rows[i]
+		local c = type(r) == "table" and r.class
+		if type(c) == "string" then byVal[c] = (byVal[c] or 0) + 1 end
+	end
+	local count = {}
+	for v, k in pairs(byVal) do local u = v:upper(); count[u] = (count[u] or 0) + k end   -- CI fold, O(distinct)
 	for i = 1, 9 do
 		local icon = core.ClassGraph.icons[i]
+		local cnt = count[string.upper(core.classes[i] or "")] or 0
+		local h, pct = 3, 0
+		if cnt > 0 then local frac = CommDKP_round(cnt / n, 4); pct = frac * 100; h = BAR_MAX_HEIGHT * frac end
 		if icon then
-			icon.bar:SetSize(BAR_WIDTH, perc_height[i] or 3)
-			icon.percentage:SetText(CommDKP_round(perc[i] or 0, 1).."%")
-			icon.count:SetText(classCount[i] or 0)
+			icon.bar:SetSize(BAR_WIDTH, h)
+			icon.percentage:SetText(CommDKP_round(pct, 1).."%")
+			icon.count:SetText(cnt)
 		end
 	end
 end

@@ -11,6 +11,12 @@ local LD = CommDKP.LootDrop or {}
 CommDKP.LootDrop = LD
 local Model = LD.Model
 local Win = LD.Window or {}
+
+-- AD-62 §9.1: one shared auto-close ticker (set once while armed, not a new closure per UpdateAutoClose).
+local function AutoClose_OnUpdate(self, elapsed)
+	self.acc = (self.acc or 0) + (elapsed or 0)
+	if self.acc >= 0.1 then self.acc = 0; Win:Tick() end
+end
 LD.Window = Win
 
 local pcall, type, ipairs, tonumber, tostring, unpack = pcall, type, ipairs, tonumber, tostring, unpack
@@ -584,10 +590,7 @@ local function UpdateAutoClose(v)
 		f.closeAt = nil                                             -- re-bid, new corpse, any unresolved row
 	end
 	if f.closeAt and f:IsShown() then
-		f:SetScript("OnUpdate", function(self, elapsed)
-			self.acc = (self.acc or 0) + (elapsed or 0)
-			if self.acc >= 0.1 then self.acc = 0; Win:Tick() end
-		end)
+		if f:GetScript("OnUpdate") ~= AutoClose_OnUpdate then f:SetScript("OnUpdate", AutoClose_OnUpdate) end
 	else
 		f:SetScript("OnUpdate", nil)
 	end

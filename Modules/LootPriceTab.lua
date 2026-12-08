@@ -54,9 +54,16 @@ function CommDKP:SortPriceTable()
 	if type(s) == "table" and (s.id == "item" or s.id == "minbid" or s.id == "disenchants") then
 		id, ascend = s.id, (s.ascend and true or false)
 	end
+	-- AD-62 §9.3: precompute numeric keys once on large tables (no new file-local upvalues, R-11).
+	local pt, num = core.PriceTable, nil
+	if id ~= "item" and #pt > 1000 then
+		num = {}
+		for i = 1, #pt do local e = pt[i]; num[e] = tonumber(e[id]) or 0 end
+	end
 	table.sort(core.PriceTable, function(a, b)
 		if id ~= "item" then
-			local va, vb = tonumber(a[id]) or 0, tonumber(b[id]) or 0
+			local va, vb
+			if num then va, vb = num[a], num[b] else va, vb = tonumber(a[id]) or 0, tonumber(b[id]) or 0 end
 			if va ~= vb then
 				if ascend then return va > vb else return va < vb end	-- legacy PriceListSort direction
 			end

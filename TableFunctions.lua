@@ -180,11 +180,17 @@ local function PRMTeam()
 end
 
 -- player -> true for the team's standby list; build once per paint pass
+-- AD-62 (62B) §5.5: memoised on the standby table identity + Index_Stamp (no per-tick allocation in team view)
+local sbRef, sbStamp, sbSet
 local function StandbySet()
+	local sb = CommDKP:GetTable(CommDKP_Standby, true) or {}
+	local st = CommDKP.Index_Stamp and CommDKP:Index_Stamp(sb)
+	if st and sb == sbRef and st == sbStamp and sbSet then return sbSet end
 	local set = {}
-	for _, entry in pairs(CommDKP:GetTable(CommDKP_Standby, true) or {}) do
+	for _, entry in pairs(sb) do
 		if type(entry) == "table" and entry.player then set[entry.player] = true end
 	end
+	if st then sbRef, sbStamp, sbSet = sb, st, set end
 	return set
 end
 
@@ -537,7 +543,10 @@ function CommDKP:ViewLimited(raid, standby, raiders)
 		
 		if (not IsInGroup() and not IsInRaid()) and raid then
 			CommDKP:Print(L["NOPARTYORRAID"])
-			core.WorkingTable = CopyTable(CommDKP:GetTable(CommDKP_DKPTable, true))
+			do local src, t = CommDKP:GetTable(CommDKP_DKPTable, true), {}   -- AD-62 (62B) D-62.11: shallow reference copy
+				for i = 1, #src do t[i] = src[i] end
+				core.WorkingTable = t
+			end
 			core.CurView = "all"
 			core.CurSubView = "all"
 			for i=1, 10 do
@@ -601,13 +610,19 @@ function CommDKP:ViewLimited(raid, standby, raiders)
 		core.SelectedData = {}
 		LastSelection = 0
 		CommDKPSelectionCount_Update()
-		core.WorkingTable = CopyTable(tempTable)
+		do local t = {}   -- AD-62 (62B) D-62.11: live SV rows, resolved once per pass (was CopyTable + per-repaint re-resolve)
+			for i = 1, #tempTable do t[i] = tempTable[i] end
+			core.WorkingTable = t
+		end
 		table.wipe(tempTable)
 
 		core.CurView = "limited"
 		CommDKP:DKPTable_Update()
 	elseif core.CurView == "limited" then
-		core.WorkingTable = CopyTable(CommDKP:GetTable(CommDKP_DKPTable, true))
+		do local src, t = CommDKP:GetTable(CommDKP_DKPTable, true), {}   -- AD-62 (62B) D-62.11
+			for i = 1, #src do t[i] = src[i] end
+			core.WorkingTable = t
+		end
 		core.CurView = "all"
 		core.CurSubView = "all"
 		for i=1, 10 do
@@ -992,6 +1007,63 @@ local function RightClickMenu(self)
 	LibDD:EasyMenu(menu, menuFrame, "cursor", 0 , 0, "MENU", 1);
 end
 
+-- AD-62 (62B) §5.2 / R-4: per-pass display memo keyed by row; cleared on every filter/sort pass and on center-column / roster-revision /
+-- team change. Team (PRM) rank text is NOT memoised (live GetDisplayRank at paint, I-62.6).
+local DISP = setmetatable({}, { __mode = "k" })   -- [row] = { ver, c, key, isSelf, center }
+local dispVer, dispSig = 0, nil
+-- FilterDKPTable / SortDKPTable call this at the start of each pass.
+function CommDKP:Roster_InvalidateDisplay() dispVer = dispVer + 1 end
+
+local function Disp(rec, center, teamId)
+	local d = DISP[rec]
+	if d and d.ver == dispVer then return d end
+	d = d or {}
+	d.ver = dispVer
+	d.c = CommDKP:GetCColors(rec.class or "UNKNOWN")                       -- D-38.14
+	d.key = type(rec.player) == "string" and rec.player:lower() or ""
+	d.isSelf = CommDKP:IsSelf(rec.player) and true or false
+	if center == "class" then d.center = API_CLASSES[rec.class] or _G.UNKNOWN or "Unknown"         -- D-38.14 (BR-38.78)
+	elseif center == "rank" then d.center = (not teamId) and (CommDKP:GetGuildRank(rec.player)) or nil   -- team rank stays live
+	elseif center == "spec" then d.center = rec.spec or L["NOSPECREPORTED"]                         -- D-62.6: no SV back-fill
+	elseif center == "role" then d.center = rec.role or L["NOROLEDETECTED"]
+	elseif center == "version" then d.center = rec.version or "Unknown"                             -- AD-26.4.5
+	else d.center = nil end
+	DISP[rec] = d
+	return d
+end
+
+-- AD-62 (62B) §5.3 / R-5: derived, read-only selection set; core.SelectedData stays the public array.
+local selRef, selStamp, selSet = nil, nil, {}
+local function SelectedSet()
+	local sd = core.SelectedData
+	if type(sd) ~= "table" then return {} end
+	local st = CommDKP.Index_Stamp and CommDKP:Index_Stamp(sd) or 0
+	if sd ~= selRef or st ~= selStamp or not CommDKP.Index_Stamp then
+		selSet = {}
+		for i = 1, #sd do
+			local p = type(sd[i]) == "table" and sd[i].player
+			if type(p) == "string" then selSet[p:lower()] = true end
+		end
+		selRef, selStamp = sd, st
+	end
+	return selSet
+end
+
+-- AD-62 (62B) §5.4 (P2-L-4): static row handlers; they read row.player (set at paint, cleared on hidden rows).
+local function Row_OnEnter(self)
+	local player = self.player
+	if not player then return end
+	CommDKP:ShowPlayerHistoryTooltip(self, player)                     -- AD-24.2.5 (BR-17.1)
+	if self.cdkpRosterPRM then ShowPromoteFor(self, player) end         -- set by PaintRosterRow, cleared by ClearRosterRow
+end
+local function Row_OnLeave(self)
+	if self.cdkpRosterPRM then LeaveRosterRow() else GameTooltip:Hide() end
+end
+local function Row_OnMouseDown(self, button) if button == "RightButton" then RightClickMenu(self) end end
+local function Empty_OnClick() CommDKP_RestoreFilterOptions() end          -- restores filter selections to default on click
+CommDKP.RosterSeams = { onEnter = Row_OnEnter, onLeave = Row_OnLeave, onMouseDown = Row_OnMouseDown,
+	onClick = DKPTable_OnClick, emptyClick = Empty_OnClick }             -- test seam (session-only)
+
 local function CreateRow(parent, id) -- Create 3 buttons for each row in the list
 		local f = CreateFrame("Button", "$parentLine"..id, parent)
 		f.DKPInfo = {}
@@ -1025,11 +1097,9 @@ local function CreateRow(parent, id) -- Create 3 buttons for each row in the lis
 		f.DKPInfo[3]:SetPoint("RIGHT", -80, 0)
 
 
-		f:SetScript("OnMouseDown", function(self, button)
-			if button == "RightButton" then
-				RightClickMenu(self)
-			end
-		end)
+		f:SetScript("OnMouseDown", Row_OnMouseDown)   -- AD-62 (62B) §5.4: static handlers wired once
+		f:SetScript("OnEnter", Row_OnEnter)
+		f:SetScript("OnLeave", Row_OnLeave)
 
 		return f
 end
@@ -1044,120 +1114,53 @@ function CommDKP:DKPTable_Update()
 		lastRollHeader = rollNow
 		CommDKP:ApplyRollColumnHeader()
 	end
+	local probe = core.UIProbe; if probe then probe.render = (probe.render or 0) + 1 end   -- AD-62 (62B)
 
-	if core.RepairWorking then
-		print("[CommunityDKP] DKP Table Repair Started");
-		for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do
-			local record = CommDKP:GetTable(CommDKP_DKPTable, true)[i];
-			local bad = false;
-			if record["dkp"] == nil then bad = true	end
-			if record["previous_dkp"] == nil then bad = true end
-			if record["lifetime_spent"] == nil then bad = true end
-			if record["lifetime_gained"] == nil then bad = true end
-			if bad then
-				print("Removing DKP Table Record "..tostring(i));
-				tremove(CommDKP:GetTable(CommDKP_DKPTable, true), i)
-				tremove(core.WorkingTable, i)
-			end
-		end
-		print("[CommunityDKP] DKP Table Repair Complete");
-		core.RepairWorking = false;
-	end
-
-	if core.CurView == "limited" then  -- recreates WorkingTable if in limited view (view raid, core raiders etc)
-		local tempTable = {}
-
-		for i=1, #core.WorkingTable do
-			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.WorkingTable[i].player)
-
-			if search then
-				
-				table.insert(tempTable, CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]])
-			end
-		end
-		core.WorkingTable = CopyTable(tempTable)
-		table.wipe(tempTable)
-	end
-
-	local numOptions = #core.WorkingTable
-	local index, row, c
+	-- AD-62 (62B) §5.1: repair block removed (CommDKP:RepairRosterRecords runs in the sort pass); limited-view rebuild removed (D-62.11).
+	local wt = core.WorkingTable
+	local numOptions = #wt
 	local offset = FauxScrollFrame_GetOffset(CommDKP.DKPTable) or 0
-	local rank, rankIndex;
-
-	for i=1, core.TableNumRows do     -- hide all rows before displaying them 1 by 1 as they show values
-		row = CommDKP.DKPTable.Rows[i];
-		row:Hide();
-	end
-	--[[for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do
-		if CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp < 0 then CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp = 0 end  -- cleans negative numbers from SavedVariables
-	end--]]
+	local rounding = core.DB.modes.rounding
+	local center = core.CenterSort
+	local Rows = CommDKP.DKPTable.Rows
+	local sel = SelectedSet()
 	local teamId, teamCtx = PRMTeam()                      -- AD-43 §5.2: one standby set per pass
 	local standbySet = teamId and StandbySet() or nil
+	-- display-memo signature, once per call (not per row): center column, team, roster revision
+	local sig = tostring(center) .. "|" .. tostring(teamId) .. "|" .. tostring(CommDKP.GuildRoster_GetRev and CommDKP:GuildRoster_GetRev() or 0)
+	if sig ~= dispSig then dispSig = sig; dispVer = dispVer + 1 end
 
 	for i=1, core.TableNumRows do     -- show rows if they have values
-		row = CommDKP.DKPTable.Rows[i]
-		index = offset + i
-		if core.WorkingTable[index] then
-			--if (tonumber(core.WorkingTable[index].dkp) < 0) then core.WorkingTable[index].dkp = 0 end           -- shows 0 if negative DKP
-
-			c = CommDKP:GetCColors(core.WorkingTable[index].class or "UNKNOWN");   -- D-38.14: nil would return the whole colour table
+		local row, index = Rows[i], offset + i
+		local rec = wt[index]
+		if rec then
+			local d = Disp(rec, center, teamId)
 			row:Show()
 			row.index = index
-			local CurPlayer = core.WorkingTable[index].player;
-
-			if core.CenterSort == "rank" then
-				if teamId then
-					rank = CommDKP:GetDisplayRank(core.WorkingTable[index].player, teamCtx)   -- AD-52 D-52.4: display only, no write-back
-				else
-					local SetRank = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.WorkingTable[index].player, "player")
-					rank, rankIndex = CommDKP:GetGuildRank(core.WorkingTable[index].player)
-					CommDKP:GetTable(CommDKP_DKPTable, true)[SetRank[1][1]].rank = rankIndex or 20;
-					CommDKP:GetTable(CommDKP_DKPTable, true)[SetRank[1][1]].rankName = rank or "None";
-				end
-			end
-			row.DKPInfo[1]:SetText(core.WorkingTable[index].player)
+			row.player = rec.player                              -- AD-62 §5.4: handlers read row.player
+			row.DKPInfo[1]:SetText(rec.player)
 			row.DKPInfo[1].rowCounter:SetText(index)
-			row.DKPInfo[1]:SetTextColor(c.r, c.g, c.b, 1)
-			
-			if core.CenterSort == "class" then
-				row.DKPInfo[2]:SetText(API_CLASSES[core.WorkingTable[index].class] or _G.UNKNOWN or "Unknown")   -- D-38.14 (BR-38.78)
-			elseif core.CenterSort == "rank" then
-				row.DKPInfo[2]:SetText(rank)
-			elseif core.CenterSort == "spec" then
-				if core.WorkingTable[index].spec then
-					row.DKPInfo[2]:SetText(core.WorkingTable[index].spec)
-				else
-					row.DKPInfo[2]:SetText(L["NOSPECREPORTED"])
-					local SetSpec = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.WorkingTable[index].player, "player")		-- writes "No Spec Reported" to players profile if spec field doesn't exist
-					CommDKP:GetTable(CommDKP_DKPTable, true)[SetSpec[1][1]].spec = L["NOSPECREPORTED"]
-				end
-			elseif core.CenterSort == "role" then
-				if core.WorkingTable[index].role then
-					row.DKPInfo[2]:SetText(core.WorkingTable[index].role)
-				else
-					row.DKPInfo[2]:SetText(L["NOROLEDETECTED"])
-					local SetRole = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.WorkingTable[index].player, "player")		-- writes "No Role Detected" to players profile if role field doesn't exist
-					CommDKP:GetTable(CommDKP_DKPTable, true)[SetRole[1][1]].role = L["NOROLEDETECTED"]
-				end
-			elseif core.CenterSort == "version" then
-				row.DKPInfo[2]:SetText(core.WorkingTable[index].version or "Unknown");	-- AD-26.4.5: display only, no write-back
-			end
-			
-			row.DKPInfo[3]:SetText(CommDKP_round(core.WorkingTable[index].dkp, core.DB.modes.rounding))
-			local CheckAdjusted = core.WorkingTable[index].dkp - core.WorkingTable[index].previous_dkp;
-			if(CheckAdjusted > 0) then 
-				CheckAdjusted = strjoin("", "+", CheckAdjusted) 
+			row.DKPInfo[1]:SetTextColor(d.c.r, d.c.g, d.c.b, 1)
+
+			local mid = d.center
+			if center == "rank" and teamId then mid = (CommDKP:GetDisplayRank(rec.player, teamCtx)) end   -- AD-52 D-52.4: live, display only (I-62.6)
+			if mid ~= nil then row.DKPInfo[2]:SetText(mid) end
+
+			row.DKPInfo[3]:SetText(CommDKP_round(rec.dkp, rounding))
+			local CheckAdjusted = rec.dkp - rec.previous_dkp;
+			if(CheckAdjusted > 0) then
+				CheckAdjusted = strjoin("", "+", CheckAdjusted)
 				row.DKPInfo[3].adjustedArrow:SetTexture("Interface\\AddOns\\CommunityDKPForever\\Media\\Textures\\green-up-arrow.png");
 			elseif (CheckAdjusted < 0) then
 				row.DKPInfo[3].adjustedArrow:SetTexture("Interface\\AddOns\\CommunityDKPForever\\Media\\Textures\\red-down-arrow.png");
 			else
 				row.DKPInfo[3].adjustedArrow:SetTexture(nil);
-			end        
-			row.DKPInfo[3].adjusted:SetText("("..CommDKP_round(CheckAdjusted, core.DB.modes.rounding)..")");
+			end
+			row.DKPInfo[3].adjusted:SetText("("..CommDKP_round(CheckAdjusted, rounding)..")");
 
 			local rr = row.DKPInfo[3].rollrange
-			if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
-				local lo, hi = CommDKP.RollRules.Range(core.DB.modes.rolls, core.WorkingTable[index].dkp)   -- D-39.D/E
+			if rollNow then
+				local lo, hi = CommDKP.RollRules.Range(core.DB.modes.rolls, rec.dkp)   -- D-39.D/E
 				rr:SetText("("..lo.."-"..hi..")")
 				rr:Show()  -- D-40.1
 			else
@@ -1165,68 +1168,43 @@ function CommDKP:DKPTable_Update()
 				rr:Hide()  -- D-40.1
 			end
 
-			local a = CommDKP:Table_Search(core.SelectedData, core.WorkingTable[index].player);  -- searches selectedData for the player name indexed.
-			if not a then
-				PaintRow(CommDKP.DKPTable.Rows[i], false)
-			else
-				PaintRow(CommDKP.DKPTable.Rows[i], true)
-			end
-			if CommDKP:IsSelf(core.WorkingTable[index].player) then
+			PaintRow(row, sel[d.key] == true)
+			if d.isSelf then
 				row.DKPInfo[2]:SetText("|cff00ff00"..row.DKPInfo[2]:GetText().."|r")
-				row.DKPInfo[3]:SetText("|cff00ff00"..CommDKP_round(core.WorkingTable[index].dkp, core.DB.modes.rounding).."|r")
-				CommDKP.DKPTable.Rows[i]:GetNormalTexture():SetAlpha(0.8)
+				row.DKPInfo[3]:SetText("|cff00ff00"..CommDKP_round(rec.dkp, rounding).."|r")
+				row:GetNormalTexture():SetAlpha(0.8)
 			end
-			if teamId then
-				PaintRosterRow(row, core.WorkingTable[index], standbySet[CurPlayer] == true)
-				row:SetScript("OnEnter", function(self)
-					CommDKP:ShowPlayerHistoryTooltip(self, CurPlayer)
-					ShowPromoteFor(self, CurPlayer)
-				end)
-				row:SetScript("OnLeave", LeaveRosterRow)
-			else
-				ClearRosterRow(row)
-				CommDKP.DKPTable.Rows[i]:SetScript("OnEnter", function(self)
-					CommDKP:ShowPlayerHistoryTooltip(self, CurPlayer)       -- AD-24.2.5 (BR-17.1): shared helper
-				end)
-				CommDKP.DKPTable.Rows[i]:SetScript("OnLeave", function()
-					GameTooltip:Hide()
-				end)
-			end
+			if teamId then PaintRosterRow(row, rec, standbySet[rec.player] == true) else ClearRosterRow(row) end
 		else
 			row:Hide()
+			row.player = nil                                     -- AD-62 §5.4
 		end
 	end
 
-	if #core.WorkingTable == 0 then  		-- Displays "No Entries Returned" if the result of filter combinations yields an empty table
-		--CommDKP_RestoreFilterOptions()
-		ClearRosterRow(CommDKP.DKPTable.Rows[1])
-		CommDKP.DKPTable.Rows[1].DKPInfo[1].rowCounter:SetText("")
-		CommDKP.DKPTable.Rows[1].DKPInfo[1]:SetText("")
-		CommDKP.DKPTable.Rows[1].DKPInfo[2]:SetText("|cffff6060"..L["NOENTRIESRETURNED"].."|r")
-		CommDKP.DKPTable.Rows[1].DKPInfo[3]:SetText("")
-		CommDKP.DKPTable.Rows[1].DKPInfo[3].adjusted:SetText("")
-		CommDKP.DKPTable.Rows[1].DKPInfo[3].adjustedArrow:SetTexture(nil)
-		local rr = CommDKP.DKPTable.Rows[1].DKPInfo[3].rollrange; if rr then rr:SetText(""); rr:Hide() end
-		CommDKP.DKPTable.Rows[1]:SetScript("OnEnter", nil)
-		CommDKP.DKPTable.Rows[1]:SetScript("OnMouseDown", function()
-			CommDKP_RestoreFilterOptions() 		-- restores filter selections to default on click.
-		end)
-		CommDKP.DKPTable.Rows[1]:SetScript("OnClick", function()
-			CommDKP_RestoreFilterOptions() 		-- restores filter selections to default on click.
-		end)
-		CommDKP.DKPTable.Rows[1]:Show()
+	if #wt == 0 then  		-- Displays "No Entries Returned" if the result of filter combinations yields an empty table
+		local row1 = Rows[1]
+		ClearRosterRow(row1)
+		row1.player = nil
+		row1.DKPInfo[1].rowCounter:SetText("")
+		row1.DKPInfo[1]:SetText("")
+		row1.DKPInfo[2]:SetText("|cffff6060"..L["NOENTRIESRETURNED"].."|r")
+		row1.DKPInfo[3]:SetText("")
+		row1.DKPInfo[3].adjusted:SetText("")
+		row1.DKPInfo[3].adjustedArrow:SetTexture(nil)
+		local rr = row1.DKPInfo[3].rollrange; if rr then rr:SetText(""); rr:Hide() end
+		row1:SetScript("OnEnter", nil)
+		row1:SetScript("OnMouseDown", Empty_OnClick)
+		row1:SetScript("OnClick", Empty_OnClick)
+		row1:Show()
 	else
-		CommDKP.DKPTable.Rows[1]:SetScript("OnMouseDown", function(self, button)
-			if button == "RightButton" then
-				RightClickMenu(self)
-			end
-		end)
-		CommDKP.DKPTable.Rows[1]:SetScript("OnClick", DKPTable_OnClick)
+		Rows[1]:SetScript("OnEnter", Row_OnEnter)
+		Rows[1]:SetScript("OnMouseDown", Row_OnMouseDown)
+		Rows[1]:SetScript("OnClick", DKPTable_OnClick)
 	end
 
 	CheckPromote(standbySet)
 
-	CommDKP.DKPTable.counter.t:SetText(#core.WorkingTable.." "..L["ENTRIESSHOWN"]);    -- updates "Entries Shown" at bottom of DKPTable
+	CommDKP.DKPTable.counter.t:SetText(#wt.." "..L["ENTRIESSHOWN"]);    -- updates "Entries Shown" at bottom of DKPTable
 
 	FauxScrollFrame_Update(CommDKP.DKPTable, numOptions, core.TableNumRows, core.TableRowHeight, nil, nil, nil, nil, nil, nil, true) -- alwaysShowScrollBar= true to stop frame from hiding
 end

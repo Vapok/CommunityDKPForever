@@ -1260,24 +1260,57 @@ function CommDKP:StartBidTimer(seconds, title, itemIcon)
   -- AD-42 §17 (D-38.16): saved position on UIParent, else centered
   CommDKP:PlaceSaved(CommDKP.BidTimer, core.DB.timerpos, { "CENTER", UIParent, "CENTER", 0, 0 })
 
+  local lastT10, tv                                              -- AD-63 §7: displayed tenth last painted, its value
   CommDKP.BidTimer:SetScript("OnUpdate", function(self, elapsed)
     timer = timer + elapsed
     Timer = timer;       -- stores external copy of timer for extending
-    timerText = CommDKP_round(duration - timer, 1)
-    if tonumber(timerText) > 60 then
-      timerMinute = math.floor(tonumber(timerText) / 60, 0);
-      modulo = tonumber(timerText) % 60;
-      if tonumber(modulo) < 10 then modulo = "0"..modulo end
-      CommDKP.BidTimer.timertext:SetText(timerMinute..":"..modulo)
-    else
-      CommDKP.BidTimer.timertext:SetText(timerText)
+    local t10 = math.floor((duration - timer) * 10 + 0.5)       -- once per frame (D-63.6); no string.format
+    if t10 ~= lastT10 then
+      lastT10, tv = t10, t10 / 10
+      timerText = tv
+      if tv > 60 then
+        timerMinute = math.floor(tv / 60, 0);
+        modulo = tv % 60;
+        if modulo < 10 then modulo = "0"..modulo end
+        CommDKP.BidTimer.timertext:SetText(timerMinute..":"..modulo)
+      else
+        CommDKP.BidTimer.timertext:SetText(timerText)
+      end
+      if tv == 10 and messageSent[1] == false then
+        if audioPlayed == false then
+              PlaySound(23639);
+            end
+        CommDKP:Print(L["TENSECONDSTOBID"])
+        messageSent[1] = true;
+      end
+      if tv == 5 and messageSent[2] == false then
+        CommDKP:Print("5")
+        messageSent[2] = true;
+      end
+      if tv == 4 and messageSent[3] == false then
+        CommDKP:Print("4")
+        messageSent[3] = true;
+      end
+      if tv == 3 and messageSent[4] == false then
+        CommDKP:Print("3")
+        messageSent[4] = true;
+      end
+      if tv == 2 and messageSent[5] == false then
+        CommDKP:Print("2")
+        messageSent[5] = true;
+      end
+      if tv == 1 and messageSent[6] == false then
+        CommDKP:Print("1")
+        messageSent[6] = true;
+      end
+      local p = core.BidProbe; if p then p.timerText = (p.timerText or 0) + 1 end
     end
     if duration >= 120 then
       expiring = 30;
     else
       expiring = 10;
     end
-    if tonumber(timerText) < expiring then
+    if tv < expiring then
       CommDKP.BidTimer:SetStatusBarColor(0.8, 0.1, 0, alpha)
       if alpha > 0 then
         alpha = alpha - 0.005
@@ -1286,34 +1319,6 @@ function CommDKP:StartBidTimer(seconds, title, itemIcon)
       end
     else
       CommDKP.BidTimer:SetStatusBarColor(0, 0.8, 0)
-    end
-
-    if tonumber(timerText) == 10 and messageSent[1] == false then
-      if audioPlayed == false then
-            PlaySound(23639);
-          end
-      CommDKP:Print(L["TENSECONDSTOBID"])
-      messageSent[1] = true;
-    end
-    if tonumber(timerText) == 5 and messageSent[2] == false then
-      CommDKP:Print("5")
-      messageSent[2] = true;
-    end
-    if tonumber(timerText) == 4 and messageSent[3] == false then
-      CommDKP:Print("4")
-      messageSent[3] = true;
-    end
-    if tonumber(timerText) == 3 and messageSent[4] == false then
-      CommDKP:Print("3")
-      messageSent[4] = true;
-    end
-    if tonumber(timerText) == 2 and messageSent[5] == false then
-      CommDKP:Print("2")
-      messageSent[5] = true;
-    end
-    if tonumber(timerText) == 1 and messageSent[6] == false then
-      CommDKP:Print("1")
-      messageSent[6] = true;
     end
     self:SetValue(timer)
     if timer >= duration then

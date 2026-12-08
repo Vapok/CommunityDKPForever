@@ -288,9 +288,11 @@ function PRM:MarkDirty(name)
 end
 
 function PRM:FlushDirty()
-	if core.UISuppressed then return end                   -- keep the marks for later
+	if core.UISuppressed or (core.UIBatchDepth or 0) > 0 then return end   -- keep the marks for later (AD-62 §7.2)
 	local dirty = self._dirty
 	self._dirty = {}
+	-- AD-62 (62C): FilterDKPTable already redraws the table and the roster, so the duplicates are dropped
+	if dirty.FilterDKPTable then dirty.DKPTable_Update, dirty.QueueRosterRedraw = nil, nil end
 	for _, entry in ipairs(FLUSH_ORDER) do
 		if dirty[entry[1]] and CommDKP[entry[1]] then Protected(entry[2]) end
 	end
@@ -339,10 +341,14 @@ function PRM:SwitchContext(newCtx, opts)
 	end
 
 	-- The switch is committed; a UI error must not leave it half done.
-	Protected(function() CommDKP:ApplyChatEventRegistrations() end)
-	Protected(function() CommDKP:SetCurrentTeam(toPRM and "0" or CommDKP:GetCurrentTeamIndex(), { noTalentSend = true }) end)
-	Protected(function() CommDKP:RefreshRoleGatedUI() end)
-	Protected(function() self:FlushDirty() end)
+	-- AD-62 §7.2: one batch, so the refreshes below coalesce into a single flush at the batch end
+	local run = CommDKP.RunUIBatch or function(_, fn) return fn() end
+	run(CommDKP, function()
+		Protected(function() CommDKP:ApplyChatEventRegistrations() end)
+		Protected(function() CommDKP:SetCurrentTeam(toPRM and "0" or CommDKP:GetCurrentTeamIndex(), { noTalentSend = true }) end)
+		Protected(function() CommDKP:RefreshRoleGatedUI() end)
+		Protected(function() self:FlushDirty() end)
+	end)
 	return true
 end
 
@@ -378,7 +384,7 @@ function PRM:InstallUISuppression()
 		local orig = CommDKP[name]
 		if type(orig) == "function" then
 			CommDKP[name] = function(addon, ...)
-				if core.UISuppressed then PRM:MarkDirty(name); return end
+				if core.UISuppressed or (core.UIBatchDepth or 0) > 0 then PRM:MarkDirty(name); return end
 				return orig(addon, ...)
 			end
 		end

@@ -551,8 +551,17 @@ function J:HeldVV()
 		if type(ch) == "table" then
 			local ve = type(st.vv) == "table" and st.vv[c]
 			local top = type(ve) == "table" and type(ve.s) == "number" and ve.s or 0
+			local base = top
 			while type(ch[top + 1]) == "table" do top = top + 1 end
-			if top > 0 and type(ch[top]) == "table" then out[c] = { s = top, h = ch[top].h } end
+			if top > 0 and type(ch[top]) == "table" then
+				out[c] = { s = top, h = ch[top].h }
+			elseif top > 0 and top == base then
+				-- AD-60 §18.3: compacted; the cut op was gc'd (<= floor.s), the vv head is the contiguous held head
+				local fl = st.floor and st.floor[c]
+				if type(fl) == "table" and type(fl.s) == "number" and fl.s >= top and type(ve.h) == "string" then
+					out[c] = { s = top, h = ve.h }
+				end
+			end
 		end
 	end
 	return out

@@ -24,6 +24,8 @@ E.C = {
 	REFILL_BYTES = 254, MAX_PAGE = 2400, MAX_OP = 2000, MAX_OP_LARGE = 24000, MAX_CTL = 254, MAX_INBOUND = 65536,
 	PAGE_BUDGET = 48, PAGE_BUDGET_WINDOW = 300,
 	CP_DELAY = 60, CP_INTERVAL = 600,
+	DIGEST_TTL = 600, DIGEST_JITTER = 8,        -- AD-59 §3.3 / §3.6
+	HEAD_PASS = 1, RECHECK_DEBOUNCE = 1,       -- AD-59 §5.2 / §4.3
 	HEARD_SECONDS = 600, SYNC_SECONDS = 15,
 	ATTEST_KEEP = 14 * 86400, QUARANTINE_KEEP = 14 * 86400, PREV_EPOCH_KEEP = 14 * 86400,
 	MAX_LOG_OPS = 5000, PRUNE_TO = 4000, MAX_QUARANTINE = 2000,
@@ -140,12 +142,14 @@ end
 ------------------------------------------------
 -- §14.3 envelope and receive
 ------------------------------------------------
+local ghKey, ghVal       -- AD-59 §5.1: one SHA-256 per guild key per session
 local function GuildHash()
 	local J = GS.Journal
 	local PRM = CommDKP.PRM
 	local gk = J and J.Key and J:Key()
 	if not (gk and PRM and PRM.Hash) then return nil end
-	return PRM.Hash.H32_SHA(gk)
+	if gk ~= ghKey then ghKey, ghVal = gk, PRM.Hash.H32_SHA(gk) end
+	return ghVal
 end
 
 function E:BuildEnvelope(k, d)
@@ -328,7 +332,13 @@ function E:AnnounceHead(reason)
 	local d = self:BuildHead()
 	if not d then return false end
 	Trace("gsync: HEAD (%s)", tostring(reason))
-	return self:Send("HEAD", d, "NORMAL")
+	local ok, why = self:Send("HEAD", d, "NORMAL")
+	-- AD-59 §5.3 (D-59.3): the login NEED rides the first successful login/reannounce HEAD, once per session
+	if ok and E.loginNeed and (reason == "login" or reason == "reannounce") then
+		E.loginNeed = nil
+		self:Send("NEED", { vv = HeldVV(), e = J():Get().epoch }, "NORMAL")
+	end
+	return ok, why
 end
 
 function E:ScheduleHead(reason)
@@ -352,14 +362,22 @@ function E:ScheduleCP()
 		E.cpTimer = nil
 		local j = J()
 		if not (IsMeOfficer() and j:Ready()) then E.cpTries = 0; return end
-		local dg = not CommDKP:IsMessagingRestricted() and j:LocalDigest() or nil
-		local ok = dg ~= nil and E:Send("CP", { vv = j:VV(), dg = dg, e = j:Get().epoch }, "BULK")
-		if ok then
-			E.lastCPAt, E.cpTries = GetTime(), 0
-		else
+		local function Rearm()
 			E.cpTries = (E.cpTries or 0) + 1
 			if E.cpTries <= 20 then E:ScheduleCP() else E.cpTries = 0 end
 		end
+		if CommDKP:IsMessagingRestricted() then return Rearm() end
+		local accepted = GS.Digest.Request(GS.GM(function(dg)      -- AD-59 §3.6: async digest
+			local j2 = J()
+			if not (IsMeOfficer() and j2:Ready()) then E.cpTries = 0; return end
+			if CommDKP:IsMessagingRestricted() then return Rearm() end
+			if E:Send("CP", { vv = j2:VV(), dg = dg, e = j2:Get().epoch }, "BULK") then
+				E.lastCPAt, E.cpTries = GetTime(), 0
+			else
+				Rearm()
+			end
+		end))
+		if not accepted then Rearm() end
 	end)
 end
 
@@ -443,6 +461,7 @@ end
 function E:FireNeed(token)
 	if token ~= self.needToken then return end
 	self.needTimer = nil
+	if (self.ingestPending or 0) > 0 then return self:ScheduleNeed() end      -- AD-59 §4.2: ops already queued
 	local j = J()
 	if not j:Ready() then return end
 	local missing, want = self:Missing()
@@ -494,11 +513,11 @@ end
 -- 14.6 responder election and paging
 ------------------------------------------------
 -- plan{c = their start s}, gap{c = floor}|nil, any
-local function BuildPlan(theirVV)
+local function BuildPlan(theirVV, mineVV)
 	local j = J()
 	local st = j:Get()
 	local plan, gap, any = {}, nil, false
-	for c, e in pairs(j:VV()) do
+	for c, e in pairs(mineVV or j:VV()) do
 		local from = theirVV[c] and theirVV[c].s or 0
 		if e.s > from then
 			plan[c] = from
@@ -672,44 +691,129 @@ end
 ------------------------------------------------
 local MAX_OPS_PER_MSG = 400
 
-local function Ingest(list, sender)
+E.inQ, E.inHead, E.inTail, E.ingestPending = E.inQ or {}, E.inHead or 1, E.inTail or 0, E.ingestPending or 0
+
+local function SliceExpired(deadline)
+	return deadline ~= nil and deadline ~= math.huge and CommDKP.Slice_Expired ~= nil and CommDKP:Slice_Expired(deadline) or false
+end
+
+-- One queued entry (AD-59 §4.2): the exact pre-AD-59 per-op body. Fast path (held quarantined, same h) skips Validate/OpHash.
+local function ProcessEntry(e, gk)
 	local j, tr = J(), Tr()
 	local st = j:Get()
-	if not (st and j:Ready()) or type(list) ~= "table" then return end
-	local gk = j:Key()
-	local verified, seen = {}, {}
-	local function addVerified(op)
-		local key = op.c .. SEP .. op.s
-		if not seen[key] then seen[key] = true; verified[#verified + 1] = op end
+	local grp, sender = e.grp, e.sender
+	if not st then return end
+	local op = e.op
+	if op then
+		if not (j.Validate(op) and op.h == j.OpHash(gk, op)) then return end
+	else
+		op = e.held
 	end
+	local function addVerified(o)
+		local key = o.c .. SEP .. o.s
+		if not grp.seen[key] then grp.seen[key] = true; grp.verified[#grp.verified + 1] = o end
+	end
+	local verdict, why = tr:Classify(op, sender)
+	if verdict == "verified" or verdict == "quarantine" then
+		if verdict == "verified" and why == "L2" then      -- the anchored path vouches for quarantined predecessors
+			for _, p in ipairs(tr:Anchored(op) or {}) do
+				if p ~= op and st.q[p.c .. SEP .. p.s] ~= nil then
+					st.q[p.c .. SEP .. p.s] = nil
+					addVerified(p)
+				end
+			end
+		end
+		local held = type(st.log[op.c]) == "table" and st.log[op.c][op.s] ~= nil
+		if verdict == "quarantine" and not held and j:QCount() >= C.MAX_QUARANTINE then
+			if not E.quarantineFullTraced then       -- R-46R-1 B-2: keep the earliest, drop the rest
+				E.quarantineFullTraced = true
+				if E.Trace then E:Trace("quarantine full (" .. C.MAX_QUARANTINE .. "): dropping new quarantined ops") end
+			end
+		elseif Put(op, verdict) ~= false then
+			grp.touched = true
+			if verdict == "verified" then j:Observe(op.L); addVerified(op) end
+		end
+	end
+end
+
+local function FinishGroup(grp)
+	local A = GS.Adapter
+	if #grp.verified > 0 and A and A.ApplyVerified then A:ApplyVerified(grp.verified) end      -- one call per message
+	if grp.touched then local t = Tr(); if t and t.RequestRecheck then t:RequestRecheck() end end
+end
+
+local function IngestStep(job, deadline)
+	local gk = J():Key()
+	local did = 0
+	local P = GS.Apply
+	while E.inHead <= E.inTail do
+		local e = E.inQ[E.inHead]
+		if did > 0 and P and P.IsLargeUnit and P.IsLargeUnit(e.op or e.held) then return false end   -- large unit: fresh tick
+		E.inQ[E.inHead] = nil
+		E.inHead = E.inHead + 1
+		E.ingestPending = E.inTail - E.inHead + 1
+		did = did + 1
+		local ok, err = pcall(ProcessEntry, e, gk)
+		if not ok then Trace("gsync: ingest entry failed: %s", tostring(err)) end
+		local grp = e.grp
+		grp.left = grp.left - 1
+		if grp.left <= 0 then
+			local ok2, err2 = pcall(grp.done, grp)
+			if not ok2 then Trace("gsync: ingest done failed: %s", tostring(err2)) end
+		end
+		if SliceExpired(deadline) then return false end
+	end
+	E.inQ, E.inHead, E.inTail, E.ingestPending = {}, 1, 0, 0
+	return true
+end
+
+-- grp = { done = fn(grp) } supplied by the handler. Ingest fills verified/seen/touched/left (AD-59 §4.1-4.2).
+local function Ingest(list, sender, grp)
+	local j = J()
+	local st = j:Get()
+	grp.verified, grp.seen, grp.touched, grp.left = {}, {}, false, 0
+	if not (st and j:Ready()) or type(list) ~= "table" then return grp.done(grp) end
+	local enq, n = {}, 0
 	for i, op in ipairs(list) do
 		if i > MAX_OPS_PER_MSG then break end
-		if type(op) == "table" and j.Validate(op) and op.h == j.OpHash(gk, op) then
-			local verdict, why = tr:Classify(op, sender)
-			if verdict == "verified" or verdict == "quarantine" then
-				if verdict == "verified" and why == "L2" then      -- the anchored path vouches for quarantined predecessors
-					for _, p in ipairs(tr:Anchored(op) or {}) do
-						if p ~= op and st.q[p.c .. SEP .. p.s] ~= nil then
-							st.q[p.c .. SEP .. p.s] = nil
-							addVerified(p)
-						end
-					end
+		if type(op) == "table" and type(op.c) == "string" and IsInt(op.s) and IsHex16(op.h) then
+			local key = op.c .. SEP .. op.s
+			local fl = st.floor[op.c]
+			local ek = key .. "|" .. op.h
+			if (type(fl) == "table" and type(fl.s) == "number" and op.s <= fl.s) or enq[ek] then
+				-- skip: below the pruning floor (Put refuses) or an identical (c, s, h) already queued in this message
+			else
+				local ch = st.log[op.c]
+				local have = type(ch) == "table" and ch[op.s]
+				local entry
+				if type(have) == "table" and have.h == op.h then
+					if st.q[key] ~= nil then entry = { held = have, sender = sender, grp = grp } end   -- fast path
+				else
+					entry = { op = op, sender = sender, grp = grp }                                     -- slow path
 				end
-				local held = type(st.log[op.c]) == "table" and st.log[op.c][op.s] ~= nil
-				if verdict == "quarantine" and not held and j:QCount() >= C.MAX_QUARANTINE then
-					if not E.quarantineFullTraced then       -- R-46R-1 B-2: keep the earliest, drop the rest
-						E.quarantineFullTraced = true
-						if E.Trace then E:Trace("quarantine full (" .. C.MAX_QUARANTINE .. "): dropping new quarantined ops") end
-					end
-				elseif Put(op, verdict) ~= false then
-					if verdict == "verified" then j:Observe(op.L); addVerified(op) end
+				if entry then
+					enq[ek] = true
+					n = n + 1
+					E.inTail = E.inTail + 1
+					E.inQ[E.inTail] = entry
 				end
 			end
 		end
 	end
-	tr:Recheck()      -- hands whatever it releases from quarantine to the Adapter itself
-	local A = GS.Adapter
-	if #verified > 0 and A and A.ApplyVerified then A:ApplyVerified(verified) end
+	if n == 0 then return grp.done(grp) end
+	grp.left = n
+	E.ingestPending = E.inTail - E.inHead + 1
+	if CommDKP.Slice_Run then
+		CommDKP:Slice_Run("gsync.ingest", GS.GM(IngestStep), {
+			immediate = true,
+			onError = function(_, err)
+				E.inQ, E.inHead, E.inTail, E.ingestPending = {}, 1, 0, 0
+				Trace("gsync: ingest job failed: %s", tostring(err))
+			end,
+		})
+	else
+		IngestStep(nil, math.huge)
+	end
 end
 
 E.H.HEAD = function(self, d, sender)
@@ -723,20 +827,54 @@ E.H.HEAD = function(self, d, sender)
 		self.officerHeads[sender] = { at = GetTime(), vv = vv }
 	end
 	AddHint(sender, vv, d.e, officer)
-	local plan, _, any = BuildPlan(vv)
-	if any then
-		self:ConsiderServe(sender, vv)
-		if IsMeOfficer() and not self.replyTimer then          -- officer reply-HEAD, cancelled by an overheard cover
+	self.headPend[sender] = { vv = vv, officer = officer }
+	self:ScheduleHeadPass()
+end
+
+-- AD-59 §5.2: per-message bookkeeping above is synchronous; serving/reply/CheckBehind run in one coalesced pass (<= 1/s).
+E.headPend = E.headPend or {}
+
+function E:ScheduleHeadPass()
+	if self.headPassTimer then return end
+	self.headPassTimer = true
+	local wait = math.max(0, C.HEAD_PASS - (GetTime() - (self.lastHeadPass or -1000)))
+	After(wait, function() E.headPassTimer = nil; E:RunHeadPass() end)
+end
+
+function E:RunHeadPass()
+	self.lastHeadPass = GetTime()
+	local pend = self.headPend
+	self.headPend = {}
+	local j = J()
+	if j:Ready() and IsMeOfficer() then      -- members never serve on HEAD (they serve on NEED only)
+		local mine = j:VV()
+		local senders = {}
+		for who in pairs(pend) do senders[#senders + 1] = who end
+		table.sort(senders)
+		local plan, anyPlan = {}, false
+		for _, who in ipairs(senders) do
+			local h = pend[who]
+			local p, _, any = BuildPlan(h.vv, mine)
+			if any then
+				self:ConsiderServe(who, h.vv)
+				for c, from in pairs(p) do
+					if plan[c] == nil or from < plan[c] then plan[c] = from end
+				end
+				anyPlan = true
+			end
+		end
+		if anyPlan and not self.replyTimer then          -- officer reply-HEAD, cancelled by an overheard cover
 			self.replyTimer = true
 			local since = GetTime()
 			After(1 + random() * 2, function()
 				E.replyTimer = nil
-				local mine = J():VV()
+				if CommDKP:IsMessagingRestricted() then E.reannounce = true; return end
+				local mine2 = J():VV()
 				for _, h in pairs(E.officerHeads) do
 					if h.at >= since then
 						local covers = true
 						for c in pairs(plan) do
-							if (h.vv[c] and h.vv[c].s or 0) < (mine[c] and mine[c].s or 0) then covers = false; break end
+							if (h.vv[c] and h.vv[c].s or 0) < (mine2[c] and mine2[c].s or 0) then covers = false; break end
 						end
 						if covers then return end
 					end
@@ -784,8 +922,10 @@ end
 
 E.H.OP = function(self, d, sender)
 	if type(d) ~= "table" or type(d.op) ~= "table" then return end
-	Ingest({ d.op }, sender)
-	self:CheckBehind()
+	Ingest({ d.op }, sender, { done = function(grp)
+		FinishGroup(grp)
+		E:CheckBehind()
+	end })
 end
 
 E.H.BATCH = function(self, d, sender)
@@ -803,18 +943,20 @@ E.H.BATCH = function(self, d, sender)
 	end
 	local p = self.pending
 	if p and Covered(p.start, p.createdAt) then self.pending = nil end      -- coverage cancel
-	Ingest(d.ops, sender)
-	if type(d.gap) == "table" then
-		local held = HeldVV()
-		for c, f in pairs(d.gap) do
-			if type(c) == "string" and type(f) == "table" and IsInt(f.s) and (held[c] and held[c].s or 0) < f.s then
-				SetDiverged("gap", sender)
-				break
+	Ingest(d.ops, sender, { done = function(grp)
+		FinishGroup(grp)
+		if type(d.gap) == "table" then      -- deferred: must see the ingested ops (no false "gap")
+			local held = HeldVV()
+			for c, f in pairs(d.gap) do
+				if type(c) == "string" and type(f) == "table" and IsInt(f.s) and (held[c] and held[c].s or 0) < f.s then
+					SetDiverged("gap", sender)
+					break
+				end
 			end
 		end
-	end
-	if self.watching then self:ArmRetry() end
-	self:CheckBehind()
+		if E.watching then E:ArmRetry() end
+		E:CheckBehind()
+	end })
 end
 
 E.H.CP = function(self, d, sender)
@@ -836,7 +978,8 @@ function E:State()
 	local now = GetTime()
 	local A = GS.Adapter
 	if now - self.lastNeedAt <= C.SYNC_SECONDS or now - self.lastPageAt <= C.SYNC_SECONDS
-		or (A and type(A.applyPending) == "number" and A.applyPending > 0) then
+		or (A and type(A.applyPending) == "number" and A.applyPending > 0)
+		or (self.ingestPending or 0) > 0 then
 		return { state = "syncing" }
 	end
 	if next(st.q) ~= nil then return { state = "unverified" } end
@@ -871,6 +1014,7 @@ if CreateFrame and not E.frame then
 		if event == "PLAYER_ENTERING_WORLD" then
 			if E.started then return end
 			E.started = true
+			E.loginNeed = true
 			After(C.HEAD_LOGIN_DELAY, function() E:AnnounceHead("login") end)
 			After(C.HEAD_INTERVAL_OFFICER, OfficerTick)
 			After(60, function() if J():Ready() then J():Prune() end end)

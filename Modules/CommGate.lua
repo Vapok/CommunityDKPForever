@@ -16,7 +16,11 @@ local CommDKP = core.CommDKP;
 
 local Sync = CommDKP.Sync
 local rawSend = Sync.SendCommMessage
-local deferred = {}            -- FIFO of { prefix, text, distribution, target, prio, cb, cbArg }
+-- AD-59 §6: FIFO ring { prefix, text, distribution, target, prio, cb, cbArg, teamKey } with head/tail
+-- indexes, a live count and a collapse-key map (no scan, no table.remove).
+local deferred, dHead, dTail, live = {}, 1, 0, 0
+local byKey = {}               -- collapse key -> latest unsent snapshot entry
+local draining = false         -- a sliced flush is in progress: new sends go behind the queue (I-59.6)
 local flushTicker
 local FLUSH_INTERVAL = 2
 
@@ -56,8 +60,9 @@ function CommDKP:IsMessagingRestricted()
   return core.InEncounter == true
 end
 
-local function SameTarget(a, b)
-  return a == b or (type(a) == "string" and type(b) == "string" and a:lower() == b:lower())
+local function CollapseKey(prefix, distribution, target, teamKey)
+  local t = type(target) == "string" and target:lower() or ""   -- at most 1 lower per Defer
+  return prefix .. "\31" .. tostring(distribution) .. "\31" .. t .. "\31" .. tostring(teamKey)
 end
 
 local function StopTicker()
@@ -67,58 +72,101 @@ local function StopTicker()
   end
 end
 
-local function Flush()
-  if #deferred == 0 then
+local Flush
+
+local function StartTicker()
+  if not flushTicker and C_Timer and C_Timer.NewTicker then
+    flushTicker = C_Timer.NewTicker(FLUSH_INTERVAL, function() Flush() end)
+  end
+end
+
+local function ResetQueue()
+  deferred, dHead, dTail, live = {}, 1, 0, 0
+  byKey = {}
+end
+
+-- Drains FIFO until empty, restricted (pause) or the slice deadline expires.
+local function FlushStep(job, deadline)
+  while dHead <= dTail do
+    if CommDKP:IsMessagingRestricted() then
+      draining = false
+      StartTicker()
+      return true            -- pause: remaining entries stay queued
+    end
+    local e = deferred[dHead]
+    deferred[dHead] = nil
+    dHead = dHead + 1
+    if e and not e.dead then
+      live = live - 1
+      if e.key and byKey[e.key] == e then byKey[e.key] = nil end
+      local ok, err = pcall(rawSend, Sync, e[1], e[2], e[3], e[4], e[5], e[6], e[7])
+      if not ok then geterrorhandler()(err) end
+    end
+    if dHead <= dTail and CommDKP.Slice_Expired and CommDKP:Slice_Expired(deadline) then
+      return false
+    end
+  end
+  ResetQueue()
+  return true
+end
+
+Flush = function()
+  if draining then return end
+  if live <= 0 then
+    ResetQueue()
     StopTicker()
     return
   end
   if CommDKP:IsMessagingRestricted() then return end
   StopTicker()
-  -- Swap the queue out first so a send that re-enters the gate can't loop on this list.
-  local queue = deferred
-  deferred = {}
-  for i = 1, #queue do
-    local e = queue[i]
-    local ok, err = pcall(rawSend, Sync, e[1], e[2], e[3], e[4], e[5], e[6], e[7])
-    if not ok then geterrorhandler()(err) end
+  draining = true
+  if type(CommDKP.Slice_Run) == "function" then
+    CommDKP:Slice_Run("commgate.flush", FlushStep, {
+      immediate = true,
+      onDone = function() draining = false end,
+      onError = function() draining = false; StartTicker() end,
+    })
+  else
+    FlushStep(nil, math.huge)
+    draining = false
   end
-end
-
-local function StartTicker()
-  if not flushTicker and C_Timer and C_Timer.NewTicker then
-    flushTicker = C_Timer.NewTicker(FLUSH_INTERVAL, Flush)
-  end
-end
-
--- AD-5.1 change C: a collapsed entry is never sent, so report it to its AceComm progress callback as
--- finished (bytesSent == bytesTotal) or broadcast progress state would stay visible forever.
-local function DropDeferred(i)
-  local e = deferred[i]
-  if e[6] then
-    local ok, err = pcall(e[6], e[7], 0, 0)
-    if not ok then geterrorhandler()(err) end
-  end
-  table.remove(deferred, i)
 end
 
 local function Defer(prefix, text, distribution, target, prio, cb, cbArg)
   -- AD-5.1 change B: team key stamped by CommDKP.Sync:SendData. Raw SendCommMessage calls carry no
   -- stamp and are never collapsed (fail safe).
   local teamKey = Sync._gateTeamKey
+  local e = { prefix, text, distribution, target, prio, cb, cbArg, teamKey }
   if SNAPSHOT_PREFIXES[prefix] and teamKey then
-    for i = #deferred, 1, -1 do
-      local e = deferred[i]
-      if e[1] == prefix and e[3] == distribution and SameTarget(e[4], target) and e[8] == teamKey then
-        DropDeferred(i)
+    local k = CollapseKey(prefix, distribution, target, teamKey)
+    local old = byKey[k]
+    if old and not old.dead then
+      old.dead = true
+      live = live - 1
+      -- AD-5.1 change C: a collapsed entry is never sent; report it finished so progress UI clears.
+      if old[6] then
+        local ok, err = pcall(old[6], old[7], 0, 0)
+        if not ok then geterrorhandler()(err) end
       end
     end
+    byKey[k] = e
+    e.key = k
   end
-  deferred[#deferred + 1] = { prefix, text, distribution, target, prio, cb, cbArg, teamKey }
+  dTail = dTail + 1
+  deferred[dTail] = e
+  live = live + 1
   StartTicker()
 end
 
 local function GatedSendCommMessage(self, prefix, text, distribution, target, prio, cb, cbArg)
-  if CommDKP:IsMessagingRestricted() then
+  if CommDKP:IsMessagingRestricted() or draining then
+    if draining and not (CommDKP.Slice_IsRunning and CommDKP:Slice_IsRunning("commgate.flush")) then
+      -- error path: the job died without clearing the flag; recover and fall through to a normal flush
+      draining = false
+      Defer(prefix, text, distribution, target, prio, cb, cbArg)
+      Flush()
+      return
+    end
     Defer(prefix, text, distribution, target, prio, cb, cbArg)
     return
   end
@@ -136,7 +184,7 @@ end
 InstallGate()
 
 function CommDKP:GetDeferredCommCount()
-  return #deferred
+  return live
 end
 
 -- CDKP-006 F6-a (AD-7.1): lets /dkp test confirm the wrapper is still in place.
@@ -156,6 +204,6 @@ gate:SetScript("OnEvent", function(self, event)
     InstallGate()   -- all non-LoD addons (and any newer AceComm) have loaded by now
     return
   end
-  if #deferred == 0 then return end
+  if live <= 0 then return end
   C_Timer.After(0, Flush)
 end)

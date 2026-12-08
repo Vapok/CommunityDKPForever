@@ -504,42 +504,10 @@ function J:SetLWW(group, op, v)
 	st.lww[group] = e
 end
 
--- rowsByTeam[team] = array of { player, H(dkp), H(gained), H(spent) } sorted by player (byte order).
-function J.Digest(gk, rowsByTeam)
-	local H = CommDKP.PRM.Hash
-	local dg = {}
-	for team, rows in pairs(rowsByTeam) do
-		dg[team] = H.H64(gk .. "|D|" .. team .. "|" .. H.CanonicalEncode(rows))
-	end
-	return dg
-end
-
-local function Hundredths(v)
-	return floor((tonumber(v) or 0) * 100 + 0.5)
-end
-
+-- AD-59 §3.7: v2 digest (uncached, synchronous). Tests/diagnostics only; production callers use GS.Digest.Request.
 function J:LocalDigest()
 	if InCombatLockdown and InCombatLockdown() then return nil end
-	local gk = self:Key()
-	if not gk then return nil end
-	return GS.GM(function()
-		local rowsByTeam = {}
-		for _, team in ipairs(CommDKP:GetGuildTeamList()) do
-			local idx = tostring(team[1])
-			local rows = {}
-			local tbl = CommDKP:GetTable(CommDKP_DKPTable, true, idx)
-			if type(tbl) == "table" then
-				for _, r in ipairs(tbl) do
-					if type(r) == "table" and type(r.player) == "string" then
-						rows[#rows + 1] = { r.player, Hundredths(r.dkp), Hundredths(r.lifetime_gained), Hundredths(r.lifetime_spent) }
-					end
-				end
-			end
-			table.sort(rows, function(a, b) return a[1] < b[1] end)
-			rowsByTeam[idx] = rows
-		end
-		return J.Digest(gk, rowsByTeam)
-	end)()
+	return GS.Digest.ComputeAllSync()
 end
 
 

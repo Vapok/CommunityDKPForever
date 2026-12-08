@@ -1535,42 +1535,7 @@ function CommDKP:StatusVerify_Update()
 		end
 
 		core.OOD = false
-
-		local missing = {}
-
-		if (CommDKP:GetTable(CommDKP_Loot, true, CommDKP:GetCurrentTeamIndex()).seed and strfind(CommDKP:GetTable(CommDKP_Loot, true, CommDKP:GetCurrentTeamIndex()).seed, "-")) or
-		   (CommDKP:GetTable(CommDKP_DKPHistory, true, CommDKP:GetCurrentTeamIndex()).seed and strfind(CommDKP:GetTable(CommDKP_DKPHistory, true, CommDKP:GetCurrentTeamIndex()).seed, "-"))
-		then
-
-			local search_dkp = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true, CommDKP:GetCurrentTeamIndex()), CommDKP:GetTable(CommDKP_DKPHistory, true, CommDKP:GetCurrentTeamIndex()).seed, "index")
-			local search_loot = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true, CommDKP:GetCurrentTeamIndex()), CommDKP:GetTable(CommDKP_Loot, true, CommDKP:GetCurrentTeamIndex()).seed, "index")
-			local dSeed = CommDKP:GetTable(CommDKP_DKPHistory, true, CommDKP:GetCurrentTeamIndex()).seed   -- AD-35.2.2 (F-35.1)
-			local lSeed = CommDKP:GetTable(CommDKP_Loot, true, CommDKP:GetCurrentTeamIndex()).seed
-
-			if not search_dkp and type(dSeed) == "string" then
-				core.OOD = true
-				local officer1, date1 = strsplit("-", dSeed)
-				local d1 = tonumber(date1)                                         -- AD-36.4.2 (BR-28.12, CM-07): R-SEED
-				if not d1 or d1 < (time() - 1209600) or not CommDKP:ValidateSender(officer1) then   -- malformed / > 2 weeks / not an officer: ignored
-					core.OOD = false
-				else
-					missing[officer1] = date("%m/%d/%y %H:%M:%S", d1)		-- if both missing seeds identify the same officer, it'll only list once
-				end
-			end
-			
-			if not search_loot and not core.OOD and type(lSeed) == "string" then
-				core.OOD = true
-				local officer2, date2 = strsplit("-", lSeed)
-				local d2 = tonumber(date2)                                         -- AD-36.4.2 (BR-28.12, CM-07): R-SEED
-				if not d2 or d2 < (time() - 1209600) or not CommDKP:ValidateSender(officer2) then   -- malformed / > 2 weeks / not an officer: ignored
-					core.OOD = false
-				else
-					missing[officer2] = date("%m/%d/%y %H:%M:%S", d2)
-				end
-			end
-		end
-
-		core.GuildMissingOfficers = missing
+		core.GuildMissingOfficers = {}      -- AD-57 §3.7: legacy .seed scan removed
 		if not core.OOD then
 			if canPaint then CommDKP:PaintGuildPip() end
 
@@ -1832,12 +1797,6 @@ function CommDKP:SendTalentsAndRole(opts)
 			end
 		end
 
-		-- (4) CDKProfileSend is always the first message of the burst (BR-18.1, F4); retries skip it.
-		if not (opts and opts.talentsOnly) then
-			CommDKP.Sync:SendData("CDKProfileSend", profile)
-			sent = true
-		end
-
 		-- (5) Talent read + AD-26.3.2 retry / fallback (BR-18.6).
 		local talBuild, talRole = CommDKP:GetPlayerTalentSummary()
 		if not talBuild then
@@ -1876,8 +1835,6 @@ function CommDKP:SendTalentsAndRole(opts)
 			end
 			core.LastTalBuildSent = talBuild
 			core.LastTalRoleSent = talRole                                -- AD-26.3.1: self overlay for BuildKnownMetaIndex
-			CommDKP.Sync:SendData("CommDKPTalents", talBuild)
-			CommDKP.Sync:SendData("CommDKPRoles", talRole)
 			if CommDKP.UIConfig and CommDKP.UIConfig:IsShown() then
 				if CommDKP.FilterDKPTable then CommDKP:FilterDKPTable(core.currentSort, "reset")
 				elseif CommDKP.DKPTable_Update then CommDKP:DKPTable_Update() end
@@ -1892,6 +1849,13 @@ function CommDKP:SendTalentsAndRole(opts)
 		if sent then
 			core.TalentSend = core.TalentSend or {}
 			core.TalentSend.lastSentAt = now
+		end
+
+		-- AD-57 §3.5: Guild Mode meta rides one GSync META (replaces CDKProfileSend/Talents/Roles).
+		if IsInGuild() then
+			local E = CommDKP.GuildSync and CommDKP.GuildSync.Engine
+			local _, cls = UnitClass("player")
+			if E and E.SendMeta then E:SendMeta({ p = me, v = core.SemVer, c = cls, s = talBuild or core.LastTalBuildSent, r = talRole or core.LastTalRoleSent }) end
 		end
 
 		-- AD-53 D-53.7(a): Community Teams own-row write + debounced RAID/PARTY announce (PRM.Meta). Never sends inline.
@@ -2271,21 +2235,12 @@ end
 -- seed SENDER per 60 s (map pruned on every seed, so it never outgrows the live seed senders). Toggle: skipped within
 -- 300 s of the last pair. A request already covered by a later send is dropped; otherwise a timer that fires inside the
 -- 10 s window is POSTPONED to the end of the window (BR-18.10 kept: <= 1 pair / 10 s). Re-arms (2 s, max 10) before init.
-function CommDKP:QueueTalentSend(reason, delay, senderKey)
-	local MIN_INTERVAL, SEED_COOLDOWN, MAX_POSTPONES = 10, 60, 6
+function CommDKP:QueueTalentSend(reason, delay)
+	local MIN_INTERVAL, MAX_POSTPONES = 10, 6
 	core.TalentSend = core.TalentSend or {}
 	local st = core.TalentSend
 	local now = (type(GetTime) == "function" and GetTime()) or 0
-	if reason == "seed" then
-		st.lastSeedBySender = st.lastSeedBySender or {}
-		for k, at in pairs(st.lastSeedBySender) do
-			if now - at >= SEED_COOLDOWN then st.lastSeedBySender[k] = nil end
-		end
-		local key = (type(senderKey) == "string" and senderKey ~= "") and senderKey or "?"
-		if st.lastSeedBySender[key] then return false end
-		st.lastSeedBySender[key] = now
-		delay = 1 + math.random() * 14
-	elseif reason == "toggle" then
+	if reason == "toggle" then
 		if st.lastPairAt and now - st.lastPairAt < 300 then return false end
 	end
 	delay = delay or 2
@@ -2301,7 +2256,7 @@ function CommDKP:QueueTalentSend(reason, delay, senderKey)
 		st.pendingDue = nil
 		-- AD-31.6 F-1: re-queues never re-run the seed (per-sender cooldown + jitter) or toggle (300 s) gates; those were
 		-- decided when the request was accepted.
-		local again = (reason == "seed" or reason == "toggle") and "requeue" or reason
+		local again = (reason == "toggle") and "requeue" or reason
 		local reqAt = st.pendingRequestedAt
 		if not core.Initialized then
 			st.rearm = (st.rearm or 0) + 1
@@ -2346,7 +2301,7 @@ end
 -- AD-30.1.7 (BR-22.1): session-only comm trace. core.CommTrace is never read from or written to SavedVariables.
 function CommDKP:ToggleCommTrace()
 	core.CommTrace = not core.CommTrace
-	CommDKP:PrintAlways("Comm trace " .. (core.CommTrace and "ON" or "OFF") .. " (this session only): CDKProfileSend, CommDKPTalents, CommDKPRoles, CommDKPSeed, CDKPF-Raid META.")
+	CommDKP:PrintAlways("Comm trace " .. (core.CommTrace and "ON" or "OFF") .. " (this session only): CDKPF-GSync META, CDKPF-Raid META.")
 end
 
 function CommDKP:CommTrace(fmt, ...)

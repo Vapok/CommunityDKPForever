@@ -274,6 +274,19 @@ function Tracker.DEBase(sec, itemKey)
 	end)) or 0
 end
 
+-- AD-54 A-2: mirror CommDKP.BidAck onto the matching open ACTIVE row of the same context (itemKey + context key).
+function Tracker.SyncAck()
+	local s = LD.session
+	if not s then return end
+	local BA = CommDKP.BidAck
+	local ack = BA and BA.Get and BA:Get() or nil
+	local match = ack and function(sec)
+		local k = CtxKey((CtxResolve(sec)))
+		return k == ack.cid or (k == "~" and ack.cid == "g")
+	end
+	if Model.SetAck(s, ack, match) then RefreshWindow() end
+end
+
 function Tracker.OnBidStart(title)
 	local s = LD.session
 	if not s or type(title) ~= "string" or IsSecret(title) then return end
@@ -282,6 +295,7 @@ function Tracker.OnBidStart(title)
 	local _, sec = Model.FindPending(s, key)
 	local deBase = Tracker.DEBase(sec, key)
 	Model.OnBidStart(s, key, Now(), deBase)
+	Tracker.SyncAck()                                        -- AD-54: an ack that arrived before the row turned active
 	Tracker.StartTicker()                                    -- R-48.7: always, even for an unlisted/external auction (busy poll)
 	RefreshWindow()
 end

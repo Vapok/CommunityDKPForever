@@ -405,7 +405,7 @@ function CommDKP:CopyProfileToTeam(row, team)
 	end
 end
 
-function CommDKP:AddEntitiesToDKPTable(entities, team)
+function CommDKP:AddEntitiesToDKPTable(entities, team, opts)
 	if CommDKP:PRMDenies("roster.edit") then return end
 	team = team or CommDKP:GetCurrentTeamIndex();
 	local FlagRecovery = false		-- AD-56 §2.2: function local, never a global
@@ -417,6 +417,8 @@ function CommDKP:AddEntitiesToDKPTable(entities, team)
 	local curTime = time()
 	local metaIndex = CommDKP:BuildKnownMetaIndex()			-- AD-26.4.2 P4
 	local addedSelf = false
+	local quiet = opts and opts.quiet and true or false		-- AD-58 D-58.3: Guild Sync direct apply defers UI refresh to FlushRefresh
+	local qdirty = quiet and opts.dirty or nil
 
 	for i=1, #entities do
 		if type(entities[i]) == "table" then
@@ -444,7 +446,11 @@ function CommDKP:AddEntitiesToDKPTable(entities, team)
 				if CommDKP:IsPlaceholderMeta("spec", row.spec) and not CommDKP:IsPlaceholderMeta("spec", profile.spec) then row.spec = profile.spec end
 				if CommDKP:IsPlaceholderMeta("role", row.role) and not CommDKP:IsPlaceholderMeta("role", profile.role) then row.role = profile.role end
 				if CommDKP:IsPlaceholderMeta("version", row.version) and not CommDKP:IsPlaceholderMeta("version", profile.version) then row.version = profile.version end
-				CommDKP:QueueRosterRedraw()
+				if quiet then
+					if qdirty then qdirty.roster = true end
+				else
+					CommDKP:QueueRosterRedraw()
+				end
 			end
 		else
 	
@@ -471,17 +477,23 @@ function CommDKP:AddEntitiesToDKPTable(entities, team)
 	if addedSelf then CommDKP:QueueTalentSend("added") end		-- AD-26.4.2 P4: BR-18.4(a)
 
 	if numPlayers > 0  then
-		CommDKP:FilterDKPTable(core.currentSort, "reset")
+		if quiet then
+			if qdirty then qdirty.roster = true; qdirty.classGraph = true end
+		else
+			CommDKP:FilterDKPTable(core.currentSort, "reset")
+		end
 		if #parts > 0 then
 			CommDKP:Print("["..CommDKP:GetTeamName(team).."] "..L["ADDED"].." "..numPlayers.." "..L["PLAYERS"]..": "..table.concat(parts, ", "))
 		end
 		if FlagRecovery then 
 			CommDKP:Print(L["YOUHAVERECOVERED"])
 		end
-		if core.ClassGraph then
-			CommDKP:ClassGraph_Update()
-		else
-			CommDKP:ClassGraph()
+		if not quiet then
+			if core.ClassGraph then
+				CommDKP:ClassGraph_Update()
+			else
+				CommDKP:ClassGraph()
+			end
 		end
 	end
 end

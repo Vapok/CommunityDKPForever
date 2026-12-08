@@ -27,9 +27,8 @@ E.C = {
 	HEARD_SECONDS = 600, SYNC_SECONDS = 15,
 	ATTEST_KEEP = 14 * 86400, QUARANTINE_KEEP = 14 * 86400, PREV_EPOCH_KEEP = 14 * 86400,
 	MAX_LOG_OPS = 5000, PRUNE_TO = 4000, MAX_QUARANTINE = 2000,
-	APPLY_SLICE = 25, RECHECK_SLICE = 500, PRUNE_SLICE = 200,
+	RECHECK_SLICE = 500, PRUNE_SLICE = 200,
 	DIGEST_WINDOW = 120, BOOTSTRAP_WAIT = 30, BOOTSTRAP_JITTER = 10,
-	BASE_AFTER_FULL = 30, BULK_QUIET = 30, IMPORT_JITTER_MIN = 8, IMPORT_JITTER_MAX = 14,
 }
 local C = E.C
 local ENVELOPE_VERSION = 1
@@ -884,6 +883,8 @@ if CreateFrame and not E.frame then
 			end)
 		else
 			Reannounce()
+			local A = GS.Adapter      -- AD-58 §5.2: deferred UI refresh after combat / encounter lockdown
+			if A and A.FlushRefresh then A:FlushRefresh("regen") end
 		end
 	end))
 end

@@ -218,6 +218,7 @@ local function keyOK(key)
 end
 
 local function build(rows, field)
+  core.IndexBuilds = (core.IndexBuilds or 0) + 1   -- D-58.2: session-only test probe
   local n = #rows
   local map, dup = {}, {}
   for i = 1, n do

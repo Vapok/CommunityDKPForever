@@ -341,8 +341,8 @@ local function DoGuildUpdate()
 			end
 			CommDKP:UpdateGuildUIState()   -- AD-20.2.2: resolves IsOfficer and refreshes tabs/notice if /dkp was built while nil
 			if CommDKP.ApplyLoginTeamDefault then CommDKP:ApplyLoginTeamDefault() end   -- AD-36.5.6 (BR-28.17): before the sorts + startup sends
-			CommDKP:SortLootTable()
-			CommDKP:SortDKPHistoryTable()
+			CommDKP:History_EnsureSorted(CommDKP:GetTable(CommDKP_Loot, true))   -- AD-61: linear check, sorts only on inversion
+			CommDKP:History_EnsureSorted(CommDKP:GetTable(CommDKP_DKPHistory, true))
 			CommDKP:Print(L["VERSION"].." "..core.SemVer..", "..L["CREATEDMAINTAIN"].." Vapok (WoW: Forever Edition)");
 			CommDKP:Print(L["LOADED"].." "..#CommDKP:GetTable(CommDKP_DKPTable, true).." "..L["PLAYERRECORDS"]..", "..#CommDKP:GetTable(CommDKP_Loot, true).." "..L["LOOTHISTRECORDS"].." "..#CommDKP:GetTable(CommDKP_DKPHistory, true).." "..L["DKPHISTRECORDS"]..".");
 			CommDKP:Print(L["USE"].." /dkp ? "..L["SUBMITBUGS"].." @ https://github.com/Vapok/CommunityDKPForever/issues");

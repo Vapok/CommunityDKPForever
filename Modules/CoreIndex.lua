@@ -207,6 +207,8 @@ end
 -------------------------------------------------
 local IDX = setmetatable({}, { __mode = "k" })   -- [rows] = { [field] = rec }
 local epoch = 0
+local STAMP = setmetatable({}, { __mode = "k" })   -- AD-61: [rows] = { epoch, n, first, last, ver }
+local HIDX  = setmetatable({}, { __mode = "k" })   -- AD-61: [rows] = history index rec
 
 local function keyOK(key)
   local t = type(key)
@@ -350,7 +352,7 @@ function CommDKP:Index_FirstNameOwner(rows, firstLower)
 end
 
 function CommDKP:Index_Touch(rows)
-  if rows ~= nil then IDX[rows] = nil else epoch = epoch + 1 end
+  if rows ~= nil then IDX[rows] = nil; STAMP[rows] = nil; HIDX[rows] = nil else epoch = epoch + 1 end
 end
 
 function CommDKP:Index_NoteInsert(rows, row, pos)
@@ -429,6 +431,125 @@ function CommDKP:Index_BuildGroups(rows, field)
     end
   end
   return groups
+end
+
+-------------------------------------------------
+-- 3.6 Row-set stamps + history indexes (AD-61 / CDKP-052)
+-- Session-only. Weak-keyed by row-set identity; Index_Touch clears STAMP + HIDX (I-61.5/I-61.6).
+-------------------------------------------------
+local stampSeq = 0
+core.HistProbe = core.HistProbe or {}   -- session-only test probes (never persisted, never read by addon logic)
+
+-- O(1). Changes whenever epoch, #rows, rows[1] or rows[#rows] changed, or Index_Touch(rows) ran.
+function CommDKP:Index_Stamp(rows)
+  if type(rows) ~= "table" then return 0 end
+  local n = #rows
+  local s = STAMP[rows]
+  if s and s.epoch == epoch and s.n == n and s.first == rows[1] and s.last == rows[n] then return s.ver end
+  stampSeq = stampSeq + 1
+  if not s then s = {}; STAMP[rows] = s end
+  s.epoch, s.n, s.first, s.last, s.ver = epoch, n, rows[1], rows[n], stampSeq
+  return stampSeq
+end
+
+-- Class colour hex via the AD-55 CI `player` index (D-61.1: matches the `player` field only).
+function CommDKP:ClassHexFor(name, rows)
+  if type(name) ~= "string" or isSecret(name) then return "ff444444" end
+  rows = rows or CommDKP:GetTable(CommDKP_DKPTable, true)
+  local row = CommDKP:Index_FindRowCI(rows, "player", name)
+  local c = row and CommDKP:GetCColors(row.class)
+  return (type(c) == "table" and c.hex) or "ff444444"
+end
+
+local function addTo(map, key, e)
+  local arr = map[key]
+  if not arr then arr = {}; map[key] = arr end
+  if arr[#arr] ~= e then arr[#arr + 1] = e end   -- at most once per key per entry
+end
+
+local function indexEntry(rec, e)
+  if type(e) ~= "table" then return end
+  if rec.kind == "dkp" then
+    local players = e.players
+    if type(players) == "string" and not isSecret(players) then
+      for tok in players:gmatch("([^,]*),") do
+        if tok ~= "" and keyOK(tok) then addTo(rec.byPlayer, tok:lower(), e) end
+      end
+    end
+  else
+    local p, it = e.player, e.loot
+    if type(p) == "string" and keyOK(p) then addTo(rec.byPlayer, p:lower(), e) end
+    if type(it) == "string" and keyOK(it) then addTo(rec.byItem, it, e) end
+  end
+end
+
+-- Returns a valid rec for rows (validity, prepend catch-up, or rebuild).
+local function histRec(rows, kind)
+  local ver = CommDKP:Index_Stamp(rows)
+  local rec = HIDX[rows]
+  if rec and rec.kind == kind then
+    if rec.ver == ver then return rec end
+    local n = #rows
+    local k = n - rec.n
+    if rec.epoch == epoch and k > 0 and rows[k + 1] == rec.first and rows[n] == rec.last then
+      for i = k, 1, -1 do indexEntry(rec, rows[i]) end
+      rec.n, rec.first, rec.last, rec.ver = n, rows[1], rows[n], ver
+      core.HistProbe.idxCatchup = (core.HistProbe.idxCatchup or 0) + 1
+      return rec
+    end
+  end
+  local n = #rows
+  rec = { kind = kind, epoch = epoch, n = n, first = rows[1], last = rows[n], ver = ver, byPlayer = {} }
+  if kind == "loot" then rec.byItem = {} end
+  for i = n, 1, -1 do indexEntry(rec, rows[i]) end   -- RTO: oldest-in-table first
+  HIDX[rows] = rec
+  core.HistProbe.idxBuild = (core.HistProbe.idxBuild or 0) + 1
+  return rec
+end
+
+function CommDKP:HistIndex_DKP(hist)
+  if type(hist) ~= "table" then return {}, 0 end
+  local rec = histRec(hist, "dkp")
+  return rec.byPlayer, rec.ver
+end
+
+function CommDKP:HistIndex_Loot(loot)
+  if type(loot) ~= "table" then return {}, {}, 0 end
+  local rec = histRec(loot, "loot")
+  return rec.byPlayer, rec.byItem, rec.ver
+end
+
+-- Newest-first insert position: 1 when date >= head (live ops), else first row strictly older.
+function CommDKP:History_InsertPos(rows, date)
+  local key = tonumber(date) or -1
+  local n = #rows
+  if n == 0 or key >= (tonumber(rows[1].date) or -1) then return 1 end
+  local lo, hi = 2, n + 1
+  while lo < hi do
+    local mid = math.floor((lo + hi) / 2)
+    if (tonumber(rows[mid].date) or -1) < key then hi = mid else lo = mid + 1 end
+  end
+  return lo
+end
+
+local function NewestFirst(a, b) return (tonumber(a.date) or -1) > (tonumber(b.date) or -1) end
+
+-- Linear newest-first check; sorts only on an inversion. Returns true when it sorted.
+function CommDKP:History_EnsureSorted(rows)
+  if type(rows) ~= "table" then return false end
+  local prev = math.huge
+  for i = 1, #rows do
+    local r = rows[i]
+    local d = type(r) == "table" and (tonumber(r.date) or -1) or -1
+    if d > prev then
+      table.sort(rows, NewestFirst)
+      CommDKP:Index_Touch(rows)   -- I-61.5
+      core.HistProbe.sorts = (core.HistProbe.sorts or 0) + 1
+      return true
+    end
+    prev = d
+  end
+  return false
 end
 
 -------------------------------------------------

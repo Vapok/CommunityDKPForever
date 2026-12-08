@@ -58,19 +58,63 @@ local function AddPaged(level, items, page, emit, pageMenu, pageChecked)
 	end
 end
 
--- Index (rebuilt on every open, C-22.3): every non-blank .zone in CommDKP_Loot; each zone's distinct non-blank .boss.
-local function BuildZoneBossIndex()
+-- AD-61 §4.1: lazy, stamped filter lists (players, items, zone/boss index). Built by one O(N) pass the first time a
+-- dropdown level needs them after a Loot change (keyed by Index_Stamp); never at Initialize, never per award.
+local lists = {}                                            -- { ver, loot, players, items, itemKey, itemInitial, zones, byZone }
+local function NameKey(link)                                -- item display name (text between [ and ]); whole string when malformed (D-61.7)
+	local s1, e1 = strfind(link, "%[", 1), strfind(link, "%]", 1)
+	if s1 and e1 then return strsub(link, s1 + 1, e1 - 1) end
+	return link
+end
+local function FilterLists()
+	local loot = CommDKP:GetTable(CommDKP_Loot, true)
+	local ver = CommDKP:Index_Stamp(loot)
+	if lists.ver == ver and lists.loot == loot and lists.players then return lists end
+	local players, items, itemKey, itemInitial = {}, {}, {}, {}
+	local seenP, seenI = {}, {}
 	local zones, byZone = {}, {}
-	for _, e in ipairs(CommDKP:GetTable(CommDKP_Loot, true)) do
-		if not Blank(e.zone) then
-			local z = byZone[e.zone]
-			if not z then z = { label = e.zone, bosses = {}, seen = {} }; byZone[e.zone] = z; zones[#zones + 1] = z end
-			if not Blank(e.boss) and not z.seen[e.boss] then z.seen[e.boss] = true; z.bosses[#z.bosses + 1] = { label = e.boss } end
+	for i = 1, #loot do
+		local e = loot[i]
+		if type(e) == "table" then
+			local pl = e.player
+			if type(pl) == "string" and not e.de then
+				local k = pl:lower()
+				if not seenP[k] then seenP[k] = true; players[#players + 1] = pl end
+			end
+			local lk = e.loot
+			if type(lk) == "string" and strmatch(lk, "item[%-?%d:]+") then
+				local k = lk:lower()
+				if not seenI[k] then
+					seenI[k] = true
+					items[#items + 1] = lk
+					local nm = NameKey(lk)
+					itemKey[lk] = nm
+					itemInitial[lk] = strsub(nm, 1, 1)      -- first BYTE of the name (byte-identical to the legacy label)
+				end
+			end
+			if not Blank(e.zone) then
+				local z = byZone[e.zone]
+				if not z then z = { label = e.zone, bosses = {}, seen = {} }; byZone[e.zone] = z; zones[#zones + 1] = z end
+				if not Blank(e.boss) and not z.seen[e.boss] then z.seen[e.boss] = true; z.bosses[#z.bosses + 1] = { label = e.boss } end
+			end
 		end
 	end
+	table.sort(players, function(a, b) return a < b end)
+	table.sort(items, function(a, b)                        -- D-61.4: ties -> byte order of the full link
+		local ka, kb = itemKey[a], itemKey[b]
+		if ka ~= kb then return ka < kb end
+		return a < b
+	end)
 	SortAZ(zones); for _, z in ipairs(zones) do SortAZ(z.bosses) end
-	return zones, byZone
+	lists.ver, lists.loot = ver, loot
+	lists.players, lists.items, lists.itemKey, lists.itemInitial = players, items, itemKey, itemInitial
+	lists.zones, lists.byZone = zones, byZone
+	core.HistProbe = core.HistProbe or {}
+	core.HistProbe.listBuild = (core.HistProbe.listBuild or 0) + 1
+	return lists
 end
+local initializing = false                                  -- AD-61 §4.2: true while DD:UIDropDownMenu_Initialize runs the level-1 probe call
+local lootDirty = true                                      -- AD-61 §4.4: set when an update was skipped (pane not selected)
 
 local SetZoneBoss                                           -- forward declaration (defined below ZoneBossInit)
 
@@ -85,8 +129,10 @@ end
 
 -- menuList is a table tag: dispatch by `kind`, not by level number (AD-22.2.3).
 local function ZoneBossInit(self, level, menuList)
+	if initializing then return end                             -- AD-61 §4.2: build nothing at Initialize
 	level = level or 1
-	local zones, byZone = BuildZoneBossIndex()
+	local F = FilterLists()
+	local zones, byZone = F.zones, F.byZone
 
 	local function EmitZone(z)
 		DD:UIDropDownMenu_AddButton({ text = z.label, hasArrow = true, isNotRadio = true,
@@ -138,56 +184,11 @@ end
 
 
 function CommDKP:SortLootTable()             -- sorts the Loot History Table by date
-  table.sort(CommDKP:GetTable(CommDKP_Loot, true), function(a, b)
+  local rows = CommDKP:GetTable(CommDKP_Loot, true)
+  table.sort(rows, function(a, b)
     return a["date"] > b["date"]
   end)
-end
-
-local function SortPlayerTable(arg)             -- sorts player list alphabetically
-  table.sort(arg, function(a, b)
-    return a < b
-  end)
-end
-
--- |cffa335ee|Hitem:19138::::::::60:::::::|h[Band of Sulfuras]|h|r
-local function SortItemTable(arg)
-	table.sort(arg, function(a,b)
-		-- sort table by itemName of each itemLink
-		return strsub(tostring(a), strfind(tostring(a), "%[") + 1, strfind(tostring(a), "%]") - 1) < strsub(tostring(b), strfind(tostring(b), "%[") + 1, strfind(tostring(b), "%]") - 1) 
-	end)
-end
-
-local function GetSortOptions()
-	local PlayerList = {}
-	for i=1, #CommDKP:GetTable(CommDKP_Loot, true) do
-		local playerSearch = CommDKP:Table_Search(PlayerList, CommDKP:GetTable(CommDKP_Loot, true)[i].player)
-		if not playerSearch and not CommDKP:GetTable(CommDKP_Loot, true)[i].de then
-			tinsert(PlayerList, CommDKP:GetTable(CommDKP_Loot, true)[i].player)
-		end
-	end
-	SortPlayerTable(PlayerList)
-	return PlayerList;
-end
-
-local function GetItemHistoryList() 
-	local _ItemList = {}
-	-- we look at saved variable and find every unique item looted?
-	for i=1, #CommDKP:GetTable(CommDKP_Loot, true) do
-		
-		--Validate that the value is ACTUALLY an item link.
-		local itemString = string.match(CommDKP:GetTable(CommDKP_Loot, true)[i].loot, "item[%-?%d:]+")
-
-		if itemString then
-
-			local itemSearch = CommDKP:Table_Search(_ItemList, CommDKP:GetTable(CommDKP_Loot, true)[i].loot)
-
-			if not itemSearch then
-				tinsert(_ItemList, CommDKP:GetTable(CommDKP_Loot, true)[i].loot)
-			end
-		end
-	end
-	SortItemTable(_ItemList)
-	return _ItemList;
+  CommDKP:Index_Touch(rows)                 -- AD-61 I-61.5
 end
 
 local function DeleteLootHistoryEntry(index)
@@ -226,8 +227,7 @@ local function DeleteLootHistoryEntry(index)
 	CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]].deletedby = newIndex
 
 	table.insert(CommDKP:GetTable(CommDKP_Loot, true), 1, tempTable)
-	CommDKP.Sync:SendData("CommDKPDelLoot", tempTable)
-	CommDKP:SortLootTable()
+	CommDKP.Sync:SendData("CommDKPDelLoot", tempTable)   -- AD-61 §4.4: no re-sort; the date=time() entry was front-inserted (I-61.4)
 	CommDKP:DKPTable_Update()
 	CommDKP:LootHistory_Update(L["NOFILTER"]);
 end
@@ -308,9 +308,7 @@ end
 
 
 function CommDKP:CreateSortBox()
-	local PlayerList = GetSortOptions();
-	local ItemList = GetItemHistoryList();
-	curSelected = 0;
+	curSelected = 0;                                          -- AD-61 §4.2: lists are built lazily by the initializers
 
 	-- Create the dropdown, and configure its appearance
 	if not sortDropdown then
@@ -318,7 +316,8 @@ function CommDKP:CreateSortBox()
 	end
 
 	-- Create and bind the initialization function to the dropdown menu
-		DD:UIDropDownMenu_Initialize(sortDropdown, function(self, level, menuList)
+	local function SortInit(self, level, menuList)
+		if initializing then return end                         -- AD-61 §4.2: build nothing at Initialize
 		
 		local dropDownMenuItem = DD:UIDropDownMenu_CreateInfo()
 		local displayLimit = 20 -- control how many items will be created in Levels 2 and 3
@@ -378,6 +377,8 @@ function CommDKP:CreateSortBox()
 		-- level 2 to handle players and items
 		elseif (level or 2) == 2 then
 
+			local F = FilterLists()
+			local PlayerList, ItemList = F.players, F.items
 			if L_UIDROPDOWNMENU_MENU_VALUE == L["PLAYERS"] then
 
 				for i=1, ceil(#PlayerList/displayLimit) do 
@@ -398,8 +399,7 @@ function CommDKP:CreateSortBox()
 				for i=1, ceil(#ItemList/displayLimit) do 
 					local max = i*displayLimit;
 					if max > #ItemList then max = #ItemList end
-					dropDownMenuItem.text = ItemList[((i*displayLimit)-(displayLimit-1))]
-					dropDownMenuItem.text = strsub(ItemList[((i*displayLimit)-(displayLimit-1))], strfind(ItemList[((i*displayLimit)-(displayLimit-1))], "%[", 1) + 1, strfind(ItemList[((i*displayLimit)-(displayLimit-1))], "%[", 1) + 1).."-"..strsub(ItemList[max], strfind(ItemList[max], "%[", 1) + 1, strfind(ItemList[max], "%[", 1) + 1)
+					dropDownMenuItem.text = F.itemInitial[ItemList[((i*displayLimit)-(displayLimit-1))]].."-"..F.itemInitial[ItemList[max]]
 					dropDownMenuItem.menuList = i -- to know which subLevel of items we are on
 					dropDownMenuItem.value = L["ITEMS"] -- for submenu handling in level 3
 					dropDownMenuItem.hasArrow = true
@@ -411,6 +411,9 @@ function CommDKP:CreateSortBox()
 			end
 		else -- level 3
 
+			local F = FilterLists()
+			local PlayerList, ItemList = F.players, F.items
+			local dkpRows = CommDKP:GetTable(CommDKP_DKPTable, true)
 			dropDownMenuItem.func = self.FilterSetValue
 			if L_UIDROPDOWNMENU_MENU_VALUE == L["PLAYERS"] then
 
@@ -421,16 +424,7 @@ function CommDKP:CreateSortBox()
 				for i=1+(menuList-1)*displayLimit, 1+(menuList-1)*displayLimit+(displayLimit-1) do
 					if PlayerList[i] then
 						
-						local classSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), PlayerList[i])
-						local c;
-
-						if classSearch then
-							-- CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[classSearch[1][1]].class)
-
-							c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[classSearch[1][1]].class)
-						else
-							c = { hex="ff444444" }
-						end
+						local c = { hex = CommDKP:ClassHexFor(PlayerList[i], dkpRows) }   -- D-61.1
 						dropDownMenuItem.text = "|c"..c.hex..PlayerList[i].."|r" 
 						dropDownMenuItem.value = "|c"..c.hex..PlayerList[i].."|r" 
 						dropDownMenuItem.arg1 = PlayerList[i]
@@ -458,7 +452,11 @@ function CommDKP:CreateSortBox()
 				end
 			end
 		end
-	end)
+	end
+	initializing = true                                         -- AD-61 §4.2: reset on every path
+	local okInit, errInit = pcall(DD.UIDropDownMenu_Initialize, DD, sortDropdown, SortInit)
+	initializing = false
+	if not okInit then error(errInit, 0) end
 
 	sortDropdown:ClearAllPoints()
 	sortDropdown:SetPoint("LEFT", CommDKP.ConfigTab5.FilterCard.Body, "LEFT", W.PAD, 0)   -- §12.3.6 Filter card
@@ -520,7 +518,10 @@ function CommDKP:CreateSortBox()
 		zoneBossDropdown = DD:Create_UIDropDownMenu("CommDKPLootZoneBossDropDown", CommDKP.ConfigTab5.FilterCard.Body)
 		function zoneBossDropdown:ZoneBossSetValue(zone, boss) SetZoneBoss(zone, boss) end   -- test/automation seam
 	end
-	DD:UIDropDownMenu_Initialize(zoneBossDropdown, ZoneBossInit)
+	initializing = true
+	local okZ, errZ = pcall(DD.UIDropDownMenu_Initialize, DD, zoneBossDropdown, ZoneBossInit)
+	initializing = false
+	if not okZ then error(errZ, 0) end
 	zoneBossDropdown:ClearAllPoints()
 	zoneBossDropdown:SetPoint("LEFT", sortDropdown, "RIGHT", W.GUT, 0)
 	DD:UIDropDownMenu_SetWidth(zoneBossDropdown, FILTER_DD_W)
@@ -559,12 +560,7 @@ local function C(role)
 end
 
 local function ClassHex(player)
-	local s = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), player)
-	if s then
-		local c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[s[1][1]].class)
-		if c and c.hex then return c.hex end
-	end
-	return "ff444444"
+	return CommDKP:ClassHexFor(player)                         -- AD-61 §3.2 / D-61.1
 end
 
 local function ItemIcon(link)
@@ -585,31 +581,36 @@ local function ZoneBossMatch(e, zone, boss)                -- BR-15.3.3: exact, 
 	if e.zone ~= zone then return false end
 	return boss == nil or e.boss == boss
 end
-local function BuildLootRows(filter, category, zone, boss)   -- AD-22.2.4: zone/boss ANDed into every guard
+local function BuildLootRows(loot, filter, category, zone, boss)   -- AD-22.2.4: zone/boss ANDed into every guard
 	local LootTable = {}
+	core.HistProbe = core.HistProbe or {}
+	core.HistProbe.lootRows = (core.HistProbe.lootRows or 0) + 1
 	if filter and filter ~= L["NOFILTER"] and filter ~= L["DELETEDENTRY"] then
 		-- items or players
-		for i=1, #CommDKP:GetTable(CommDKP_Loot, true) do
+		for i=1, #loot do
+			local e = loot[i]
 			if category == L["PLAYERS"] then
-				if not CommDKP:GetTable(CommDKP_Loot, true)[i].deletes and not CommDKP:GetTable(CommDKP_Loot, true)[i].deletedby and not CommDKP:GetTable(CommDKP_Loot, true)[i].hidden and CommDKP:GetTable(CommDKP_Loot, true)[i].player == filter and ZoneBossMatch(CommDKP:GetTable(CommDKP_Loot, true)[i], zone, boss) then
-					table.insert(LootTable, CommDKP:GetTable(CommDKP_Loot, true)[i])
+				if not e.deletes and not e.deletedby and not e.hidden and e.player == filter and ZoneBossMatch(e, zone, boss) then
+					table.insert(LootTable, e)
 				end
 			elseif category == L["ITEMS"] then
-				if not CommDKP:GetTable(CommDKP_Loot, true)[i].deletes and not CommDKP:GetTable(CommDKP_Loot, true)[i].deletedby and not CommDKP:GetTable(CommDKP_Loot, true)[i].hidden and CommDKP:GetTable(CommDKP_Loot, true)[i].loot == filter and ZoneBossMatch(CommDKP:GetTable(CommDKP_Loot, true)[i], zone, boss) then
-					table.insert(LootTable, CommDKP:GetTable(CommDKP_Loot, true)[i])
+				if not e.deletes and not e.deletedby and not e.hidden and e.loot == filter and ZoneBossMatch(e, zone, boss) then
+					table.insert(LootTable, e)
 				end
 			end
 		end
 	elseif filter and filter == L["DELETEDENTRY"] then
-		for i=1, #CommDKP:GetTable(CommDKP_Loot, true) do
-			if CommDKP:GetTable(CommDKP_Loot, true)[i].deletes and ZoneBossMatch(CommDKP:GetTable(CommDKP_Loot, true)[i], zone, boss) then
-				table.insert(LootTable, CommDKP:GetTable(CommDKP_Loot, true)[i])
+		for i=1, #loot do
+			local e = loot[i]
+			if e.deletes and ZoneBossMatch(e, zone, boss) then
+				table.insert(LootTable, e)
 			end
 		end
 	else -- no filter
-		for i=1, #CommDKP:GetTable(CommDKP_Loot, true) do
-			if not CommDKP:GetTable(CommDKP_Loot, true)[i].deletes and not CommDKP:GetTable(CommDKP_Loot, true)[i].deletedby and not CommDKP:GetTable(CommDKP_Loot, true)[i].hidden and ZoneBossMatch(CommDKP:GetTable(CommDKP_Loot, true)[i], zone, boss) then
-				table.insert(LootTable, CommDKP:GetTable(CommDKP_Loot, true)[i])
+		for i=1, #loot do
+			local e = loot[i]
+			if not e.deletes and not e.deletedby and not e.hidden and ZoneBossMatch(e, zone, boss) then
+				table.insert(LootTable, e)
 			end
 		end
 	end
@@ -619,8 +620,7 @@ end
 -- Shipped :483-489: in the Deleted view the displayed date is the deleted (original) entry's date.
 local function DeletedOriginal(entry)
 	if not entry.deletes then return nil end
-	local s = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), entry.deletes, "index")
-	return s and CommDKP:GetTable(CommDKP_Loot, true)[s[1][1]] or nil
+	return CommDKP:Index_FindByIndex(CommDKP:GetTable(CommDKP_Loot, true), entry.deletes)   -- AD-61 D-61.2
 end
 
 local function DisplayDate(entry)
@@ -660,6 +660,7 @@ local function Row_OnEnter(self)
 	local itemToLink = entry["loot"]
 	local history = 0;
 	local c
+	local loot, dkpRows = CommDKP:GetTable(CommDKP_Loot, true), CommDKP:GetTable(CommDKP_DKPTable, true)   -- AD-61 §4.5: hoisted once
 	tooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0)
 	if type(itemToLink) == "string" and itemToLink:find("item[%-?%d:]+") then
 		tooltip:SetHyperlink(itemToLink)
@@ -676,47 +677,41 @@ local function Row_OnEnter(self)
 		awardOfficer = strsplit("-", entry.index)
 	end
 
-	local awarded_by_search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), awardOfficer, "player")
-	if awarded_by_search then
-		c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[awarded_by_search[1][1]].class)
-	else
-		c = { hex="ff444444" }
-	end
+	c = { hex = CommDKP:ClassHexFor(awardOfficer, dkpRows) }
 
 	if entry.bids or entry.dkp or entry.rolls then  		-- displays bids/rolls/dkp values if "Log Bids" checked in modes
 		local path;
 
 		tooltip:AddLine(" ")
+		local function CopyOf(src)                           -- I-61.1: never sort SavedVariables in place
+			local list = {}
+			for j = 1, #src do list[j] = src[j] end
+			return list
+		end
 		if entry.bids then
 			tooltip:AddLine(L["BIDS"]..":", 0.25, 0.75, 0.90)
-			table.sort(entry.bids, function(a, b)
+			path = CopyOf(entry.bids)
+			table.sort(path, function(a, b)
 				return a["bid"] > b["bid"]
 			end)
-			path = entry.bids
 		elseif entry.dkp then
 			tooltip:AddLine(L["DKPVALUES"]..":", 0.25, 0.75, 0.90)
-			table.sort(entry.dkp, function(a, b)
+			path = CopyOf(entry.dkp)
+			table.sort(path, function(a, b)
 				return a["dkp"] > b["dkp"]
 			end)
-			path = entry.dkp
 		elseif entry.rolls then
 			tooltip:AddLine(L["ROLLS"]..":", 0.25, 0.75, 0.90)
-			table.sort(entry.rolls, function(a, b)
+			path = CopyOf(entry.rolls)
+			table.sort(path, function(a, b)
 				return CommDKP.RollRules.RollValue(a.roll) > CommDKP.RollRules.RollValue(b.roll)   -- D-39.A
 			end)
-			path = entry.rolls
 		end
 		for j=1, #path do
 			local col;
 			local bidder = path[j].bidder
-			local s = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), bidder)
 			local path2 = path[j].bid or path[j].dkp or path[j].roll
-
-			if s then
-				col = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[s[1][1]].class)
-			else
-				col = { hex="ff444444" }
-			end
+			col = { hex = CommDKP:ClassHexFor(bidder, dkpRows) }
 			if bidder == entry.player then
 				tooltip:AddLine("|c"..col.hex..bidder.."|r: |cff00ff00"..path2.."|r")
 			else
@@ -724,21 +719,23 @@ local function Row_OnEnter(self)
 			end
 		end
 	end
-	for j=1, #CommDKP:GetTable(CommDKP_Loot, true) do
-		if CommDKP:GetTable(CommDKP_Loot, true)[j]["loot"] == itemToLink and entry.date ~= CommDKP:GetTable(CommDKP_Loot, true)[j].date and not CommDKP:GetTable(CommDKP_Loot, true)[j].deletedby and not CommDKP:GetTable(CommDKP_Loot, true)[j].deletes then
-			local col;
-			local s = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), CommDKP:GetTable(CommDKP_Loot, true)[j].player)
-			if s then
-				col = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[s[1][1]].class)
-			else
-				col = { hex="ff444444" }
+	local alsoArr
+	if type(itemToLink) == "string" and not (issecretvalue and issecretvalue(itemToLink)) then
+		local _, byItem = CommDKP:HistIndex_Loot(loot)
+		alsoArr = byItem and byItem[itemToLink]
+	end
+	if alsoArr then
+		for j = #alsoArr, 1, -1 do                               -- table order (the index is oldest-in-table first)
+			local e = alsoArr[j]
+			if entry.date ~= e.date and not e.deletedby and not e.deletes then
+				local col = { hex = CommDKP:ClassHexFor(e.player, dkpRows) }
+				if history == 0 then
+					tooltip:AddLine(" ");
+					tooltip:AddLine(L["ALSOWONBY"]..":", 0.25, 0.75, 0.90, 1, true);
+					history = 1;
+				end
+				tooltip:AddDoubleLine("|c"..col.hex..e.player.."|r |cffffffff("..date("%m/%d/%y", e.date)..")|r", "|cffff0000"..-e.cost.." "..L["DKP"].."|r", 1.0, 0, 0)
 			end
-			if history == 0 then
-				tooltip:AddLine(" ");
-				tooltip:AddLine(L["ALSOWONBY"]..":", 0.25, 0.75, 0.90, 1, true);
-				history = 1;
-			end
-			tooltip:AddDoubleLine("|c"..col.hex..CommDKP:GetTable(CommDKP_Loot, true)[j].player.."|r |cffffffff("..date("%m/%d/%y", CommDKP:GetTable(CommDKP_Loot, true)[j].date)..")|r", "|cffff0000"..-CommDKP:GetTable(CommDKP_Loot, true)[j].cost.." "..L["DKP"].."|r", 1.0, 0, 0)
 		end
 	end
 	if filter == L["DELETEDENTRY"] then
@@ -748,12 +745,7 @@ local function Row_OnEnter(self)
 			local col
 			local del_date = CommDKP:FormatTime(entry.date)
 			local del_date1, del_date2, del_date3 = strsplit("/", strtrim(strsub(del_date, 1, 8), " "))
-			local s = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), delOfficer, "player")
-			if s then
-				col = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[s[1][1]].class)
-			else
-				col = { hex="ff444444"}
-			end
+			col = { hex = CommDKP:ClassHexFor(delOfficer, dkpRows) }
 			tooltip:AddLine(" ")
 			tooltip:AddLine(L["DELETEDBY"], 0.25, 0.75, 0.90, 1, true)
 			tooltip:AddDoubleLine("|c"..col.hex..delOfficer.."|r", del_date2.."/"..del_date3.."/"..del_date1.." @ "..strtrim(strsub(del_date, 10), " "),1,0,0,1,1,1)
@@ -1014,12 +1006,23 @@ function CommDKP:LootHistory_Reset()
 	ResetOffset(tab.LogTable)
 end
 
-function CommDKP:LootHistory_Update(filter)				-- if "filter" is included in call, runs set assigned for when a filter is selected in dropdown.
+-- AD-61 R-1: the guard keys on the SELECTED main-window tab, not tab.content:IsShown() (ShowTabPane calls the update
+-- before :Show()). Loot History is side-tab id 5 (content == ConfigTab5).
+local function PaneSelected(pane)
 	local ui = CommDKP.UIConfig
-	if not (ui and ui:IsShown()) then return end                 -- D-38.12 (BR-38.66): no main window yet
+	if not (ui and ui:IsShown()) then return false end
+	local menu = ui.TabMenu
+	local t = menu and menu.Tabs and menu.selectedTab and menu.Tabs[menu.selectedTab]
+	return t ~= nil and t.content == pane
+end
+
+function CommDKP:LootHistory_IsDirty() return lootDirty end   -- AD-62 hook (§9)
+
+function CommDKP:LootHistory_Update(filter)				-- if "filter" is included in call, runs set assigned for when a filter is selected in dropdown.
 	local tab = CommDKP.ConfigTab5
-	if not tab then return end
-	CommDKP:SortLootTable()
+	if not (tab and PaneSelected(tab)) then lootDirty = true; return end   -- I-61.3 / R-1: before any sort, list or row work
+	local loot = CommDKP:GetTable(CommDKP_Loot, true)
+	CommDKP:History_EnsureSorted(loot)                           -- R-5 (was SortLootTable())
 
 	if filter and filter == L["NOFILTER"] then
 		curDropDownMenuFilterCategory = L["NOFILTER"]
@@ -1031,7 +1034,8 @@ function CommDKP:LootHistory_Update(filter)				-- if "filter" is included in cal
 
 	activeFilter = filter
 	dateCache = {}
-	tab.rows = BuildLootRows(filter, curDropDownMenuFilterCategory, curZoneFilter, curBossFilter)
+	tab.rows = BuildLootRows(loot, filter, curDropDownMenuFilterCategory, curZoneFilter, curBossFilter)
+	lootDirty = false
 
 	LayoutFilterCaption(tab)                                   -- AD-22.2.2: re-fit before text is set
 	tab.inst:SetText(L["LOOTHISTINST1"]);
@@ -1042,3 +1046,9 @@ function CommDKP:LootHistory_Update(filter)				-- if "filter" is included in cal
 	if not BuildLootLogTable(tab) then return end
 	Refresh()
 end
+
+-- AD-61 §10 test seams (session-only).
+CommDKP.HistorySeams = CommDKP.HistorySeams or {}
+CommDKP.HistorySeams.lootFilterLists = FilterLists
+CommDKP.HistorySeams.lootRowOnEnter = Row_OnEnter
+CommDKP.HistorySeams.lootPaintRow = PaintRow

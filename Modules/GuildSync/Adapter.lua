@@ -134,6 +134,12 @@ function A:AuthorOnce(prefix, data, targetTeam)
 		end
 		return
 	end
+	local D = GS.Digest
+	if D then                                            -- AD-59 §3.4: digest cache invalidation before authoring
+		if k == "TEAMS" then D.InvalidateAll()
+		elseif k == "ROSTER_ADD" then D.Invalidate(tt)
+		else D.Invalidate(ct) end
+	end
 	local x = { d = Copy(data), ct = ct, tt = tt }
 	if k == "TEAMS" then
 		x.tl = Copy(CommDKP:GetTable(CommDKP_DB, false).teams)
@@ -292,6 +298,14 @@ local function ApplyOne(op, ctx)
 		reported[k] = true
 		Trace("gsync: apply %s failed: %s", tostring(k), tostring(err))
 	end
+	local D = GS.Digest                                    -- AD-59 §3.4: invalidate after the applier ran (ok or not)
+	if D then
+		if k == "TEAMS" then D.InvalidateAll()
+		elseif k == "ROSTER_ADD" then D.Invalidate(tostring(x.tt or x.ct))
+		elseif k == "AWARD" or k == "DECAY" or k == "LOOT" or k == "DEL_HIST" or k == "DEL_LOOT" or k == "ROSTER_DEL" then
+			D.Invalidate(tostring(x.ct))
+		end
+	end
 	for _, e in ipairs(lwwSet) do J:SetLWW(e[1], op, e[2]) end
 	if key then A:Mark(key, info) end
 	J:MarkApplied(op)
@@ -308,6 +322,7 @@ local function Step(job, deadline)
 	local ctx = job.state.ctx
 	if not ctx then ctx = NewCtx(); job.state.ctx = ctx end
 	ctx.dirty = A.dirty                     -- FlushRefresh swaps A.dirty; never write to a stale set
+	ctx.B, ctx.rev = {}, CommDKP:GetTableKeyRev()   -- AD-59 F-58.R2: fresh bucket cache per tick
 	local did = 0
 	local P = GS.Apply
 	while A.qHead <= A.qTail do
@@ -440,6 +455,7 @@ end
 function A:AuthorRows(k, t, rows, ct, tt)
 	local J, E = GS.Journal, GS.Engine
 	local sent = 0
+	if GS.Digest then GS.Digest.Invalidate(k == "ROSTER_ADD" and tt or ct) end    -- AD-59 §3.4
 	local function Go(from, to)
 		local part = rows
 		if from ~= 1 or to ~= #rows then
@@ -611,6 +627,17 @@ end
 
 local function AfterGM(sec, fn) C_Timer.After(sec, GS.GM(fn)) end
 
+-- AD-59 §3.6: per-client first-run jitter 0..8.0 s (0.1 steps), deterministic per player name (no PRNG draw).
+local function Jitter()
+	if A.jitter then return A.jitter end
+	local name = tostring(CommDKP:GetPlayerName() or "")
+	local h = 0
+	for i = 1, #name do h = math.fmod(h * 1000003 + name:byte(i) + 1, 67108859) end
+	A.jitter = math.fmod(h, (GS.Engine and GS.Engine.C and GS.Engine.C.DIGEST_JITTER or 8) * 10 + 1) / 10
+	return A.jitter
+end
+A.Jitter = Jitter
+
 -- Authors BASE{ e }; on "size" retries with the lower half of the chains dropped from the reference.
 local function AuthorBase(e, vv, dg)
 	local J = GS.Journal
@@ -640,16 +667,20 @@ function A:FireBase(token, reason, tries)
 	local PRM = CommDKP.PRM
 	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready()) or (PRM and PRM.routing) then return end
 	local st = J:Get()
-	local dg = J:LocalDigest()
-	if dg == nil then                                  -- combat: the digest is deferred
+	local accepted = GS.Digest.Request(GS.GM(function(dg)    -- AD-59 §3.6: async digest
+		if token ~= A.baseToken then return end
+		if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready()) or (PRM and PRM.routing) then return end
+		local st2 = J:Get()
+		if not st2 then return end
+		local op, why, text = AuthorBase(st2.epoch + 1, J:VV(), dg)
+		if not op then RecordedFail("BASE", why); return end
+		if E and E.BroadcastOp then E:BroadcastOp(op, text) end
+		if J:AdoptBase(op) then self:CheckBase(op) end
+		if E and E.ScheduleHead then E:ScheduleHead("authored") end
+	end))
+	if not accepted then                               -- combat: the digest is deferred
 		if tries < 20 then AfterGM(15, function() A:FireBase(token, reason, tries + 1) end) end
-		return
 	end
-	local op, why, text = AuthorBase(st.epoch + 1, J:VV(), dg)
-	if not op then RecordedFail("BASE", why); return end
-	if E and E.BroadcastOp then E:BroadcastOp(op, text) end
-	if J:AdoptBase(op) then self:CheckBase(op) end
-	if E and E.ScheduleHead then E:ScheduleHead("authored") end
 end
 
 -- §11.8 rule 1: an officer at epoch 0 that heard no HEAD with e >= 1 publishes the settings, then BASE{ e = 1 }.
@@ -712,7 +743,7 @@ function A:ScheduleDigestCheck(ref, dg, by, e, base)
 	if type(ref) ~= "table" or type(dg) ~= "table" then return end
 	local clean, cleanVV = {}, {}
 	for team, hex in pairs(dg) do
-		if type(team) == "string" and #team <= 8 and IsHex16(hex) then clean[team] = hex end
+		if type(team) == "string" and #team <= 8 and GS.Digest.IsDigest(hex) then clean[team] = hex end
 	end
 	for c, v in pairs(ref) do
 		if type(c) == "string" and type(v) == "table" and type(v.s) == "number" then
@@ -749,17 +780,28 @@ function A:ScheduleDigestCheck(ref, dg, by, e, base)
 			end
 		end
 		if behind then return Retry() end
-		local mine = J:LocalDigest()
-		if mine == nil then return Retry() end         -- combat
-		for team, hex in pairs(clean) do
-			if mine[team] ~= hex then
+		local function Mismatch(dg)
+			for team, hex in pairs(clean) do
+				if dg[team] ~= hex then return true end
+			end
+			return false
+		end
+		local function cb2(fresh)                       -- I-59.2: SetDiverged only after a fresh compute
+			if token ~= A.checkToken then return end
+			if Mismatch(fresh) then
 				J:SetDiverged(base and "base" or "cp", by)
-				return
+			else
+				J:ClearDiverged()
 			end
 		end
-		J:ClearDiverged()
+		local function cb(mine)
+			if token ~= A.checkToken then return end
+			if not Mismatch(mine) then J:ClearDiverged(); return end
+			if not GS.Digest.Request(GS.GM(cb2), { fresh = true }) then Retry() end
+		end
+		if not GS.Digest.Request(GS.GM(cb)) then return Retry() end    -- combat
 	end
-	AfterGM(2, Run)
+	AfterGM(2 + Jitter(), Run)
 end
 
 if CommDKP.RegisterSettingsCommitListener and not A.listener then

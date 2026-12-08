@@ -24,6 +24,7 @@ E.C = {
 	REFILL_BYTES = 254, MAX_PAGE = 2400, MAX_OP = 2000, MAX_OP_LARGE = 24000, MAX_CTL = 254, MAX_INBOUND = 65536,
 	PAGE_BUDGET = 48, PAGE_BUDGET_WINDOW = 300,
 	CP_DELAY = 60, CP_INTERVAL = 600,
+	DIGEST_TTL = 600, DIGEST_JITTER = 8,        -- AD-59 §3.3 / §3.6
 	HEARD_SECONDS = 600, SYNC_SECONDS = 15,
 	ATTEST_KEEP = 14 * 86400, QUARANTINE_KEEP = 14 * 86400, PREV_EPOCH_KEEP = 14 * 86400,
 	MAX_LOG_OPS = 5000, PRUNE_TO = 4000, MAX_QUARANTINE = 2000,
@@ -352,14 +353,22 @@ function E:ScheduleCP()
 		E.cpTimer = nil
 		local j = J()
 		if not (IsMeOfficer() and j:Ready()) then E.cpTries = 0; return end
-		local dg = not CommDKP:IsMessagingRestricted() and j:LocalDigest() or nil
-		local ok = dg ~= nil and E:Send("CP", { vv = j:VV(), dg = dg, e = j:Get().epoch }, "BULK")
-		if ok then
-			E.lastCPAt, E.cpTries = GetTime(), 0
-		else
+		local function Rearm()
 			E.cpTries = (E.cpTries or 0) + 1
 			if E.cpTries <= 20 then E:ScheduleCP() else E.cpTries = 0 end
 		end
+		if CommDKP:IsMessagingRestricted() then return Rearm() end
+		local accepted = GS.Digest.Request(GS.GM(function(dg)      -- AD-59 §3.6: async digest
+			local j2 = J()
+			if not (IsMeOfficer() and j2:Ready()) then E.cpTries = 0; return end
+			if CommDKP:IsMessagingRestricted() then return Rearm() end
+			if E:Send("CP", { vv = j2:VV(), dg = dg, e = j2:Get().epoch }, "BULK") then
+				E.lastCPAt, E.cpTries = GetTime(), 0
+			else
+				Rearm()
+			end
+		end))
+		if not accepted then Rearm() end
 	end)
 end
 

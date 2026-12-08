@@ -874,7 +874,7 @@ function CommDKP:PurgeBucketStep(st, deadline)   -- AD-56 §4.1: returns true wh
 		local i, n = st.ci, st.n
 		local violated = false
 		while i <= n do
-			if rows[i-1].date >= rows[i].date then violated = true; break end
+			if rows[i-1].date < rows[i].date then violated = true; break end   -- newest-first (non-increasing) is the sorted order
 			i = i + 1
 			if i % 32 == 0 and CommDKP:Slice_Expired(deadline) then
 				st.ci = i
@@ -908,6 +908,7 @@ end
 function CommDKP:StartHistoryPurge()   -- AD-56 §4.2: all GM teams, current team first, time-sliced
 	local db = core.GMDB or core.DB
 	if not db or not db.defaults then return end
+	CommDKP:GetTableKeys()   -- prime the key cache first: its first (re)build bumps TableKeyRev and would abort the job on tick 1
 	local state = { rev = CommDKP:GetTableKeyRev(), ui = 1, unit = nil, teams = {},
 	                limitLoot = db.defaults.HistoryLimit, limitDKP = db.defaults.DKPHistoryLimit }
 	if IsInGuild() then

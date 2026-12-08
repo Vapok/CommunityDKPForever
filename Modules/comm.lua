@@ -231,7 +231,8 @@ function CommDKP.Sync:OnRetiredComm(prefix, message, distribution, sender)
   core.LegacyPeerNoticed = core.LegacyPeerNoticed or {}          -- session only, never SavedVariables
   if core.LegacyPeerNoticed[key] then return end
   core.LegacyPeerNoticed[key] = true
-  local who = CommDKP:ResolveSenderName(sender) or CommDKP:StripRealm(sender) or sender
+  local ok, resolved = pcall(CommDKP.ResolveSenderName, CommDKP, sender)   -- may run before ADDON_LOADED / DKP tables
+  local who = (ok and resolved) or CommDKP:StripRealm(sender) or sender
   CommDKP:PrintAlways(string.format(L["LEGACY_PEER_NOTICE"], who, CommDKP.Sync.LEGACY_WIRE_MIN))
   CommDKP:CommTrace("RECV %s from=%s retired (AD-57 notice)", tostring(prefix), tostring(sender))
 end

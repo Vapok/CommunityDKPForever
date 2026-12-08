@@ -50,8 +50,10 @@ end
 local function NeedsTicker(s)
 	if CurrentBusy() == true then return true end
 	for _, sec in ipairs(s.sections) do
-		for _, row in ipairs(sec.rows) do
-			if not LD.RESOLVED[row.state] then return true end
+		if not sec.retired then                              -- R-48.10.5: retired sections are read-only history
+			for _, row in ipairs(sec.rows) do
+				if not LD.RESOLVED[row.state] then return true end
+			end
 		end
 	end
 	return false
@@ -180,15 +182,17 @@ function Tracker.Reconcile()
 	-- group sections by their attached context (first-seen order); nil cid = the active context (legacy)
 	local groups, order = {}, {}
 	for _, sec in ipairs(s.sections) do
-		local ctx, usable = CtxResolve(sec)
-		local key = CtxKey(ctx)
-		local g = groups[key]
-		if not g then
-			g = { ctx = ctx, usable = usable, key = key, scope = {} }
-			groups[key] = g
-			order[#order + 1] = g
+		if not sec.retired then
+			local ctx, usable = CtxResolve(sec)
+			local key = CtxKey(ctx)
+			local g = groups[key]
+			if not g then
+				g = { ctx = ctx, usable = usable, key = key, scope = {} }
+				groups[key] = g
+				order[#order + 1] = g
+			end
+			g.scope[sec] = true
 		end
-		g.scope[sec] = true
 	end
 	local changed = false
 	for _, g in ipairs(order) do
@@ -286,12 +290,9 @@ end
 function Tracker.OnRosterUpdate()
 	local s = LD.session
 	if not s or IsInGroup() then return end
-	if #s.sections == 0 and not (LD.Chat and LD.Chat.fifo and #LD.Chat.fifo > 0) then return end
-	Model.Reset(s, true)                                     -- fixtures from /dkp loottest survive (A-7)
-	for _, sec in ipairs(s.sections) do                      -- re-seed the ledger of every kept section's context
-		local ctx, usable = CtxResolve(sec)
-		if usable then Safe(EnsureSeeded, s, ctx) end
-	end
+	local parked = Model.Park(s)                             -- R-48.10.4: keep sections (retired), ledgers and dedup memory
+	local hadFifo = LD.Chat and LD.Chat.fifo and #LD.Chat.fifo > 0
+	if parked == 0 and not hadFifo then return end           -- idempotent: later roster events are no-ops
 	if not NeedsTicker(s) then Tracker.StopTicker() end
 	if LD.Filter and LD.Filter.Clear then pcall(LD.Filter.Clear) end
 	if LD.Chat and LD.Chat.Clear then pcall(LD.Chat.Clear, LD.Chat) end

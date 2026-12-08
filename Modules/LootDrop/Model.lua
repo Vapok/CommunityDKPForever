@@ -101,13 +101,70 @@ function Model.Reset(s, keepLocalTest)
 	return s
 end
 
--- G2-10: drop every section of a fully resolved session. Keeps the dedup memory (seenCorpse / seenFallback / ledger) so a
--- reopened corpse never reappears. Does NOT touch resolvedRev. Returns true when it cleared. Guard is inside: callers just call it.
-function Model.ClearResolved(s)
-	if not Model.AllResolved(s) then return false end
-	s.sections = {}
-	Bump(s)
+local function IsResolvedSection(sec)
+	if #sec.rows == 0 then return false end
+	for _, row in ipairs(sec.rows) do if not RESOLVED[row.state] then return false end end
 	return true
+end
+
+LD.LEGACY_CID = "~"
+-- R-48.10.1: bucket key of a section ("g", a teamId, or "~" for a legacy / PRM-absent section).
+function Model.SecKey(sec) return (sec and sec.cid) or LD.LEGACY_CID end
+
+-- A view table that Counts / AllResolved accept: { sections = <that bucket, order kept>, resolvedRev = s.resolvedRev }.
+function Model.View(s, key)
+	local v = { sections = {}, resolvedRev = s.resolvedRev }
+	for _, sec in ipairs(s.sections) do
+		if Model.SecKey(sec) == key then v.sections[#v.sections + 1] = sec end
+	end
+	return v
+end
+
+function Model.CountFor(s, key) return #Model.View(s, key).sections end
+
+-- R-48.10.5: leaving the group retires every unresolved real section (read-only history). Returns the number retired.
+function Model.Park(s)
+	local n = 0
+	for _, sec in ipairs(s.sections) do
+		if not sec.localTest and not sec.retired and not IsResolvedSection(sec) then
+			sec.retired = true
+			n = n + 1
+			for _, row in ipairs(sec.rows) do
+				if row.state == STATES.ACTIVE then row.state = (row.phase == "closed") and STATES.NOBIDS or STATES.WAITING end
+				row.phase = nil
+				row.closedAt = nil
+			end
+		end
+	end
+	if n > 0 then Bump(s) end                              -- never resolvedRev
+	return n
+end
+
+-- G2-10 / R-48.10.2: next-boss clear. key == nil: legacy global form (drops every section of a fully resolved session).
+-- key == string: scoped to that bucket only; drops its retired sections, and all of it when the non-retired ones are all resolved.
+-- Keeps the dedup memory (seenCorpse / seenFallback / ledger); never touches resolvedRev. Returns true when it cleared.
+function Model.ClearResolved(s, key)
+	if key == nil then
+		if not Model.AllResolved(s) then return false end
+		s.sections = {}
+		Bump(s)
+		return true
+	end
+	local mine, live, any = {}, {}, false
+	for _, sec in ipairs(s.sections) do
+		if Model.SecKey(sec) == key then
+			mine[sec] = true; any = true
+			if not sec.retired then live[#live + 1] = sec end
+		end
+	end
+	if not any then return false end
+	local dropAll = (#live == 0) or Model.AllResolved({ sections = live })
+	local keep, removed = {}, false
+	for _, sec in ipairs(s.sections) do
+		if mine[sec] and (dropAll or sec.retired) then removed = true else keep[#keep + 1] = sec end
+	end
+	if removed then s.sections = keep; Bump(s) end
+	return removed
 end
 
 ------------------------------------------------
@@ -117,7 +174,7 @@ end
 -- R-48.9: optional scope = { [sectionTable] = true } restricts the match to those sections (nil = all sections).
 local function FindRow(s, itemKey, states, scope)
 	for row, sec in EachRow(s) do
-		if row.itemKey == itemKey and states[row.state] and (scope == nil or scope[sec]) then return row end
+		if row.itemKey == itemKey and states[row.state] and not sec.retired and (scope == nil or scope[sec]) then return row end
 	end
 end
 
@@ -136,7 +193,7 @@ function Model.FindPending(s, itemKey)
 	itemKey = itemKey ~= nil and tostring(itemKey) or nil
 	if not itemKey then return nil end
 	for row, sec in EachRow(s) do
-		if row.itemKey == itemKey and WAIT_OR_NOBIDS[row.state] then return row, sec end
+		if row.itemKey == itemKey and WAIT_OR_NOBIDS[row.state] and not sec.retired then return row, sec end
 	end
 	return nil
 end
@@ -212,7 +269,7 @@ function Model.OnSkip(s, sectionKey, rowIdx, itemKey)
 	if type(sectionKey) ~= "string" or type(rowIdx) ~= "number" then return nil end
 	itemKey = itemKey ~= nil and tostring(itemKey) or nil
 	for _, sec in ipairs(s.sections) do
-		if sec.key == sectionKey then
+		if sec.key == sectionKey and not sec.retired then
 			local row = sec.rows[rowIdx]
 			if row and row.itemKey == itemKey and WAIT_OR_NOBIDS[row.state] then
 				return Resolve(s, row, STATES.SKIPPED)
@@ -260,12 +317,6 @@ end
 ------------------------------------------------
 -- 3.5 Section add + dedup
 ------------------------------------------------
-local function IsResolvedSection(sec)
-	if #sec.rows == 0 then return false end
-	for _, row in ipairs(sec.rows) do if not RESOLVED[row.state] then return false end end
-	return true
-end
-
 local function MakeRow(item)
 	local link = item.link
 	local name = item.name
@@ -337,7 +388,8 @@ function Model.AddSection(s, src, now)
 	while #items > LD.MAX_ITEMS do items[#items] = nil end
 	if #items == 0 then return nil end
 
-	Model.ClearResolved(s)                                     -- G2-10: a fully resolved session is replaced by the new drop
+	local cid = Model.ValidCid(src.cid) and src.cid or nil
+	Model.ClearResolved(s, cid or LD.LEGACY_CID)               -- R-48.10.2: only the incoming section's bucket is cleared
 
 	if #s.sections >= LD.MAX_SECTIONS then                     -- evict the oldest fully resolved section, else drop the new one
 		local evict
@@ -355,7 +407,7 @@ function Model.AddSection(s, src, now)
 	local sec = {
 		id = s.nextId, key = key, name = src.name, announcer = src.announcer, kind = src.kind or "ML", at = now,
 		rows = {}, localTest = (src.localTest == true) or nil,
-		cid = Model.ValidCid(src.cid) and src.cid or nil,
+		cid = cid,
 	}
 	for _, it in ipairs(items) do sec.rows[#sec.rows + 1] = MakeRow(it) end
 	s.sections[#s.sections + 1] = sec

@@ -134,6 +134,15 @@ local CurrItemForBid, CurrItemIcon;
 -- When bid received it will be broadcasted and handled with Bids_Set(). If bid broadcasting is off, window will be reduced in size and scrollframe removed.
 
 function CommDKP:LootTable_Set(lootList)
+  -- AD-57 §3.9: same reference or same link sequence is a no-op
+  if lootList == lootTable then return end
+  if type(lootList) == "table" and type(lootTable) == "table" and #lootList == #lootTable then
+    local same = true
+    for i = 1, #lootList do
+      if (lootList[i] and lootList[i].link) ~= (lootTable[i] and lootTable[i].link) then same = false; break end
+    end
+    if same then return end
+  end
   lootTable = lootList
 end
 

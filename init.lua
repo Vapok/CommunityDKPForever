@@ -677,7 +677,15 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 				local res = LS and LS:ForOpenLoot()
 				local name = res and res.primary or (L["LOOT_SOURCE_UNKNOWN"] or "Unknown source")
 				lootTable.boss = name
-				if #lootTable > 0 then CommDKP:SetLootSource(name) end
+				-- AD-57 §3.9 (BR-55.5): nothing to announce -> no send, no item loads, no LootTable_Set
+				if #lootTable == 0 then return end
+				-- AD-57 §3.9: re-opening the same corpse with the same items inside 300 s is not re-sent (session only)
+				local sig = tostring(name or "") .. "\31" .. table.concat(lootTable, "\31")
+				local now = GetTime()
+				if sig == core.LastBossLootSig and (now - (core.LastBossLootAt or 0)) < 300 then return end
+				core.LastBossLootSig = sig
+				core.LastBossLootAt = now
+				CommDKP:SetLootSource(name)
 				CommDKP.Sync:SendData("CommDKPBossLoot", lootTable)
 
 				for i=1, #lootTable do

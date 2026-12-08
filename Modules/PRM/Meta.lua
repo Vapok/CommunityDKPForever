@@ -233,10 +233,15 @@ function Meta:Remember(name, meta)
 	e.t = Now()
 end
 
+local function InGroup()
+	return (type(IsInGroup) == "function" and IsInGroup() and true)
+		or (type(IsInRaid) == "function" and IsInRaid() and true) or false
+end
+
 -- After every Commit (Ops.lua): fill placeholders of rows from the session cache and, for my own row, from the self
 -- overlay. Fill-only, local display data; never sends.
 function Meta:HydrateTeam(team)
-	local changed = false
+	local changed, ownHydrated = false, false
 	local me = Store.CanonicalName(CommDKP:GetPlayerName())
 	for _, row in ipairs(self.RowsOf(team)) do
 		if type(row) == "table" then
@@ -250,9 +255,17 @@ function Meta:HydrateTeam(team)
 				if meta.rd ~= nil and not ValidSpec(meta.rd) then meta.rd = nil end
 				if meta.v ~= nil and not ValidVersion(meta.v) then meta.v = nil end
 			end
-			if meta and self.FillRow(row, meta) then changed = true end
+			local wasPlaceholder = name and me and name == me
+				and (CommDKP:IsPlaceholderMeta("spec", row.spec) or CommDKP:IsPlaceholderMeta("version", row.version))
+			if meta and self.FillRow(row, meta) then
+				changed = true
+				if wasPlaceholder then ownHydrated = true end
+			end
 		end
 	end
+	-- D-53.7(c) / PR29-1: my own row went placeholder -> real while grouped (e.g. ROSTER_ADD mid-raid): earlier META
+	-- was dropped as "not on roster", so force a (debounced, never inline) re-announce.
+	if ownHydrated and InGroup() and team.meta and team.meta.id then self:Schedule(team.meta.id, true) end
 	if changed and CommDKP.QueueRosterRedraw then CommDKP:QueueRosterRedraw() end
 	return changed
 end
@@ -290,11 +303,6 @@ Meta.sentAt = Meta.sentAt or {}          -- [teamId] = GetTime() of the last sen
 Meta.lockTries = 0
 Meta.timerArmed = false
 Meta.groupSnap = Meta.groupSnap or {}    -- [canonical name] = true: the group as of the last GROUP_ROSTER_UPDATE
-
-local function InGroup()
-	return (type(IsInGroup) == "function" and IsInGroup() and true)
-		or (type(IsInRaid) == "function" and IsInRaid() and true) or false
-end
 
 -- Canonical set of the other current group members (never me).
 local function OtherMembers()

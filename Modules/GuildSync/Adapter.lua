@@ -1,9 +1,7 @@
 --[[
-	GuildSync adapter (AD-46 §13.1-13.3, §13.5, chunk 46D): hooks the legacy send/receive path,
-	dual-writes officer mutations into the journal, dedupes both arrival orders, and applies verified
-	journal ops through the existing *Received handlers.
-	Later chunks add: RecordSettingsDiff + commit listener (46G), ScheduleBase/AdoptBase (46H), MaybeImport (46I);
-	every call into those is guarded so this file works on its own.
+	GuildSync adapter (AD-46 §13.1-13.3, §13.5; AD-58): authors officer mutations into the journal, dedupes,
+	and applies verified journal ops directly through GS.Apply (AD-58), time-sliced on the shared Slice_Run
+	queue, with one coalesced UI refresh per batch (FlushRefresh).
 	Never call SendAddonMessage* here; the journal broadcast goes through GS.Engine (CommGate).
 --]]
 
@@ -23,27 +21,14 @@ A.MAP = {
 }
 A.SETTINGS_PREFIX = { CommDKPDKPModes = "modes", CommDKPMinBid = "min", CommDKPMaxBid = "max" }
 
--- kind -> legacy handler name (comm.lua)
-A.HANDLER = {
-	AWARD = "DKPDistReceived", DECAY = "DKPDecayReceived", LOOT = "LootDistReceived",
-	DEL_HIST = "DelSyncReceived", DEL_LOOT = "DelLootReceived",
-	ROSTER_ADD = "AddUsersReceived", ROSTER_DEL = "DelUsersReceived",
-	SET_MODES = "DKPModesReceived", SET_MIN = "MinBidReceived", SET_MAX = "MaxbidReceived",
-	PRICE = "SetPriceReceived", PRICES = "MinBidReceived", TEAMS = "TeamsReceived",
-}
-
 -- Index-keyed kinds and the legacy table that holds their rows (full-table dedupe fallback).
 local INDEX_TABLE = { AWARD = "DKPHistory", DECAY = "DKPHistory", DEL_HIST = "DKPHistory", LOOT = "Loot", DEL_LOOT = "Loot" }
-local BULK_PREFIX = { CommDKPAllTabs = true, CommDKPMerge = true, CommDKPPreBroad = true }
 
 A.digests = A.digests or {}
-A.inbound = A.inbound or {}
-A.importQ = A.importQ or {}
-A.importCancel = A.importCancel or {}
 A.lastOwn = A.lastOwn or {}
 A.lastNotice = A.lastNotice or {}
-A.lastBulkAt = A.lastBulkAt or 0
-A.applying = false
+A.dirty = A.dirty or {}
+A.queue, A.qHead, A.qTail = A.queue or {}, A.qHead or 1, A.qTail or 0       -- session only (AD-58 §4.3)
 
 local function Trace(fmt, ...)
 	local PRM = CommDKP.PRM
@@ -81,30 +66,25 @@ function A:DedupeKey(k, x)
 	return "d:" .. H.H64(k .. SEP .. t .. SEP .. H.CanonicalEncode(payload))
 end
 
--- Builds the same key from a legacy envelope (CurrentTeam/TargetTeam/Data/Teams).
-function A:KeyFromLegacy(k, obj)
-	if type(obj) ~= "table" then return nil end
-	local ct = obj.CurrentTeam ~= nil and tostring(obj.CurrentTeam) or nil
-	local tt = obj.TargetTeam ~= nil and tostring(obj.TargetTeam) or ct
-	local x = { ct = ct, tt = tt }
-	if k == "TEAMS" then x.tl = obj.Teams else x.d = obj.Data end
-	return self:DedupeKey(k, x)
+local function IndexSeenInTable(info, ctx)
+	local P = GS.Apply
+	local b
+	if ctx and P and P.Buckets then
+		b = P.Buckets(ctx, info.ct)
+	else
+		local rows, loot, hist = CommDKP:GetTeamBuckets(info.ct)
+		b = { rows = rows, loot = loot, hist = hist }
+	end
+	local tbl = (INDEX_TABLE[info.kind] == "Loot") and b.loot or b.hist
+	if type(tbl) ~= "table" then return false end
+	return CommDKP:Index_FindByIndex(tbl, info.index) ~= nil     -- whole table (D-58.7), no Table_Search
 end
 
-local function IndexSeenInTable(info)
-	local name = INDEX_TABLE[info.kind]
-	local src = name == "Loot" and CommDKP_Loot or CommDKP_DKPHistory
-	if type(src) ~= "table" then return false end
-	local ok, tbl = pcall(CommDKP.GetTable, CommDKP, src, true, info.ct)
-	if not ok or type(tbl) ~= "table" then return false end
-	return type(CommDKP:Table_Search(tbl, info.index, "index")) == "table"    -- whole table, not the newest 100 rows (Table_Search returns a non-empty table on a hit, false on a miss, never nil)
-end
-
-function A:Seen(key, info)
+function A:Seen(key, info, ctx)
 	if type(key) ~= "string" then return false end
 	if key:sub(1, 2) == "i:" then
 		if info and GS.Journal:HasIndex(info.ct, info.index) then return true end
-		return info ~= nil and IndexSeenInTable(info)
+		return info ~= nil and IndexSeenInTable(info, ctx)
 	end
 	local at = self.digests[key]
 	if not at then return false end
@@ -171,82 +151,6 @@ function A:AuthorOnce(prefix, data, targetTeam)
 	if E and E.BroadcastOp then E:BroadcastOp(op, text) end
 	if E and E.ScheduleHead then E:ScheduleHead("authored") end
 end
-
--- AD-46 §11.8: BASE after a full broadcast (called from SendData for CommDKPAllTabs; deleted by CDKP-056).
-function A:OnFullBroadcast()
-	local PRM = CommDKP.PRM
-	if PRM and PRM.routing then return end
-	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and GS.Journal:Ready()) then return end
-	if self.ScheduleBase then self:ScheduleBase("fullbroadcast", 30) end
-end
-
-local function CanonName(name)
-	local PRM = CommDKP.PRM
-	return PRM and PRM.Store and PRM.Store.CanonicalName(name) or nil
-end
-
--- A sender is a GuildSync peer iff it has sent us a valid CDKPF-GSync HEAD for this guild (a v1.2.0 client cannot).
--- Deliberately NOT gated on peer.b >= GS.MIN_BUILD: dev builds report 10200 until the release bump (R-46T3-1).
-function A:IsGSyncPeer(name)
-	local E = GS.Engine
-	local canon = CanonName(name)
-	return canon ~= nil and E ~= nil and E.peers ~= nil and E.peers[canon] ~= nil
-end
-
-local SETTINGS_KINDS = { SET_MODES = true, SET_MIN = true, SET_MAX = true }
-
-------------------------------------------------
--- §13.1 wrappers (installed once)
-------------------------------------------------
-local function InstallWrappers()
-	if A.installed then return end
-	A.installed = true
-	local Sync = CommDKP.Sync
-
-	if type(Sync.OnCommReceived) == "function" then
-		local orig = Sync.OnCommReceived
-		Sync.OnCommReceived = function(self, prefix, message, distribution, sender)
-			local inbound = A.inbound
-			inbound[#inbound + 1] = { prefix = prefix, sender = sender }
-			if BULK_PREFIX[prefix] then A.lastBulkAt = GetTime() end
-			local ok, err = xpcall(function() return orig(self, prefix, message, distribution, sender) end, function(e) return e end)
-			inbound[#inbound] = nil
-			if not ok then error(err, 0) end
-		end
-	end
-
-	for kind, name in pairs(A.HANDLER) do
-		if kind ~= "PRICES" then
-			local orig = CommDKP[name]
-			if type(orig) == "function" then
-				CommDKP[name] = function(self, obj, ...)
-					if not A.applying and SETTINGS_KINDS[kind] then
-						local ib = A.inbound[#A.inbound]
-						if ib and A.SETTINGS_PREFIX[ib.prefix] and GS.Journal:Ready() and A:IsGSyncPeer(ib.sender) then
-							Trace("gsync: ignored legacy %s push from GuildSync peer", kind)
-							return
-						end
-					end
-					local key, info
-					if not A.applying then
-						key, info = A:KeyFromLegacy(kind, obj)
-						if key and A:Seen(key, info) then
-							Trace("gsync: dup %s", kind)
-							return
-						end
-					end
-					local r = orig(self, obj, ...)
-					if key then A:Mark(key, info) end
-					if not A.applying and A.MaybeImport then
-						A:MaybeImport(kind, obj, A.inbound[#A.inbound])
-					end
-					return r
-				end
-			end
-		end
-	end
-end
-InstallWrappers()
 
 ------------------------------------------------
 -- §13.5 receiver side
@@ -321,7 +225,7 @@ local function FilterRoster(op)
 	return out, groups
 end
 
-local function ApplyOne(op)
+local function ApplyOne(op, ctx)
 	local J = GS.Journal
 	if J:IsApplied(op) then return end
 	J:Observe(op.L)
@@ -334,25 +238,23 @@ local function ApplyOne(op)
 	end
 	local key, info = A:DedupeKey(k, op.x)
 	local isSetting = (k == "SET_MODES" or k == "SET_MIN" or k == "SET_MAX")
-	if key then A.importCancel[key] = true end          -- a verified op cancels a pending D-7 IMPORT with this key
-	if key and not isSetting and A:Seen(key, info) then   -- settings: LWW is the only dedupe (R-46T3-1)
-		J:MarkApplied(op)                                -- the legacy push already applied it
+	if key and not isSetting and A:Seen(key, info, ctx) then   -- settings: LWW is the only dedupe (R-46T3-1)
+		J:MarkApplied(op)                                -- already applied (IMPORT + original op, or a repeat)
 		return
 	end
-	local handlerName = A.HANDLER[k]
-	local handler = handlerName and CommDKP[handlerName]
-	if type(handler) ~= "function" then
+	local P = GS.Apply
+	local fn = P and P[k]
+	if type(fn) ~= "function" then
 		J:MarkApplied(op)
 		return
 	end
 	local x = op.x
-	local obj = { CurrentTeam = x.ct, TargetTeam = x.tt, Teams = Copy(x.tl), Data = Copy(x.d) }
-	local extra
-	local lwwSet = {}                                    -- { group, value } applied after the handler ran
+	local d, tl = Copy(x.d), Copy(x.tl)
+	local lwwSet = {}                                    -- { group, value } applied after the applier ran
 	if k == "SET_MODES" then
 		if not J:LWWBeats("modes", op) then J:MarkApplied(op); return end
-		if type(obj.Data) == "table" and type(obj.Data[1]) == "table" then
-			obj.Data[1].ZeroSumBank = Copy(core.DB and core.DB.modes and core.DB.modes.ZeroSumBank)   -- live state is never replaced
+		if type(d) == "table" and type(d[1]) == "table" then
+			d[1].ZeroSumBank = Copy(core.DB and core.DB.modes and core.DB.modes.ZeroSumBank)   -- live state is never replaced
 		end
 		A:LoserNotice("modes", op)
 		lwwSet[1] = { "modes", x.d }
@@ -360,20 +262,15 @@ local function ApplyOne(op)
 		local g = k == "SET_MIN" and "min" or "max"
 		if not J:LWWBeats(g, op) then J:MarkApplied(op); return end
 		A:LoserNotice(g, op)
-		extra = true
 		lwwSet[1] = { g, x.d }
 	elseif k == "PRICES" then
 		local g = x.g
-		handler = CommDKP[g == "max" and "MaxbidReceived" or "MinBidReceived"]
-		local kept, groups = FilterPrices({ x = { g = g, d = obj.Data }, L = op.L, c = op.c, s = op.s })
-		if kept == 0 or type(handler) ~= "function" then J:MarkApplied(op); return end
-		local slots = core.DB and core.DB[g == "max" and "MaxBidBySlot" or "MinBidBySlot"]
-		obj.Data = { Copy(slots) or {}, obj.Data }
+		local kept, groups = FilterPrices({ x = { g = g, d = d }, L = op.L, c = op.c, s = op.s })
+		if kept == 0 then J:MarkApplied(op); return end
 		for _, g2 in ipairs(groups) do lwwSet[#lwwSet + 1] = { g2[1], g2[2] } end     -- per-item value: PriceChanges sees it unchanged
-		extra = true
 	elseif k == "PRICE" then
-		local link = type(obj.Data) == "table" and obj.Data.link
-		local id = link and select(5, CommDKP:ParseItemLink(link)) or (type(obj.Data) == "table" and obj.Data.itemID)
+		local link = type(d) == "table" and d.link
+		local id = link and select(5, CommDKP:ParseItemLink(link)) or (type(d) == "table" and d.itemID)
 		if id ~= nil then
 			local gid = "pmin:" .. tostring(x.ct) .. SEP .. tostring(id)
 			if not J:LWWBeats(gid, op) then J:MarkApplied(op); return end
@@ -383,22 +280,14 @@ local function ApplyOne(op)
 		if not J:LWWBeats("teams", op) then J:MarkApplied(op); return end
 		lwwSet[1] = { "teams", x.tl }
 	elseif k == "ROSTER_ADD" or k == "ROSTER_DEL" then
-		local rows, groups = FilterRoster({ k = k, x = { d = obj.Data, ct = x.ct, tt = x.tt }, L = op.L, c = op.c, s = op.s })
+		local rows, groups = FilterRoster({ k = k, x = { d = d, ct = x.ct, tt = x.tt }, L = op.L, c = op.c, s = op.s })
 		if #rows == 0 then J:MarkApplied(op); return end
-		obj.Data = rows
+		d = rows
 		for _, gid in ipairs(groups) do lwwSet[#lwwSet + 1] = { gid, nil } end
 	end
 
-	A.applying = true
-	local ok, err = xpcall(function()
-		if k == "ROSTER_ADD" or k == "ROSTER_DEL" then
-			return handler(CommDKP, obj, op.a)
-		elseif extra then
-			return handler(CommDKP, obj, true)
-		end
-		return handler(CommDKP, obj)
-	end, geterrorhandler())
-	A.applying = false
+	local x2 = { ct = x.ct, tt = x.tt, tl = tl, g = x.g, d = d }
+	local ok, err = xpcall(fn, geterrorhandler(), P, ctx, x2, op)
 	if not ok and not reported[k] then
 		reported[k] = true
 		Trace("gsync: apply %s failed: %s", tostring(k), tostring(err))
@@ -408,7 +297,38 @@ local function ApplyOne(op)
 	J:MarkApplied(op)
 end
 
--- list: verified ops. Applied in (L, c, s) order, APPLY_SLICE per frame.
+------------------------------------------------
+-- AD-58 §4.3: time-sliced apply queue on the shared Slice_Run runner
+------------------------------------------------
+local function NewCtx()
+	return { rev = CommDKP:GetTableKeyRev(), B = {}, dirty = A.dirty }
+end
+
+local function Step(job, deadline)
+	local ctx = job.state.ctx
+	if not ctx then ctx = NewCtx(); job.state.ctx = ctx end
+	ctx.dirty = A.dirty                     -- FlushRefresh swaps A.dirty; never write to a stale set
+	local did = 0
+	local P = GS.Apply
+	while A.qHead <= A.qTail do
+		local op = A.queue[A.qHead]
+		if did > 0 and P and P.IsLargeUnit(op) then return false end        -- a large unit always starts a fresh tick
+		local ok, err = pcall(ApplyOne, op, ctx)
+		if not ok then
+			pcall(GS.Journal.MarkApplied, GS.Journal, op)
+			Trace("gsync: ApplyOne failed: %s", tostring(err))
+		end
+		A.queue[A.qHead] = nil
+		A.qHead = A.qHead + 1
+		did = did + 1
+		A.applyPending = A.qTail - A.qHead + 1
+		if CommDKP:Slice_Expired(deadline) then return false end
+	end
+	A.queue, A.qHead, A.qTail, A.applyPending = {}, 1, 0, 0
+	return true
+end
+
+-- list: verified ops. Applied in (L, c, s) order within each call; calls drain from one FIFO queue (D-58.9).
 function A:ApplyVerified(list)
 	if type(list) ~= "table" or #list == 0 then return end
 	local ops = {}
@@ -418,26 +338,69 @@ function A:ApplyVerified(list)
 		if a.c ~= b.c then return a.c < b.c end
 		return a.s < b.s
 	end)
-	local slice = C().APPLY_SLICE or 25
-	local i = 1
-	A.applyPending = (A.applyPending or 0) + #ops      -- R-46R-1 M-3: read by Engine:State priority 3
-	local step
-	step = GS.GM(function()
-		local last = math.min(i + slice - 1, #ops)
-		for n = i, last do
-			local ok, err = pcall(ApplyOne, ops[n])
-			if not ok then
-				A.applying = false
-				pcall(GS.Journal.MarkApplied, GS.Journal, ops[n])
-				Trace("gsync: ApplyOne failed: %s", tostring(err))
-			end
-		end
-		A.applyPending = math.max(0, (A.applyPending or 0) - (last - i + 1))
-		i = last + 1
-		if i <= #ops then C_Timer.After(0, step) end
-	end)
-	C_Timer.After(0, step)
+	local q = A.queue
+	for i = 1, #ops do q[A.qTail + i] = ops[i] end
+	A.qTail = A.qTail + #ops
+	A.applyPending = A.qTail - A.qHead + 1     -- R-46R-1 M-3: read by Engine:State priority 3
+	CommDKP:Slice_Run("gsync.apply", GS.GM(Step), {
+		onDone = function() A:FlushRefresh("batch") end,
+		onError = function() A.queue, A.qHead, A.qTail, A.applyPending = {}, 1, 0, 0 end,
+	})
 end
+
+------------------------------------------------
+-- AD-58 §5: coalesced, deferred UI refresh
+------------------------------------------------
+local function Guard(fn, ...)
+	local ok, err = pcall(fn, ...)
+	if not ok then
+		local h = geterrorhandler and geterrorhandler()
+		if h then h(err) end
+	end
+end
+
+function A:FlushRefresh(reason)
+	local d = self.dirty
+	if next(d) == nil then return end
+	if (InCombatLockdown and InCombatLockdown()) or CommDKP:IsMessagingRestricted() then return end   -- stays dirty
+	local ui = CommDKP.UIConfig
+	if not (ui and ui:IsShown()) then
+		if ui and self.showHooked ~= ui and ui.HookScript then
+			self.showHooked = ui
+			ui:HookScript("OnShow", function() C_Timer.After(0, function() A:FlushRefresh("show") end) end)
+		end
+		if d.modes and core.ModesWindow and core.ModesWindow:IsShown() and CommDKP.RefreshModesWindow then
+			Guard(CommDKP.RefreshModesWindow, CommDKP); d.modes = nil   -- separate floater; no sort/filter
+		end
+		return
+	end
+	self.dirty = {}
+	local L = core.L
+	if d.loot then
+		Guard(function() CommDKP:LootHistory_Reset(); CommDKP:LootHistory_Update(L["NOFILTER"]) end)
+	end
+	if d.dkpHist and CommDKP.ConfigTab6 and CommDKP.ConfigTab6.history and CommDKP.ConfigTab6:IsShown() then
+		Guard(CommDKP.DKPHistory_Update, CommDKP, true)
+	end
+	if d.roster then Guard(CommDKP.FilterDKPTable, CommDKP, core.currentSort, "reset") end
+	if d.classGraph then
+		if core.ClassGraph then Guard(CommDKP.ClassGraph_Update, CommDKP) else Guard(CommDKP.ClassGraph, CommDKP) end
+	end
+	if d.options and CommDKP.RefreshOptionsUI then Guard(CommDKP.RefreshOptionsUI, CommDKP) end
+	if d.modes and CommDKP.RefreshModesWindow then Guard(CommDKP.RefreshModesWindow, CommDKP) end
+	if d.prices and CommDKP.RefreshPriceTable then Guard(CommDKP.RefreshPriceTable, CommDKP) end
+	if d.teams then
+		local teams = CommDKP:GetTable(CommDKP_DB, false).teams
+		if ui.TeamViewChangerDropDown and CommDKP.DD and type(teams) == "table"
+			and type(teams[CommDKP:GetCurrentTeamIndex()]) == "table" then
+			Guard(function() CommDKP.DD:UIDropDownMenu_SetText(ui.TeamViewChangerDropDown, CommDKP:GetCurrentTeamName()) end)
+		end
+	end
+	if (d.roster or d.loot or d.dkpHist or d.pip) and CommDKP.StatusVerify_Update then
+		Guard(CommDKP.StatusVerify_Update, CommDKP)
+	end
+end
+A.FlushRefresh = GS.GM(A.FlushRefresh)
 
 ------------------------------------------------
 -- §13.4 settings diff (chunk 46G) and the AD-47 commit seam
@@ -640,88 +603,6 @@ function A:RecordSettingsDiff(ev)
 end
 
 ------------------------------------------------
--- 46I: D-7 IMPORT (§13.6). A validated legacy officer push is re-authored as an IMPORT op by a v1.2.1 officer.
-------------------------------------------------
-local SETTINGS_KIND = { SET_MODES = "modes", SET_MIN = "min", SET_MAX = "max" }
-
--- Authors the IMPORT op (or settings ops) for one legacy push. Runs after the jitter, only if not cancelled.
-local function AuthorImport(kind, d, ct, tt, tl, from)
-	local J, E = GS.Journal, GS.Engine
-	local PRM = CommDKP.PRM
-	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready()) or (PRM and PRM.routing) then return end
-	local g = SETTINGS_KIND[kind]
-	if g then
-		-- Settings imports go through LWW like SET_*; item lists travel as PRICES chunks.
-		local st = J:Get()
-		local items
-		local cur
-		if g == "modes" then
-			if type(d) ~= "table" or type(d[1]) ~= "table" then return end
-			cur = { StripModes(d[1]), Copy(d[2]), Copy(d[3]) }
-		else
-			if type(d) ~= "table" or type(d[1]) ~= "table" then return end
-			cur = { Copy(d[1]), {} }
-			items = d[2]
-		end
-		local e = st and st.lww and st.lww[g]
-		local n = 0
-		if not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
-			local op, why, text = J:Author("IMPORT", "*", { ik = kind, d = cur, ct = ct, tt = tt, from = from })
-			if not op then
-				RecordedFail("IMPORT", why)
-			else
-				J:SetLWW(g, op, cur)
-				A.lastOwn[g] = { L = op.L, at = GetTime() }
-				if E and E.BroadcastOp then E:BroadcastOp(op, text) end
-				n = n + 1
-			end
-		end
-		if items ~= nil then n = n + A:RecordPrices(g, items, ct) end
-		if n > 0 and E and E.ScheduleHead then E:ScheduleHead("authored") end
-		return
-	end
-	local x = { ik = kind, d = Copy(d), ct = ct, tt = tt, from = from }
-	if kind == "TEAMS" then x.tl = Copy(tl); x.d = nil end
-	local t = (kind == "TEAMS") and "*" or ((kind == "ROSTER_ADD") and (tt or ct) or ct)
-	local op, why, text = J:Author("IMPORT", t, x)
-	if not op then RecordedFail("IMPORT", why); return end
-	A:MarkKey(op)
-	if E and E.BroadcastOp then E:BroadcastOp(op, text) end
-	if E and E.ScheduleHead then E:ScheduleHead("authored") end
-end
-
--- Called by the handler wrappers after the legacy handler ran (legacy path only). inbound = { prefix, sender }.
-function A:MaybeImport(kind, obj, inbound)
-	if type(inbound) ~= "table" or type(obj) ~= "table" then return end
-	if not (self.MAP[inbound.prefix] or self.SETTINGS_PREFIX[inbound.prefix]) then return end
-	local J, E, Tr = GS.Journal, GS.Engine, GS.Trust
-	local sender = inbound.sender
-	if not (core.IsOfficer == true and J:Ready() and type(sender) == "string") then return end
-	if CommDKP:IsSelf(sender) then return end
-	if not (Tr and Tr:IsOfficer(sender)) then return end           -- the legacy push was validated
-	local from = CanonName(sender)
-	if not from then return end
-	if self:IsGSyncPeer(sender) then return end                    -- a GuildSync peer dual-writes itself (R-46T3-1)
-	local key = self:KeyFromLegacy(kind, obj)
-	if not key then return end
-	if self.importQ[key] then return end                           -- one pending election per push
-	self.importCancel[key] = nil
-	self.importQ[key] = true
-	local lo, hi = C().IMPORT_JITTER_MIN or 8, C().IMPORT_JITTER_MAX or 14
-	local ct = obj.CurrentTeam ~= nil and tostring(obj.CurrentTeam) or nil
-	local tt = obj.TargetTeam ~= nil and tostring(obj.TargetTeam) or ct
-	if not ct then self.importQ[key] = nil; return end
-	local d, tl = Copy(obj.Data), Copy(obj.Teams)
-	C_Timer.After(lo + math.random() * (hi - lo), GS.GM(function()
-		local cancelled = A.importCancel[key]
-		A.importQ[key] = nil
-		A.importCancel[key] = nil
-		if cancelled then return end                               -- a journal op / IMPORT with this key arrived
-		AuthorImport(kind, d, ct, tt, tl, from)
-	end))
-end
-
-------------------------------------------------
 -- 46H: BASE epochs (§11.8, §13.7), bootstrap, digest checks (§11.9)
 ------------------------------------------------
 local function IsHex16(v)
@@ -826,7 +707,7 @@ function A:CheckBase(op)
 end
 
 -- ref = { [c] = { s, h|nil } }, dg = { [team] = hex }. Runs when the local vv equals ref and no bulk legacy
--- stream is active; retried every 15 s (max 20); dropped once the local vv moves past ref.
+-- stream is active (retired); retried every 15 s (max 20); dropped once the local vv moves past ref.
 function A:ScheduleDigestCheck(ref, dg, by, e, base)
 	if type(ref) ~= "table" or type(dg) ~= "table" then return end
 	local clean, cleanVV = {}, {}
@@ -867,7 +748,7 @@ function A:ScheduleDigestCheck(ref, dg, by, e, base)
 				return
 			end
 		end
-		if behind or (A.lastBulkAt > 0 and GetTime() - A.lastBulkAt < (C().BULK_QUIET or 30)) then return Retry() end
+		if behind then return Retry() end
 		local mine = J:LocalDigest()
 		if mine == nil then return Retry() end         -- combat
 		for team, hex in pairs(clean) do

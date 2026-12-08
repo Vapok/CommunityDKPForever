@@ -429,3 +429,124 @@ function CommDKP:Index_BuildGroups(rows, field)
   end
   return groups
 end
+
+-------------------------------------------------
+-- 3.5 Shared time-slice runner (AD-56 / CDKP-051 §3)
+-- No frames; driven by C_Timer.After(0, tick). Headless-safe: with no C_Timer or no
+-- debugprofilestop() every job runs to completion synchronously.
+-------------------------------------------------
+local SLICE_MS = 6                 -- per-frame budget (ms) shared by all running jobs
+local JOBS, ORDER = {}, {}         -- [key] = job ; ORDER = jobs in start order
+local tickPending = false
+
+local function sliceHandler(e)
+  if debug and debug.traceback then return debug.traceback(tostring(e), 2) end
+  return e
+end
+
+local function sliceReport(err)
+  local h = geterrorhandler and geterrorhandler()
+  if h then h(err) end
+end
+
+function CommDKP:Slice_Deadline()
+  if type(debugprofilestop) ~= "function" then return math.huge end
+  return debugprofilestop() + SLICE_MS
+end
+
+function CommDKP:Slice_Expired(deadline)
+  return deadline ~= math.huge and type(debugprofilestop) == "function" and debugprofilestop() >= deadline
+end
+
+function CommDKP:Slice_IsRunning(key)
+  local job = JOBS[key]
+  return job ~= nil and job.running == true
+end
+
+function CommDKP:Slice_Cancel(key)
+  local job = JOBS[key]
+  if job then job.running = false; JOBS[key] = nil end
+end
+
+local function runJob(job, deadline)
+  local ok, done = xpcall(function() return job.step(job, deadline) end, sliceHandler)
+  if not ok then
+    job.running = false
+    if job.onError then pcall(job.onError, job, done) end
+    sliceReport(done)
+  elseif done then
+    job.running = false
+    if job.onDone then
+      local ok2, err = xpcall(function() job.onDone(job) end, sliceHandler)
+      if not ok2 then sliceReport(err) end
+    end
+  end
+end
+
+local function sliceCompact()
+  local keep = {}
+  for i = 1, #ORDER do
+    local job = ORDER[i]
+    if job.running then keep[#keep + 1] = job
+    elseif JOBS[job.key] == job then JOBS[job.key] = nil end
+  end
+  for i = 1, #ORDER do ORDER[i] = nil end
+  for i = 1, #keep do ORDER[i] = keep[i] end
+end
+
+local tick
+local function schedule()
+  if #ORDER == 0 then return end
+  if C_Timer and C_Timer.After then
+    if not tickPending then tickPending = true; C_Timer.After(0, tick) end
+  else
+    while #ORDER > 0 do tick() end   -- no timer: finish synchronously
+  end
+end
+
+tick = function()
+  tickPending = false
+  local deadline = CommDKP:Slice_Deadline()
+  local i = 1
+  while i <= #ORDER and not CommDKP:Slice_Expired(deadline) do
+    local job = ORDER[i]
+    if job.running then runJob(job, deadline) end
+    i = i + 1
+  end
+  sliceCompact()
+  if #ORDER > 0 and C_Timer and C_Timer.After and not tickPending then
+    tickPending = true
+    C_Timer.After(0, tick)
+  end
+end
+
+function CommDKP:Slice_Run(key, step, opts)
+  local cur = JOBS[key]
+  if cur and cur.running then return cur, false end
+  opts = opts or {}
+  local job = { key = key, step = step, state = opts.state or {}, onDone = opts.onDone,
+                onError = opts.onError, running = true }
+  JOBS[key] = job
+  ORDER[#ORDER + 1] = job
+  if opts.immediate then
+    runJob(job, CommDKP:Slice_Deadline())
+    sliceCompact()
+  end
+  schedule()
+  return job, true
+end
+
+-------------------------------------------------
+-- AD-56 §4.2: direct GM team bucket read (bypasses PRM routing)
+-------------------------------------------------
+function CommDKP:GetGMTeamBucket(sv, team, create)
+  if type(sv) ~= "table" then return nil end
+  if not IsInGuild() then return sv[core.defaultTable] end
+  local realm, guild = CommDKP:GetTableKeys()
+  local r = sv[realm]
+  local g = type(r) == "table" and r[guild]
+  if type(g) ~= "table" then return nil end
+  local b = g[team]
+  if b == nil and create then b = {}; g[team] = b end
+  return type(b) == "table" and b or nil
+end

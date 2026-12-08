@@ -176,6 +176,12 @@ CommDKP.Commands = {
       CommDKP.LootDrop.LootTest.Run(strjoin(" ", ...))
     end
   end,
+  -- CDKP-044 (AD-48 R-48.10): reopen the last boss's loot for the ACTIVE context. `lootdrops` is a hidden alias.
+  ["loot"] = function()
+    local W = CommDKP.LootDrop and CommDKP.LootDrop.Window
+    if W and W.SlashToggle then W:SlashToggle() end
+  end,
+  ["lootdrops"] = function(...) return CommDKP.Commands.loot(...) end,
   -- CDKP-022 (AD-30.1.7): session-only comm trace. Not listed in /dkp help.
   ["trace"] = function() CommDKP:ToggleCommTrace() end,
   ["help"] = function()
@@ -191,6 +197,7 @@ CommDKP.Commands = {
     CommDKP:Print("|cff00cc66/dkp bid [itemlink]|r - "..L["OPENAUCWINHELP"]);
     CommDKP:Print("|cff00cc66/dkp award [item link]|r - "..L["DKPAWARDHELP"]);
     CommDKP:Print("|cff00cc66/dkp lootmodes|r - "..L["DKPMODESHELP"]);
+    CommDKP:Print("|cff00cc66/dkp loot|r - "..L["LOOTDROPSHELP"]);
     CommDKP:Print("|cff00cc66/dkp export|r - "..L["DKPEXPORTHELP"]);
     CommDKP:Print(" ");
     CommDKP:Print(L["WHISPERCMDSHELP"]);

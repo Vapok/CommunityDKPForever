@@ -50,12 +50,21 @@ local function Waiting()
 end
 
 -- CDKP-045 (AD-49 §2.1): pure menu model, rebuilt on every open. Pure apart from CanManage / Toasts:Count.
+-- CDKP-045 (AD-49 R-49-4): Loot Drops sections recorded for the ACTIVE context. 0 when the module / session is absent.
+local function LootDropCount()
+	local LD = CommDKP.LootDrop
+	local W = LD and LD.Window
+	return (W and W.CountActive and W:CountActive()) or 0
+end
+
 function CommDKP:BuildMinimapMenuModel()
 	local canModes = CommDKP:CanManage("settings.edit") == true
+	local nLoot = LootDropCount()
 	local m = {
 		{ id = "open" },
 		{ id = "options" },
 		{ id = "modes", disabled = not canModes, tip = (not canModes) and Loc("LOOTRULES_OFFICERS_ONLY", "Officers manage looting rules") or nil },
+		{ id = "lootdrops", disabled = nLoot == 0, tip = (nLoot == 0) and Loc("MENU_LOOTDROPS_NONE", "No loot drops yet") or nil },
 	}
 	local n = Waiting()
 	if n > 0 then m[#m + 1] = { id = "invites", count = n } end
@@ -73,8 +82,14 @@ function CommDKP:RunMinimapMenuAction(id, anchor)
 	elseif id == "modes" then
 		if CommDKP:CanManage("settings.edit") ~= true then return end   -- defence in depth; the row is disabled anyway
 		CommDKP.LootStrip.OpenModes()
+	elseif id == "lootdrops" then
+		local LD = CommDKP.LootDrop
+		local W = LD and LD.Window
+		if not (W and W.OpenActive and W:OpenActive()) then          -- defence in depth: the row is disabled when empty
+			CommDKP:Print(Loc("LOOTDROPS_EMPTY", "No loot drops recorded yet."))
+		end
 	elseif id == "invites" then
-		local T = CommDKP.PRM and CommDKP.PRM.Toasts
+		local T =CommDKP.PRM and CommDKP.PRM.Toasts
 		if T and T.OpenTray then T:OpenTray(anchor) end
 	end
 end
@@ -95,6 +110,9 @@ local function MenuInit(dd, level)
 		elseif row.id == "modes" then
 			add({ text = Loc("DKPMODES", "Looting Modes"), disabled = row.disabled, tooltipTitle = row.tip,
 				tooltipOnButton = row.tip ~= nil, func = act("modes") })
+		elseif row.id == "lootdrops" then
+			add({ text = Loc("MENU_LOOTDROPS", "Loot Drops"), disabled = row.disabled, tooltipTitle = row.tip,
+				tooltipOnButton = row.tip ~= nil, func = act("lootdrops") })
 		elseif row.id == "invites" then
 			add({ text = Loc("MENU_INVITES", "Pending Invites (%d)"):format(row.count), colorCode = "|cffF0A23B", func = act("invites") })
 		end

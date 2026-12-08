@@ -631,10 +631,18 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		end
 	elseif event == "PLAYER_GUILD_UPDATE" then             -- AD-20.2.4 (CDKP-013a); arg1 = unitTarget (may be nil)
 		if type(arg1) == "string" and arg1 ~= "player" then return end
-		core.GuildStateReady = true                          -- BR-13.2.5: explicit guild event = decision allowed
+		CommDKP:InvalidateTableKeys("guild")                 -- AD-55 §3.3.3
+		CommDKP:GuildRoster_Invalidate("guild", true)
+		CommDKP:InvalidateRankFlags()
+		CommDKP:InvalidateSenderCache()
+		CommDKP:Index_Touch(nil)
+		core.GuildStateReady = true                         -- BR-13.2.5: explicit guild event = decision allowed
 		if IsInGuild() and not core.InitStart then DoGuildUpdate() end   -- BR-13.2.4: one-time guild init on join
 		CommDKP:QueueGuildStateRefresh()
+	elseif event == "GUILD_RANKS_UPDATE" then               -- AD-55 §4.5
+		CommDKP:InvalidateRankFlags()
 	elseif event == "GUILD_ROSTER_UPDATE" then
+		CommDKP:GuildRoster_Invalidate("roster")             -- AD-55 §4.5: debounced
 		-- AD-20.2.4: stays registered after init so guild transitions are observed; cheap compare on roster ticks.
 		if not core.InitStart then DoGuildUpdate() end
 		local inGuild = IsInGuild() and true or false
@@ -985,10 +993,14 @@ function CommDKP:GetTable(dbTable, hasTeams, teamIndex)
 	local _teamIndex;
 
 	if IsInGuild() then
-		local realmName = CommDKP:GetRealmName();
-		local guildName = CommDKP:GetGuildName();
-
-		dbTable = CommDKP:InitializeGuild(dbTable,realmName,guildName);
+		-- AD-55 §4.5: cached realm/guild keys; fast path skips InitializeGuild (and its pcalls) when the bucket exists
+		local realmName, guildName = CommDKP:GetTableKeys();
+		local r = dbTable[realmName];
+		local g = type(r) == "table" and r[guildName];
+		if type(g) ~= "table" then
+			dbTable = CommDKP:InitializeGuild(dbTable,realmName,guildName);
+			g = dbTable[realmName][guildName]
+		end
 
 		if hasTeams then
 
@@ -998,13 +1010,13 @@ function CommDKP:GetTable(dbTable, hasTeams, teamIndex)
 				_teamIndex = teamIndex
 			end
 
-			if not dbTable[realmName][guildName][_teamIndex] then
-				dbTable[realmName][guildName][_teamIndex] = {}
+			if not g[_teamIndex] then
+				g[_teamIndex] = {}
 			end
 
-			return dbTable[realmName][guildName][_teamIndex];
+			return g[_teamIndex];
 		else
-			return dbTable[realmName][guildName];
+			return g;
 		end
 	else
 		return dbTable[core.defaultTable];
@@ -1015,16 +1027,17 @@ function CommDKP:SetTable(dbTable, hasTeams, value, teamIndex)
 	local PRM = CommDKP.PRM                                   -- AD-37.3.3: PRM redirect before the IsInGuild() branch
 	if PRM and PRM.routing then
 		local r = PRM:RouteSet(dbTable, hasTeams, value, teamIndex)
-		if r ~= PRM.PASS then return r end
+		if r ~= PRM.PASS then CommDKP:Index_Touch(nil); return r end   -- AD-55 §4.5
 	end
 	hasTeams = hasTeams or false;
 	local _teamIndex;
 
 	if IsInGuild() then
-		local realmName = CommDKP:GetRealmName();
-		local guildName = CommDKP:GetGuildName();
-
-		dbTable = CommDKP:InitializeGuild(dbTable,realmName,guildName);
+		local realmName, guildName = CommDKP:GetTableKeys();   -- AD-55 §4.5
+		local r = dbTable[realmName];
+		if type(r) ~= "table" or type(r[guildName]) ~= "table" then
+			dbTable = CommDKP:InitializeGuild(dbTable,realmName,guildName);
+		end
 
 		if hasTeams then
 			if teamIndex == nil then
@@ -1040,6 +1053,7 @@ function CommDKP:SetTable(dbTable, hasTeams, value, teamIndex)
 	else
 		dbTable[core.defaultTable] = value;
 	end
+	CommDKP:Index_Touch(nil)   -- AD-55 §3.4.4: bucket reference replaced
 end
 
 function CommDKP:VerifyDBSchema(dbTable)
@@ -1482,7 +1496,8 @@ events:RegisterEvent("TRADE_ACCEPT_UPDATE")
 events:RegisterEvent("TRADE_CLOSED")
 pcall(events.RegisterEvent, events, "TRAIT_CONFIG_UPDATED")   -- AD-19: guarded (unknown event names throw on 12.x)
 pcall(events.RegisterEvent, events, "PLAYER_GUILD_UPDATE")    -- AD-20.2.4 (CDKP-013a): live guild join/leave/rank changes
-pcall(events.RegisterEvent, events, "PLAYER_LEVEL_UP")        -- AD-26.5.1 (CDKP-018a): BR-18.6a talent retry re-arm
+pcall(events.RegisterEvent, events, "GUILD_RANKS_UPDATE")     -- AD-55 §4.5: rank-flag cache invalidation (guarded)
+pcall(events.RegisterEvent, events, "PLAYER_LEVEL_UP")       -- AD-26.5.1 (CDKP-018a): BR-18.6a talent retry re-arm
 events:SetScript("OnEvent", CommDKP_OnEvent); -- calls the above CommDKP_OnEvent function to determine what to do with the event
 
 -- AD-37.4.5 (B-7): the lazy unregister at CommDKP_OnEvent (channels off) is permanent per session; a context switch

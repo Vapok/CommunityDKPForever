@@ -50,8 +50,10 @@ end
 local function NeedsTicker(s)
 	if CurrentBusy() == true then return true end
 	for _, sec in ipairs(s.sections) do
-		for _, row in ipairs(sec.rows) do
-			if not LD.RESOLVED[row.state] then return true end
+		if not sec.retired then                              -- R-48.10.5: retired sections are read-only history
+			for _, row in ipairs(sec.rows) do
+				if not LD.RESOLVED[row.state] then return true end
+			end
 		end
 	end
 	return false
@@ -163,7 +165,7 @@ local function ReconcileGroup(s, key, scope)
 		for _, sec in ipairs(s.sections) do
 			if scope[sec] then
 				for _, row in ipairs(sec.rows) do
-					if (row.state == LD.STATES.ACTIVE or row.state == LD.STATES.NOBIDS) and row.itemKey then
+					if (row.state == LD.STATES.ACTIVE or row.state == LD.STATES.NOBIDS or (row.state == LD.STATES.WAITING and row.opened)) and row.itemKey then
 						local cur = tonumber((minBids[row.itemKey] or minBids[tonumber(row.itemKey)] or {}).disenchants) or 0
 						if cur > (row.deBase or 0) and Model.OnDisenchant(s, row.itemKey, scope) then changed = true end
 					end
@@ -180,15 +182,17 @@ function Tracker.Reconcile()
 	-- group sections by their attached context (first-seen order); nil cid = the active context (legacy)
 	local groups, order = {}, {}
 	for _, sec in ipairs(s.sections) do
-		local ctx, usable = CtxResolve(sec)
-		local key = CtxKey(ctx)
-		local g = groups[key]
-		if not g then
-			g = { ctx = ctx, usable = usable, key = key, scope = {} }
-			groups[key] = g
-			order[#order + 1] = g
+		if not sec.retired then
+			local ctx, usable = CtxResolve(sec)
+			local key = CtxKey(ctx)
+			local g = groups[key]
+			if not g then
+				g = { ctx = ctx, usable = usable, key = key, scope = {} }
+				groups[key] = g
+				order[#order + 1] = g
+			end
+			g.scope[sec] = true
 		end
-		g.scope[sec] = true
 	end
 	local changed = false
 	for _, g in ipairs(order) do
@@ -259,22 +263,24 @@ function Tracker.HasTicker() return ticker ~= nil end
 ------------------------------------------------
 -- 5.1 Bid start
 ------------------------------------------------
+-- R-48.11 D-1: the section-context MinBids `disenchants` count (0 for an unusable / refused context).
+function Tracker.DEBase(sec, itemKey)
+	if not sec or not itemKey then return 0 end
+	local ctx, usable = CtxResolve(sec)
+	if not usable then return 0 end
+	return tonumber(InCtx(ctx, function()
+		local minBids = SafeTable(CommDKP_MinBids)
+		return minBids and (minBids[itemKey] or minBids[tonumber(itemKey)] or {}).disenchants or 0
+	end)) or 0
+end
+
 function Tracker.OnBidStart(title)
 	local s = LD.session
 	if not s or type(title) ~= "string" or IsSecret(title) then return end
 	local key = title:match("|Hitem:(%d+)")
 	if not key then return end
-	local deBase = 0
 	local _, sec = Model.FindPending(s, key)
-	if sec then
-		local ctx, usable = CtxResolve(sec)
-		if usable then
-			deBase = tonumber(InCtx(ctx, function()
-				local minBids = SafeTable(CommDKP_MinBids)
-				return minBids and (minBids[key] or minBids[tonumber(key)] or {}).disenchants or 0
-			end)) or 0
-		end
-	end
+	local deBase = Tracker.DEBase(sec, key)
 	Model.OnBidStart(s, key, Now(), deBase)
 	Tracker.StartTicker()                                    -- R-48.7: always, even for an unlisted/external auction (busy poll)
 	RefreshWindow()
@@ -283,15 +289,14 @@ end
 ------------------------------------------------
 -- 5.6 Session lifetime (G1-b, A-7)
 ------------------------------------------------
+Tracker.grouped = nil                                    -- nil = unknown (login / tests): the first solo event runs
 function Tracker.OnRosterUpdate()
 	local s = LD.session
-	if not s or IsInGroup() then return end
-	if #s.sections == 0 and not (LD.Chat and LD.Chat.fifo and #LD.Chat.fifo > 0) then return end
-	Model.Reset(s, true)                                     -- fixtures from /dkp loottest survive (A-7)
-	for _, sec in ipairs(s.sections) do                      -- re-seed the ledger of every kept section's context
-		local ctx, usable = CtxResolve(sec)
-		if usable then Safe(EnsureSeeded, s, ctx) end
-	end
+	if not s then return end
+	if IsInGroup() then Tracker.grouped = true; return end
+	if Tracker.grouped == false then return end              -- idempotent: one run per grouped -> solo transition
+	Tracker.grouped = false
+	Model.Park(s)                                            -- R-48.10.4: keep sections (retired), ledgers and dedup memory
 	if not NeedsTicker(s) then Tracker.StopTicker() end
 	if LD.Filter and LD.Filter.Clear then pcall(LD.Filter.Clear) end
 	if LD.Chat and LD.Chat.Clear then pcall(LD.Chat.Clear, LD.Chat) end

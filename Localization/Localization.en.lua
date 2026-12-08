@@ -1143,6 +1143,8 @@ core.L = {
   MINIMAP_HINT_RIGHT = "Right-click: Quick Menu",
   MENU_OPEN = "Open DKP Window",
   MENU_OPTIONS = "General Options",
+  MENU_LOOTDROPS = "Loot Drops",
+  MENU_LOOTDROPS_NONE = "No loot drops yet",
   MENU_INVITES = "Pending Invites (%d)",
   LOOTRULES_OFFICERS_ONLY = "Officers manage looting rules",
   OPTIONS_RULES_TITLE = "Shared vs Personal",
@@ -1390,6 +1392,8 @@ core.L = {
   LOOTTEST_USAGE = "Usage: /dkp loottest <item link> [item link ...] - shows the Loot Drops window locally with a random boss (test only, nothing is sent).",
   LOOTTEST_LOADED = "Loot test: %d item(s) from %s (local only, nothing sent).",
   LOOTTEST_CAPPED = "Loot test: only the first %d items are shown.",
+  LOOTDROPS_EMPTY = "No loot drops recorded yet.",
+  LOOTDROPSHELP = "Reopens the Loot Drops window with the last boss's loot for your active Guild or Team.",
 }
 
 -- AD-6.5: keep the English table as the fallback for keys other locales don't translate.

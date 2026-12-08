@@ -46,15 +46,17 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 	local curOfficer = CommDKP:GetPlayerName()
 	if not curOfficer then return end  -- AD-10.4
 	local bids;
-	local search_reassign;
 	local itemName, itemLink, itemIcon = CommDKP:ParseItemLink(loot)	-- AD-12.3
 
 	CommDKP:StatusVerify_Update()
 	if CommDKP:CanManage("loot.award") then
+		local loots = CommDKP:GetTable(CommDKP_Loot, true)          -- AD-63 §5.1 (F4-4): hoisted; identities never change in this function
+		local dkpRows = CommDKP:GetTable(CommDKP_DKPTable, true)
+		local function PlayerRow(n)                                  -- D-63.1 (per-call closure: one per award)
+			return type(n) == "string" and (CommDKP:Index_FindRow(dkpRows, "player", n) or CommDKP:Index_FindRowCI(dkpRows, "player", n)) or nil
+		end
 		if reassign then      -- AD-42 §7.4 (F-4): a sync may have changed the entry under the open window; write and send nothing
-			local loots = CommDKP:GetTable(CommDKP_Loot, true)
-			local found = CommDKP:Table_Search(loots, reassign, "index")
-			local entry = found and loots[found[1][1]]
+			local entry = CommDKP:Index_FindRow(loots, "index", reassign)
 			if not entry or entry.deletedby then
 				CommDKP:Print((L["AWARDREASSIGNGONE"] or "This loot entry changed while the award window was open. Nothing was changed: %s.")
 					:format(("award %s to %s"):format(tostring(loot), tostring(winner))))
@@ -63,17 +65,17 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 		end
 
 		if core.DB.modes.costvalue == "Percent" then
-			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), winner);
+			local wrow = PlayerRow(winner)
 
 			if core.DB.modes.mode == "Roll Based Bidding" then
-				if search then
-					cost = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp * (cost / 100)
+				if wrow then
+					cost = wrow.dkp * (cost / 100)
 					cost = CommDKP_round(cost, core.DB.modes.rounding);
 				else
 					print(L["ERROR"])
 				end
 			else
-				cost = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp * (cost / 100)
+				cost = wrow.dkp * (cost / 100)
 				cost = CommDKP_round(cost, core.DB.modes.rounding);
 			end
 		else
@@ -85,11 +87,11 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 		end
 
 		if reassign then
-			search_reassign = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), reassign, "index")
+			local old = CommDKP:Index_FindRow(loots, "index", reassign, true)
 
-			if search_reassign then
-				local deleted = CopyTable(CommDKP:GetTable(CommDKP_Loot, true)[search_reassign[1][1]])
-				local reimburse = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), deleted.player, "player")
+			if old then
+				local deleted = CopyTable(old)
+				local rrow = PlayerRow(deleted.player)
 				local newIndex = curOfficer.."-"..curTime-2
 				deleted.cost = deleted.cost * -1
 				deleted.deletes = reassign
@@ -99,11 +101,11 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 					bids = CopyTable(deleted.bids);
 					deleted.bids = nil;
 				end
-				CommDKP:GetTable(CommDKP_Loot, true)[search_reassign[1][1]].deletedby = newIndex
-				CommDKP:GetTable(CommDKP_DKPTable, true)[reimburse[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[reimburse[1][1]].dkp + deleted.cost
-				CommDKP:GetTable(CommDKP_DKPTable, true)[reimburse[1][1]].lifetime_spent = CommDKP:GetTable(CommDKP_DKPTable, true)[reimburse[1][1]].lifetime_spent + deleted.cost
-				table.insert(CommDKP:GetTable(CommDKP_Loot, true), 1, deleted)
-				CommDKP.Sync:SendData("CommDKPDelLoot", CommDKP:GetTable(CommDKP_Loot, true)[1])
+				old.deletedby = newIndex
+				rrow.dkp = rrow.dkp + deleted.cost
+				rrow.lifetime_spent = rrow.lifetime_spent + deleted.cost
+				table.insert(loots, 1, deleted)
+				CommDKP.Sync:SendData("CommDKPDelLoot", loots[1])
 			end
 		end
 
@@ -123,40 +125,40 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 			end
 			if Bids_Submitted[1] then
 				if Bids_Submitted[1].bid then
-					tinsert(CommDKP:GetTable(CommDKP_Loot, true), 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, bids={ }})
+					tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, bids={ }})
 					for k,v in pairs(BidsEntry) do
-						table.insert(CommDKP:GetTable(CommDKP_Loot, true)[1].bids, {bidder=k, bid=v});
+						table.insert(loots[1].bids, {bidder=k, bid=v});
 					end
 				elseif Bids_Submitted[1].roll then
-					tinsert(CommDKP:GetTable(CommDKP_Loot, true), 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, rolls={ }})
+					tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, rolls={ }})
 					for k,v in pairs(BidsEntry) do
-						table.insert(CommDKP:GetTable(CommDKP_Loot, true)[1].rolls, {bidder=k, roll=v});
+						table.insert(loots[1].rolls, {bidder=k, roll=v});
 					end
 				elseif Bids_Submitted[1].dkp then
-					tinsert(CommDKP:GetTable(CommDKP_Loot, true), 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, dkp={ }})
+					tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, dkp={ }})
 					for k,v in pairs(BidsEntry) do
-						table.insert(CommDKP:GetTable(CommDKP_Loot, true)[1].dkp, {bidder=k, dkp=v});
+						table.insert(loots[1].dkp, {bidder=k, dkp=v});
 					end
 				end
 			else
-				tinsert(CommDKP:GetTable(CommDKP_Loot, true), 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex})
+				tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex})
 			end
 		else
 			local newIndex = curOfficer.."-"..curTime
-			tinsert(CommDKP:GetTable(CommDKP_Loot, true), 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex})
+			tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex})
 			if reassign then
-				local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), reassign, "index")
+				local old2 = CommDKP:Index_FindRow(loots, "index", reassign)
 
-				if search and CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]].player ~= winner then
-					CommDKP:GetTable(CommDKP_Loot, true)[1].reassigned = true
+				if old2 and old2.player ~= winner then
+					loots[1].reassigned = true
 				end
 			end 
 			if type(bids) == "table" then
-				CommDKP:GetTable(CommDKP_Loot, true)[1].bids = bids
+				loots[1].bids = bids
 			end
 		end
 		CommDKP:BidsSubmitted_Clear()
-		CommDKP.Sync:SendData("CommDKPLootDist", CommDKP:GetTable(CommDKP_Loot, true)[1])
+		CommDKP.Sync:SendData("CommDKPLootDist", loots[1])
 		CommDKP:DKPTable_Set(winner, "dkp", CommDKP_round(cost, core.DB.modes.rounding), true)
 		CommDKP:LootHistory_Reset();
 		CommDKP:LootHistory_Update(L["NOFILTER"])
@@ -169,7 +171,8 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 			
 			local _, _, _, _, itemID = CommDKP:ParseItemLink(loot)	-- AD-13.4: string itemKey, cold-cache safe
 		
-			local search = CommDKP:GetTable(CommDKP_MinBids, true)[itemID]
+			local minBids = CommDKP:GetTable(CommDKP_MinBids, true)
+			local search = minBids[itemID]
 			local minBidAmount = CommDKP_round(CommDKP:GetMinBid(loot), core.DB.modes.rounding);
 			local lastBidAmount = CommDKP_round(core.BiddingWindow.cost:GetNumber(), core.DB.modes.rounding);
 
@@ -192,7 +195,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 
 			if not search then
 				--not found
-				CommDKP:GetTable(CommDKP_MinBids, true)[itemID] = minBidEntry;
+				minBids[itemID] = minBidEntry;
 				if mode == "Static Item Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
 					core.BiddingWindow.CustomMinBid:SetShown(true);
 					core.BiddingWindow.CustomMinBid:SetChecked(core.DB.defaults.CustomMinBid);
@@ -214,7 +217,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 				CommDKP:GetTable(CommDKP_MinBids, true)[itemID].item = minBidEntry.item;
 				CommDKP:GetTable(CommDKP_MinBids, true)[itemID].itemID = minBidEntry.itemID;
 
-				CommDKP.Sync:SendData("CommDKPSetPrice", CommDKP:GetTable(CommDKP_MinBids, true)[itemID]);
+				CommDKP.Sync:SendData("CommDKPSetPrice", minBids[itemID]);
 			end
 			
 			CommDKP:RefreshPriceTable();	-- AD-25 (S5)
@@ -511,22 +514,28 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 
 	local _, itemLink, itemIcon = CommDKP:ParseItemLink(loot)	-- AD-12.3
 	local curBoss, curZone, player, cost = boss, zone, player, cost
-	local class, search;
-	local PlayerList = {};
+	local class;
+	local PlayerList;
 	local mode = core.DB.modes.mode;
-	
-	
+	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)       -- AD-63 §5.2: hoisted
+
 	if player then
-		search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), player)
-		class = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].class)
+		local prow = CommDKP:Index_FindRow(rows, "player", player) or CommDKP:Index_FindRowCI(rows, "player", player)
+		class = CommDKP:GetCColors(prow.class)                    -- missing row errors as legacy
 	end
 
-	for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do
-		table.insert(PlayerList, CommDKP:GetTable(CommDKP_DKPTable, true)[i].player)
+	-- AD-63 §5.2 (BR-54.3): the sorted roster name list is cached until the bucket changes (identity + Index_Stamp).
+	local stamp = CommDKP:Index_Stamp(rows)
+	local cache = core.AwardNameCache
+	if not (cache and cache.rows == rows and cache.stamp == stamp) then
+		local list = {}
+		for i = 1, #rows do local p = rows[i].player; if p ~= nil then list[#list + 1] = p end end
+		table.sort(list, function(a, b) return a < b end)
+		cache = { rows = rows, stamp = stamp, list = list }
+		core.AwardNameCache = cache
+		local pr = core.BidProbe; if pr then pr.awardListBuilds = (pr.awardListBuilds or 0) + 1 end
 	end
-	table.sort(PlayerList, function(a, b)
-		return a < b
-	end)
+	PlayerList = cache.list                                     -- read-only by contract (the menu only reads it)
 
 	PlaySound(850)
 	core.AwardConfirm = core.AwardConfirm or AwardConfirm_Create()
@@ -599,10 +608,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	-- AD-12.6: flat list for small rosters, range submenus (with a correct checkmark) above FLAT_MAX.
 	local FLAT_MAX = 25
 	local function PlayerColorHex(name)
-		local classSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), name)
-		if classSearch then
-			return CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[classSearch[1][1]].class).hex
-		end
+		if CommDKP.ClassHexFor then return CommDKP:ClassHexFor(name, rows) end   -- AD-63 §5.2: O(1) via the AD-55 CI index
 		return "ff444444"
 	end
 

@@ -3,6 +3,42 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.2.1-beta.1] - 2026-12-07
+
+This is a Beta. It adds a live Loot Drops window, a single right-click menu on the minimap button, a clearer Looting Modes screen, and guildmate-to-guildmate history catch-up for Guild Mode. Your saved data carries over as it is. If you hit anything odd, please report it.
+
+### Added
+
+- **Loot Drops window.** When a boss drops loot, a window opens by itself with the items as clickable links.
+  - It picks up the Guild or Community Team theme you're raiding under, shows a badge in the header, and shows a Master Looter bar.
+  - Officers get **Open Bidding** and **Skip** buttons on each item. **DE** also works straight away, even if you never clicked Start Bid.
+  - Live bid countdowns run on each item. Items nobody bid on show **No bids**.
+  - Once every item is settled, the window closes itself after 10 seconds.
+- **Reopen the last drops.** Missed the window, or closed it too early? Right-click the minimap button and pick **Loot Drops**, or type `/dkp loot` (`/dkp lootdrops` works too). You'll see your last boss's drops for the Guild or Community Team you're in, until the next boss drops something. With nothing to show, the menu entry is greyed out and says "No loot drops yet".
+- **Raid/Party Loot Announcements (optional).** A new setting in Looting Modes posts the boss drops to raid or party chat so players without the addon can see them.
+  - It is off by default and is a Shared setting (see below).
+  - Raid members who run the addon don't see the duplicate chat lines. The addon hides them for you.
+- **One right-click menu on the minimap button.** It holds **Open DKP Window**, **General Options**, **Looting Modes**, **Loot Drops**, and **Pending Invites** when you have invites waiting.
+- **Clearer Options.**
+  - A short **Shared rules vs Only-you** explainer at the top of Options.
+  - **Open Looting Modes** in the Actions section.
+  - **Shared with Guild** or **Shared with Team** badges on settings everyone in the group uses. Settings with no badge only affect you.
+  - Community Teams options are hidden while you're looking at Guild Mode.
+- **Looting Modes header strip.** The top of Looting Modes shows the rules that are active right now, plus a marker when you have unsaved changes. Click it to jump to the right place.
+- **Guild Mode history catch-up between players.** If you were offline, your DKP history now fills in from other online guildmates. No Discord bot or outside server is needed. Officer changes to Looting Modes sync the same way in Guild Mode, even when two officers edit at once.
+
+### Changed
+
+- **Modes is now Looting Modes.** `Modes` and `DKP Modes` were renamed everywhere. `/dkp modes` still works, and `/dkp lootmodes` opens the same screen.
+- **Officer changes to Looting Modes are saved on purpose.** Edits wait behind **Save** and **Discard** buttons, so nothing goes out to your guild or team until you click Save.
+
+### Upgrade and Mixed-Version Notes
+
+- **Guild history catch-up works between players on v1.2.1 or newer.** A change made by an officer on an older version only spreads if an officer on v1.2.1 or newer was online to pick it up.
+- **Loot Drops and the new menu are per player.** Each person needs v1.2.1 or newer to get the window on their own screen.
+
+---
+
 ## [1.2.0] - 2026-12-06
 
 Version 1.2.0 adds a roll-based option to Zero Sum, makes ties easier to see, and fixes a few errors when switching modes. Your saved data carries over as it is.

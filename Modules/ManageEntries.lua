@@ -227,7 +227,6 @@ local function AddGuildToDKPTable(rank, level)
 	if CommDKP:PRMDenies("roster.edit") then return end
 	if CommDKP:Slice_IsRunning("addguild") then return end		-- coalesced: a second click while running is ignored
 	-- Phase 0
-	local team = CommDKP:GetCurrentTeamIndex()
 	local ctx = CommDKP.PRM:GetActiveContext()
 	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
 	local profiles = CommDKP:GetTable(CommDKP_Profiles, true)
@@ -245,7 +244,7 @@ local function AddGuildToDKPTable(rank, level)
 	local function Commit()
 		-- Phase 2: context guard
 		if not CommDKP.PRM:SameContext(ctx, CommDKP.PRM:GetActiveContext()) or CommDKP:GetTable(CommDKP_DKPTable, true) ~= rows then
-			CommDKP:Print(L["PRMCONTEXTCHANGED"] or "Mode or team changed; nothing was changed.")
+			CommDKP:Print(L["PRMCONTEXTCHANGED"])
 			return
 		end
 		local FlagRecovery = false

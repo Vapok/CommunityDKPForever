@@ -40,8 +40,11 @@ local function stageLoot(st, deadline)
 	local rows = st.loot
 	local s = st.r1
 	if not s then
-		s = { i = 1, n = #rows, keep = {}, seen = {} }
+		s = { i = 1, n = #rows, first = rows[1], cbase = #st.consolidated, keep = {}, seen = {} }
 		st.r1 = s
+	elseif #rows ~= s.n or rows[1] ~= s.first then		-- B-1: bucket mutated between slices: restart (row edits are idempotent)
+		for c = #st.consolidated, s.cbase + 1, -1 do st.consolidated[c] = nil end
+		s.i, s.n, s.first, s.keep, s.seen = 1, #rows, rows[1], {}, {}
 	end
 	local keep, seen, n, i, cnt = s.keep, s.seen, s.n, s.i, 0
 	local consolidated, officer = st.consolidated, st.officer
@@ -87,8 +90,11 @@ local function stageHistory(st, deadline)
 	local rows = st.hist
 	local s = st.r2
 	if not s then
-		s = { i = 1, n = #rows, keep = {}, seen = {}, deleted = 0 }
+		s = { i = 1, n = #rows, first = rows[1], cbase = #st.consolidated, keep = {}, seen = {}, deleted = 0 }
 		st.r2 = s
+	elseif #rows ~= s.n or rows[1] ~= s.first then		-- B-1: bucket mutated between slices: restart
+		for c = #st.consolidated, s.cbase + 1, -1 do st.consolidated[c] = nil end
+		s.i, s.n, s.first, s.keep, s.seen, s.deleted = 1, #rows, rows[1], {}, {}, 0
 	end
 	local keep, seen, n, i, cnt = s.keep, s.seen, s.n, s.i, 0
 	local consolidated, officer = st.consolidated, st.officer

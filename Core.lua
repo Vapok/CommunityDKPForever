@@ -2319,6 +2319,8 @@ function CommDKP:Table_Search(tar, val, field, limit)   -- AD-55 §4.1: one stri
 		if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) then
 			local up = (b <= 90) and b or (b - 32)                  -- AD-55 §4.1: no string.upper here (one upper per call)
 			parts[i] = "[" .. string.char(up + 32, up) .. "]"
+		elseif b == 0 then
+			parts[i] = "%z"                                         -- Lua 5.1: raw NUL would end the pattern early
 		elseif c:find("^[%^%$%(%)%%%.%[%]%*%+%-%?]$") then
 			parts[i] = "%" .. c
 		else
@@ -2331,7 +2333,7 @@ function CommDKP:Table_Search(tar, val, field, limit)   -- AD-55 §4.1: one stri
 		if tv == "string" then
 			return #v == vlen and (v == needle or v == value or v:find(pat) ~= nil)
 		elseif tv == "number" then
-			if (nval ~= nil and v == nval) or v ~= v or v == math.huge or v == -math.huge then
+			if nval ~= nil or v ~= v or v == math.huge or v == -math.huge then
 				return tostring(v):find(pat) ~= nil
 			end
 			return false

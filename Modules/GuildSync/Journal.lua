@@ -9,7 +9,7 @@ local _, core = ...
 local CommDKP = core.CommDKP
 CommDKP.GuildSync = CommDKP.GuildSync or {}
 local GS = CommDKP.GuildSync
-GS.SCHEMA, GS.PREFIX, GS.MIN_BUILD = 1, "CDKPF-GSync", 10201
+GS.SCHEMA, GS.PREFIX, GS.MIN_BUILD = 1, "CDKPF-GSync", 1020091
 GS.Journal = GS.Journal or {}
 local J = GS.Journal
 

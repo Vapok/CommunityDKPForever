@@ -83,7 +83,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 
 **Version sites (bump together in one pass, same `X.Y.Z` everywhere):**
 1. `CommunityDKPForever.toc`: `## Version: X.Y.Z`
-2. `Core.lua`: `core.MonVersion = "X.Y.Z"`, `core.SemVer = "vX.Y.Z"` (no `-r` suffix), and `core.BuildNumber = X*10000 + Y*100 + Z` (Y, Z <= 99; e.g. 1.1.0 = `10100`).
+2. `Core.lua`: `core.MonVersion = "X.Y.Z"`, `core.SemVer = "vX.Y.Z"` (no `-r` suffix), and `core.BuildNumber = X*1000000 + Y*10000 + Z*100` (Y, Z <= 99; e.g. 1.2.1 = `1020100`; v1.0.0–v1.2.0 shipped on the legacy scale as `10000`/`10100`/`10200`).
 3. `Localization/Localization.en.lua`: the release notes `CHANGELOG1`–`CHANGELOG8` (`CHANGELOG1` carries the `vX.Y.Z` title).
 4. `CHANGELOG.md` and `README.md`: new `X.Y.Z` section and "What's New" text. These are written by `doc-editor` in its own commit, not the version-bump commit (for 1.1.0: `c971e47`). Then sync `../Harness/projects/CommunityDKPForever/releases/CURSEFORGE_DESCRIPTION.html`.
 
@@ -101,12 +101,11 @@ Before tagging, confirm `.pkgmeta` ignores `addon.harness.json`, `CLAUDE.md`, an
 ### Pre-Release (Alpha / Beta) Versioning & Publishing
 **SemVer format:** `X.Y.Z-alpha.N` or `X.Y.Z-beta.N`, with `N` in `1..9` and no leading zeros. No other tags are accepted (`rc` is rejected). The pre-release string applies to the version sites above: `.toc` `## Version: 1.2.0-beta.1`, `core.MonVersion = "1.2.0-beta.1"`, `core.SemVer = "v1.2.0-beta.1"`, and the `CHANGELOG1` title.
 
-**`core.BuildNumber`** (integer; `base = X*10000 + Y*100 + Z`):
-- Final `X.Y.Z`: `base` (e.g. `1.2.0` → `10200`).
-- `X.Y.Z-beta.N`: `base - (10 - N)` (e.g. `1.2.0-beta.1` → `10191`, `beta.2` → `10192`, `beta.9` → `10199`).
-- `X.Y.Z-alpha.N`: `base - (20 - N)` (e.g. `1.2.0-alpha.1` → `10181`, `alpha.9` → `10189`).
-- Ordering: `alpha.1..9` < `beta.1..9` < final. `BuildNumber` must stay `>= 10000` (AD-19 epoch).
-- **Overlap guard:** pre-releases of `X.Y.Z` borrow builds `base-19 .. base-1`, which are the builds of `X.(Y-1).81 .. 99`. Never ship a patch `X.(Y-1).Z` with `Z >= 81` while a pre-release of the next minor is live.
+**`core.BuildNumber`** (integer; `base = X*1000000 + Y*10000 + Z*100`, AD-50):
+- Final `X.Y.Z`: `base` (e.g. `1.2.1` → `1020100`).
+- `X.Y.Z-beta.N`: `base - (10 - N)` (e.g. `1.2.1-beta.1` → `1020091`, `beta.2` → `1020092`, `beta.9` → `1020099`).
+- `X.Y.Z-alpha.N`: `base - (20 - N)` (e.g. `1.2.1-alpha.1` → `1020081`, `alpha.9` → `1020089`).
+- Ordering: `alpha.1..9` < `beta.1..9` < final. A pre-release of any `X.Y.Z` always lies in `(base-100, base)`, so it sorts above the previous release and below its own final. `BuildNumber` must stay `>= 1000000` (legacy builds `<= 10200` are all lower).
 
 **`CHANGELOG.md` headings:** pre-releases use the exact heading `## [X.Y.Z-beta.N]`. For the final `X.Y.Z` release, place `## [X.Y.Z]` **above** any beta headings for that version (or fold/remove the beta sections). `package_release.py`'s `extract_changelog_notes` takes the first heading that starts with the version and does not stop at the `-` suffix, so a `## [X.Y.Z-beta.N]` heading placed above `## [X.Y.Z]` would supply the final release notes.
 

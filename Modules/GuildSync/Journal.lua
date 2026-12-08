@@ -612,9 +612,11 @@ function J:PlanCut(header)
 		local cur = type(ve) == "table" and type(ve.s) == "number" and ve.s or 0
 		if plan.forked[c] or cur < ref.s then
 			plan.vv[c] = { s = ref.s, h = ref.h }
-			if plan.forked[c] or type(fl) ~= "table" or (fl.s or 0) < ref.s then
-				plan.floor[c] = { s = ref.s, h = ref.h }
-			end
+		end
+		-- AD-60 AC-61.3: the floor follows the cut even when my vv already reached it (StartGC drops ops <= the cut,
+		-- and HeldVV / Missing() need the floor to see those ops as held)
+		if plan.forked[c] or type(fl) ~= "table" or (fl.s or 0) < ref.s then
+			plan.floor[c] = { s = ref.s, h = ref.h }
 		end
 		plan.gc[c] = ref.s
 	end

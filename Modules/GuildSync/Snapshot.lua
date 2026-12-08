@@ -372,7 +372,9 @@ end
 -- kind: G W R H L A M X. -> true | false, reason
 function S.CheckRow(kind, row)
 	if type(row) ~= "table" or IsSecret(row) then return false, "type" end
-	if not CheckValue(row, 1, { n = 0 }) then return false, "shape" end
+	-- AD-60 60G: a W row wraps the value in its LWW stamp ({ k, v = { L, c, s, v = <value> } }), one table level deeper than
+	-- every other row kind; the default `modes` value (an array of 3 settings tables) would otherwise exceed MAX_DEPTH.
+	if not CheckValue(row, kind == "W" and 0 or 1, { n = 0 }) then return false, "shape" end
 	if kind == "R" then
 		if not NonEmptyStr(row.player, 64) then return false, "player" end
 		if not (NumOrNil(row.dkp) and NumOrNil(row.lifetime_gained) and NumOrNil(row.lifetime_spent)) then return false, "num" end

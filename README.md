@@ -2,7 +2,7 @@
 
 CommunityDKP Forever is an in-game DKP addon for **World of Warcraft: Forever**. It keeps track of DKP, runs loot bids, records who got what, and handles raid attendance.
 
-Version 1.1.0 adds **Community Teams**, a second way to run DKP for any group you put together yourself, whether it's in a guild or not. Your guild's own raids still run in **Guild Mode**. The two sit side by side on the main window, each with its own roster, points and history.
+Community Teams give you a second way to run DKP for any group you put together yourself, whether it's in a guild or not. Your guild's own raids still run in **Guild Mode**. The two sit side by side on the main window, each with its own roster, points and history.
 
 - **Game client:** World of Warcraft: Forever `1.60.1` (Interface `16001`)
 - **Install folder:** `World of Warcraft/_forever_/Interface/AddOns/CommunityDKPForever`
@@ -10,6 +10,22 @@ Version 1.1.0 adds **Community Teams**, a second way to run DKP for any group yo
 - **Full guide:** [GitHub Wiki](https://github.com/Vapok/CommunityDKPForever/wiki/Home)
 
 ![Roster window](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/Roster%20Window.png)
+
+---
+
+## What's New in 1.2.1 Beta 1
+
+This is a Beta release. Your saved data carries over as it is.
+
+- **Loot Drops window.** When a boss drops loot, a window opens with the items as links. It uses your Guild or Community Team theme and shows the Master Looter. Officers get **Open Bidding** and **Skip** buttons per item, and **DE** works right away. Bids show a live countdown, items nobody wanted show **No bids**, and the window closes 10 seconds after the last item is settled.
+- **Reopen it any time.** Right-click the minimap button and pick **Loot Drops**, or type `/dkp loot`. You'll see your last boss's drops for the Guild or Team you're in, until the next boss drops something.
+- **Optional raid/party loot announcements.** Turn it on in Looting Modes (off by default) and the drops get posted for players who don't run the addon. Raid members who do run it don't see the duplicate lines.
+- **One minimap menu.** Right-click the minimap button for **Open DKP Window**, **General Options**, **Looting Modes**, **Loot Drops**, and **Pending Invites** when you have some.
+- **Looting Modes.** `Modes` is now **Looting Modes**. The top strip shows the rules that are active and whether you have unsaved changes. Officer edits wait behind **Save** and **Discard**.
+- **Clearer Options.** A short "Shared rules vs Only-you" note, **Shared with Guild** / **Shared with Team** badges, and Community Teams options hidden while you're in Guild Mode.
+- **Guild Mode catch-up.** DKP history fills in from other online guildmates, and officer Looting Modes changes sync between officers. No Discord bot or outside server needed.
+
+The [CHANGELOG](CHANGELOG.md) has the full list.
 
 ---
 
@@ -44,7 +60,7 @@ The [CHANGELOG](CHANGELOG.md) has the full list.
 
 ### Four DKP modes
 
-Pick one in `/dkp modes`:
+Pick one in **Looting Modes** (`/dkp modes` or `/dkp lootmodes`):
 
 | Mode | How it works |
 |---|---|
@@ -52,6 +68,37 @@ Pick one in `/dkp modes`:
 | **Static Item Values** | Every item has a set price. Players say they want it and the officer picks who gets it. |
 | **Roll-Based Bidding** | Players `/random` within a range based on their DKP. Highest roll wins. |
 | **Zero-Sum DKP** | DKP spent on an item goes into a bank and is paid back out to the group, so the total DKP stays the same. |
+
+### Loot Drops window
+
+When a boss drops loot, the Loot Drops window opens by itself.
+
+1. The items show up as links, under your Guild or Community Team theme, with the Master Looter at the bottom.
+2. An officer clicks **Open Bidding** on an item to start bids, or **Skip** to pass on it. **DE** sends it to disenchant without starting a bid.
+3. Each item shows a live countdown, then the winner, or **No bids** if nobody bid.
+4. Ten seconds after every item is settled, the window closes.
+
+To see it again, right-click the minimap button and pick **Loot Drops**, or type `/dkp loot`. It shows your last boss's drops for your current Guild or Team until the next boss drops something.
+
+If you want players without the addon to see the drops too, turn on **Raid/Party Loot Announcements** in Looting Modes. It's off by default, and addon users don't get the duplicate chat lines.
+
+### Minimap menu
+
+Right-click the minimap button for **Open DKP Window**, **General Options**, **Looting Modes**, **Loot Drops**, and **Pending Invites** (only when you have invites waiting). **Loot Drops** is greyed out until a boss has dropped something.
+
+### Looting Modes
+
+Looting Modes holds the rules for how loot is handled. The strip at the top shows what's active, and a marker when you have unsaved changes. Officers change rules, then click **Save** to send them out, or **Discard** to drop the edits. In Guild Mode, officer changes and DKP history also catch up between online guildmates, so a late login still gets up to date.
+
+### Slash commands
+
+| Command | What it does |
+|---|---|
+| `/dkp` | Opens the main window. |
+| `/dkp loot` (or `/dkp lootdrops`) | Opens the Loot Drops window with your last boss's drops. |
+| `/dkp modes` (or `/dkp lootmodes`) | Opens Looting Modes. |
+
+The wiki's Commands and FAQ page lists the rest.
 
 ### The main window (`/dkp`)
 
@@ -62,7 +109,7 @@ The DKP roster is on the left. The tabs down the right-hand side change what sho
 | **Roster** | Search the DKP table and filter it by class, group, online status or raid membership. A class distribution graph sits underneath. |
 | **Adjust DKP** | Boss kill bonuses, the Raid Timer, manual adjustments, weekly decay and Zero Sum payouts. |
 | **Manage** | Add and remove players, set up raid teams, and set the officer whitelist. |
-| **Options** | Default bonus amounts, minimum and maximum bids, bid timer, window scale and accent colors. |
+| **Options** | Default bonus amounts, minimum and maximum bids, bid timer, window scale and accent colors. Badges show which settings are shared with your Guild or Team and which only affect you. |
 | **Loot History** | Every item handed out, who got it, what it cost, and which boss and zone it came from. |
 | **DKP History** | Every DKP award, adjustment and decay. |
 | **Item Prices** | Item prices (minimum bid or fixed cost) and how many times each item has been disenchanted. |

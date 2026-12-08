@@ -22,6 +22,7 @@ Localization/Localization.tw.lua
 Localization/Fallback.lua
 embeds.xml
 Core.lua
+Modules/CoreIndex.lua
 Modules/PRM/Context.lua
 Modules/PRM/Store.lua
 Modules/PRM/Roles.lua

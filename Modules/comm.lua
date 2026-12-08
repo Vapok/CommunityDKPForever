@@ -23,31 +23,33 @@ local function AlreadyHaveIndex(tbl, index, depth)
 end
 CommDKP.AlreadyHaveIndex = AlreadyHaveIndex  -- exposed for headless tests
 
-function CommDKP:ValidateSender(sender)                -- returns true if "sender" has permission to write officer notes. false if not or not found.
-  sender = CommDKP:ResolveRosterName(sender)           -- AD-10.3: legacy bare first names ("Bank") -> "Bank Robbers"
-  local rankIndex = CommDKP:GetGuildRankIndex(sender);
-
-  if rankIndex == 1 then             -- automatically gives permissions above all settings if player is guild leader
-    return true;
+function CommDKP:ValidateSender(sender)                -- AD-55 §4.4.1 (CDKP-050): roster cache + per-sender memo
+  local wl = CommDKP:GetTable(CommDKP_Whitelist)
+  local PRM = CommDKP.PRM
+  local memoOK = type(sender) == "string" and not (issecretvalue and issecretvalue(sender))
+    and not (PRM and PRM.routing) and IsInGuild()
+  if memoOK then
+    local m = CommDKP:SenderMemo_Get(sender, wl)
+    if m ~= nil then return m end
   end
-  if #CommDKP:GetTable(CommDKP_Whitelist) > 0 then                  -- if a whitelist exists, checks that rather than officer note permissions
-    for i=1, #CommDKP:GetTable(CommDKP_Whitelist) do
-      if CommDKP:SamePlayer(CommDKP:GetTable(CommDKP_Whitelist)[i], sender) then
-        return true;
-      end
-    end
-    return false;
+  local who = CommDKP:ResolveRosterName(sender)        -- AD-10.3
+  local rankIndex = CommDKP:GetGuildRankIndex(who)
+  local result, definitive
+  if rankIndex == 1 then
+    result, definitive = true, true
+  elseif #wl > 0 then
+    result, definitive = false, true
+    for i = 1, #wl do if CommDKP:SamePlayer(wl[i], who) then result = true; break end end
+  elseif rankIndex then
+    local f = CommDKP:GetRankOfficerFlag(rankIndex)
+    if f == nil then result, definitive = false, false  -- AD-34.4: unresolved fails closed, NOT memoized
+    else result, definitive = f, true end
   else
-    if rankIndex then
-      local ok, flags = pcall(function() return C_GuildInfo and C_GuildInfo.GuildControlGetRankFlags and C_GuildInfo.GuildControlGetRankFlags(rankIndex) end)
-      if ok and type(flags) == "table" and flags[12] ~= nil then
-        return flags[12] and true or false
-      end
-      return false                     -- AD-34.4 (G-26.5): unresolvable rank flags fail closed (BR-26.3)
-    else
-      return false;
-    end
+    result, definitive = false, true
   end
+  local R = CommDKP:GuildRoster_Get()
+  if memoOK and definitive and R.built and R.count > 0 then CommDKP:SenderMemo_Put(sender, wl, result) end
+  return result
 end
 
 -------------------------------------------------
@@ -230,6 +232,7 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
       -- OFFICER LEVEL DATA
       ---
       if CommDKP:ValidateSender(sender) then    -- validates sender as an officer. fail-safe to prevent addon alterations to manipulate DKP table
+        CommDKP:Index_Touch(nil)   -- AD-55 §3.4.4: officer data below may bulk-mutate indexed tables
 
         if (prefix == "CommDKPBCastMsg") and not CommDKP:IsSelf(sender) then
           CommDKP:Print(_objReceived.Data);

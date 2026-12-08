@@ -1233,11 +1233,7 @@ function CommDKP:DKPTable_Create()
 	CommDKP.DKPTable.SeedVerify:SetScript("OnLeave", function(self)
 		GameTooltip:Hide()
 	end)
-	CommDKP.DKPTable.SeedVerify:SetScript("OnMouseDown", function()  -- broadcast button
-		if core.IsOfficer then	
-			CommDKP_BroadcastFull_Init() 	-- launches Broadcast UI
-		end
-	end)
+	-- AD-58 §6.3: the pip has no click action (Broadcast UI retired).
 
 	CommDKP.DKPTable.SeedVerifyIcon = CommDKP.DKPTable.SeedVerify:CreateTexture(nil, "ARTWORK", nil)   -- seed verify (footer left) pip fill
 	W.StyleStatusPip(CommDKP.DKPTable.SeedVerify, CommDKP.DKPTable.SeedVerifyIcon)

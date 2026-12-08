@@ -56,8 +56,9 @@ CommDKP.Sync.JOURNALED = {            -- officer data: authored once into Guild 
 CommDKP.Sync.RETIRED_META = {         -- storm / handshake prefixes: never sent, never decoded
   CommDKPSeed = true, CommDKPBuild = true, CommDKPQuery = true, CommDKPTalents = true, CommDKPRoles = true,
   CDKProfileSend = true, CommDKPCurTeam = true,
+  CommDKPAllTabs = true, CommDKPMerge = true, CommDKPPreBroad = true,   -- AD-58 §6.2: bulk paths retired
 }
-CommDKP.Sync.RETIRED_PREFIXES = {}    -- JOURNALED ∪ RETIRED_META (19 entries)
+CommDKP.Sync.RETIRED_PREFIXES = {}    -- JOURNALED ∪ RETIRED_META (22 entries)
 for p in pairs(CommDKP.Sync.JOURNALED) do CommDKP.Sync.RETIRED_PREFIXES[p] = true end
 for p in pairs(CommDKP.Sync.RETIRED_META) do CommDKP.Sync.RETIRED_PREFIXES[p] = true end
 CommDKP.Sync.LEGACY_WIRE_MIN = "1.2.1-beta.3"
@@ -73,14 +74,13 @@ CommDKP.Sync.PRM_SEND_MAP = {
   CommDKPBossLoot = { live = "BOSSLOOT" }, CommDKPBCastMsg = { live = "MSG" }, CommDKPBidder = { live = "BID" },
   CommDKPZSumBank = { live = "ZSUMBANK" },
 }
--- Not in the map (dropped in PRM, §2.8 "Disabled"): CommDKPAllTabs, CommDKPMerge, CommDKPPreBroad, CDKPWhitelist,
+-- Not in the map (dropped in PRM, §2.8 "Disabled"; AllTabs/Merge/PreBroad retired by AD-58): CDKPWhitelist,
 -- CommDKPTeams, CommDKPCurTeam. CommDKPRaidTime too (AD-42 §1.6): a Community Team timer goes out as LIVE RTIMER
 -- (RaidTimer.lua), never in the v1.0.0 strings. GM_ONLY_SEND is empty since AD-57 (the meta prefixes are retired).
 
 function CommDKP.Sync:OnEnable()
   -- AD-57 §3.10: retired prefixes only reach the one-line notice stub (no decode, no reply).
   for p in pairs(CommDKP.Sync.RETIRED_PREFIXES) do CommDKP.Sync:RegisterComm(p, "OnRetiredComm") end
-  CommDKP.Sync:RegisterComm("CommDKPMerge", CommDKP.Sync:OnCommReceived())      -- Broadcasts 2 weeks of data from officers (for merging)
   CommDKP.Sync:RegisterComm("CommDKPBCastMsg", CommDKP.Sync:OnCommReceived())      -- broadcasts a message that is printed as is
   CommDKP.Sync:RegisterComm("CommDKPCommand", CommDKP.Sync:OnCommReceived())      -- broadcasts a command (ex. timers, bid timers, stop all timers etc.)
   CommDKP.Sync:RegisterComm("CDKPWhitelist", CommDKP.Sync:OnCommReceived())      -- broadcasts whitelist
@@ -91,8 +91,6 @@ function CommDKP.Sync:OnEnable()
   CommDKP.Sync:RegisterComm("CommDKPBidShare", CommDKP.Sync:OnCommReceived())      -- broadcast accepted bids
   CommDKP.Sync:RegisterComm("CommDKPBidder", CommDKP.Sync:OnCommReceived())      -- Submit bids
   CommDKP.Sync:RegisterComm("CommDKPBidAck", CommDKP.Sync:OnCommReceived())      -- AD-54: accepted-bid ack (WHISPER, auctioneer -> bidder)
-  CommDKP.Sync:RegisterComm("CommDKPAllTabs", CommDKP.Sync:OnCommReceived())      -- Full table broadcast
-  CommDKP.Sync:RegisterComm("CommDKPPreBroad", CommDKP.Sync:OnCommReceived())      -- send info that full broadcast is starting
   if CommDKP.PRM and CommDKP.PRM.Wire then CommDKP.PRM.Wire:RegisterPrefixes() end   -- AD-38 §4.2
   if CommDKP.GuildSync and CommDKP.GuildSync.Engine then CommDKP.GuildSync.Engine:RegisterPrefix() end   -- CDKP-041 §14.1
 end
@@ -157,9 +155,6 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
         if (prefix == "CommDKPBCastMsg") and not CommDKP:IsSelf(sender) then
           CommDKP:Print(_objReceived.Data);
           return;
-        elseif prefix == "CommDKPPreBroad" then
-          CommDKP:PreBroadReceived(_objReceived, sender);
-          return;
         elseif prefix == "CommDKPCommand" then
           CommDKP:CommandReceived(_objReceived, sender);
           return;
@@ -169,13 +164,7 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
         end
 
         if not CommDKP:IsSelf(sender) then
-          if prefix == "CommDKPAllTabs" then   -- receives full table broadcast
-            CommDKP:AllTabsReceived(_objReceived, sender);
-            return;
-          elseif prefix == "CommDKPMerge" then
-            CommDKP:MergeReceived(_objReceived, distribution, sender);
-            return;
-          elseif prefix == "CDKPWhitelist" then 
+          if prefix == "CDKPWhitelist" then 
             CommDKP:WhiteListReceived(_objReceived);
             return;
           elseif prefix == "CommDKPStand" then
@@ -253,10 +242,6 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
     end
     return
   end
-  if prefix == "CommDKPAllTabs" and target == nil then   -- AD-46 §11.8 BASE after a full broadcast. Deleted by CDKP-056.
-    local A = CommDKP.GuildSync and CommDKP.GuildSync.Adapter
-    if A and A.OnFullBroadcast then pcall(A.OnFullBroadcast, A) end
-  end
 
   -- 2.3.0 object being sent with almost everything?
   -- the idea is to envelope the old message into another object and then decode it on receiving end
@@ -272,8 +257,7 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
     Data = nil,
     Prefix = prefix
   };
-  -- AD-57 §3.4: Teams only rides the AllTabs bulk envelope (read by AllTabsReceived); deleted with CDKP-056.
-  if prefix == "CommDKPAllTabs" then _objToSend.Teams = CommDKP:GetTable(CommDKP_DB, false)["teams"] end
+  -- AD-58 §6.2: no envelope carries Teams any more (the AllTabs bulk path is retired).
 
   -- everything else but CommDKPBuild is getting compressed
   _objToSend.Data = data; -- if we send table everytime we have to serialize / deserialize anyway
@@ -356,21 +340,6 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
         return;
       end  
   
-      if prefix == "CommDKPPreBroad" then
-        CommDKP:PreBroadSend(prefix, _compressedObj, target);
-        return;
-      end
-  
-      if prefix == "CommDKPAllTabs" then
-        CommDKP:AllTabsSend(prefix, _compressedObj, target);
-        return;
-      end
-  
-      if prefix == "CommDKPMerge" then
-        CommDKP:MergeSend(prefix, _compressedObj, target);
-        return;
-      end
-      
       -- what is being sent here?
       if target then
         CommDKP.Sync:SendCommMessage(prefix, CommDKP.Sync:ToPrintSafePacket(_compressedObj), "WHISPER", target)   -- AD-36.6.3 (BR-28.20)
@@ -382,8 +351,7 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
   end
   end -- Dispatch
 
-  -- Save/restore (not just clear): AllTabsSend/MergeSend call SendData("CommDKPPreBroad") *inside* this
-  -- dispatch, and the outer AllTabs/Merge send that follows must keep its own stamp.
+  -- Save/restore (not just clear), so a re-entrant SendData keeps the outer send's stamp.
   local prevTeamKey = CommDKP.Sync._gateTeamKey
   CommDKP.Sync._gateTeamKey = tostring(_objToSend.CurrentTeam) .. ":" .. tostring(targetTeam)
   local ok, err = xpcall(Dispatch, WithStack)   -- AD-6.1: keep the failing *Send frame in the error report
@@ -435,407 +403,6 @@ function CommDKP.Sync:DeserializeStringToTable(_string)
     return success, _obj;
   end
 
-end
-
-
-----------
--- FULL BROADCAST HANDLERS
-----------
-
-function CommDKP:AllTabsSend(prefix, commObject, channel)
-  local _channel = channel or "GUILD";
-  local _prefix = prefix or "CommDKPAllTabs";
-
-  if channel then -- check if we are targeting specific player
-    print("[CommunityDKP] COMMS: You started Full Broadcast for team "..CommDKP:GetTeamName(CommDKP:GetCurrentTeamIndex()).." to player "..channel);
-    local wPacket = CommDKP.Sync:ToPrintSafePacket(commObject)   -- AD-34.2 (G-26.2)
-    CommDKP.Sync:SendCommMessage(prefix, wPacket, "WHISPER", channel, "NORMAL", CommDKP_BroadcastFull_Callback, channel);
-  else
-    CommDKP.Sync:SendData("CommDKPPreBroad", prefix, nil);
-    CommDKP.Sync:SendCommMessage(prefix, commObject, _channel, nil, "NORMAL", CommDKP_BroadcastFull_Callback, _channel);
-  end
-end
-
-
-function CommDKP:AllTabsReceived(commObject, sender)   -- AD-15.5(a)
-  --[[ 
-      commObject = {
-        Teams = {},
-        CurrentTeam = "0",
-        Data = {
-          DKPTable = {},
-          DKP = {}, 
-          Loot = {}, 
-          Archive = {}, 
-          MinBids = {},
-          Teams= {} 
-        }
-      }
-    --]]
-
-  -- AD-30.1.3(b): what this broadcast says about MY row, captured before anything is sorted or overwritten.
-  if not CommDKP:IsSelf(sender) then core.LastOfficerSender = sender end
-  local selfState = CommDKP:IncomingSelfMetaState(commObject.Data and commObject.Data.DKPTable)
-  core.LastBroadcastSelfMeta = { state = selfState, kind = "full", from = CommDKP:NormalizeName(sender), t = GetTime() }
-  if type(commObject.Data) == "table" and type(commObject.Data.DKPTable) == "table" then
-    local curRows = CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)
-    local curProfs = CommDKP:GetTable(CommDKP_Profiles, true, commObject.CurrentTeam)
-    local harvested = false
-    for i = 1, #commObject.Data.DKPTable do
-      local src = commObject.Data.DKPTable[i]
-      if type(src) == "table" and type(src.player) == "string" and src.player ~= "" and not CommDKP:IsSelf(src.player) then
-        CommDKP:CachePlayerMeta(src.player, { spec = src.spec, roleData = not CommDKP:IsPlaceholderMeta("role", src.role) and src.spec or nil, version = src.version, class = src.class }, true)   -- AD-34.6: relayed = fill-only
-        local hit = CommDKP:Table_Search(curRows, src.player, "player")
-        if hit then
-          local row = curRows[hit[1][1]]
-          if CommDKP:IsPlaceholderMeta("spec", row.spec) and not CommDKP:IsPlaceholderMeta("spec", src.spec) then row.spec = src.spec; harvested = true end
-          if CommDKP:IsPlaceholderMeta("role", row.role) and not CommDKP:IsPlaceholderMeta("role", src.role) then row.role = src.role; harvested = true end
-          if CommDKP:IsPlaceholderMeta("version", row.version) and not CommDKP:IsPlaceholderMeta("version", src.version) then row.version = src.version; harvested = true end
-          if type(curProfs[src.player]) ~= "table" then curProfs[src.player] = CommDKP:GetDefaultEntity() end
-          curProfs[src.player].player = src.player
-          curProfs[src.player].spec = row.spec
-          curProfs[src.player].role = row.role
-          curProfs[src.player].version = row.version
-        end
-      end
-    end
-    if harvested then CommDKP:FilterDKPTable(core.currentSort, "reset") end
-  end
-
-  table.sort(commObject.Data.Loot, function(a, b)
-    return a["date"] > b["date"]
-  end)
-
-  table.sort(commObject.Data.DKP, function(a, b)
-    return a["date"] > b["date"]
-  end)
-
-  if commObject.Data.MinBids ~= nil then
-    table.sort(commObject.Data.MinBids, function(a, b)
-      --Ensure that if there is a data issue, we detect and move on during syncs.
-      local aItem = a["item"] or a["link"];
-      local bItem = b["item"] or b["link"];
-
-      return aItem < bItem
-    end)
-  end
-
-  -- AD-36.2.3 (BR-28.5, CM-11): an EMPTY incoming DKP / Loot array is "not newer" (it has no [1]); only non-empty ones
-  -- are compared. The local "both non-empty" requirement is unchanged.
-  local inDKP, inLoot = commObject.Data.DKP, commObject.Data.Loot
-  local myDKP = CommDKP:GetTable(CommDKP_DKPHistory, true, commObject.CurrentTeam)
-  local myLoot = CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam)
-  if (#myDKP > 0 and #myLoot > 0) and (
-      (#inDKP > 0 and inDKP[1].date < myDKP[1].date) or
-      (#inLoot > 0 and inLoot[1].date < myLoot[1].date)
-    ) then
-
-    local entry1 = (#inLoot > 0) and ("Loot: "..inLoot[1].loot.." |cff616ccf"..L["WONBY"].." "..inLoot[1].player.." ("..date("%b %d @ %H:%M:%S", inLoot[1].date)..") by "..(CommDKP:StripRealm(inLoot[1].index) or "?").."|r") or ""  -- AD-9.6
-    local entry2 = (#inDKP > 0) and ("DKP: |cff616ccf"..inDKP[1].reason.." ("..date("%b %d @ %H:%M:%S", inDKP[1].date)..") - "..(CommDKP:StripRealm(inDKP[1].index) or "?").."|r") or ""
-
-    StaticPopupDialogs["FULL_TABS_ALERT"] = {
-      text = "|CFFFF0000"..L["WARNING"].."|r: "..string.format(L["NEWERTABS1"], CommDKP:NormalizeName(sender) or "?").."\n\n"..entry1.."\n\n"..entry2.."\n\n"..L["NEWERTABS2"],
-      button1 = L["YES"],
-      button2 = L["NO"],
-      OnAccept = function()
-        local follow = tostring(commObject.CurrentTeam) == tostring(CommDKP:GetCurrentTeamIndex())               -- AD-36.5.5 (a)
-          or #CommDKP:GetTable(CommDKP_DKPTable, true, CommDKP:GetCurrentTeamIndex()) == 0                          -- (b), before replacement
-        local metaIndex = CommDKP:BuildKnownMetaIndex()   -- AD-26.4.3: pre-overwrite snapshot
-        if type(commObject.Data.DKPTable) == "table" then
-          for i = 1, #commObject.Data.DKPTable do
-            local r = commObject.Data.DKPTable[i]
-            if type(r) == "table" and type(r.player) == "string" and not CommDKP:IsSelf(r.player) then
-              CommDKP:CachePlayerMeta(r.player, { spec = r.spec, roleData = not CommDKP:IsPlaceholderMeta("role", r.role) and r.spec or nil, version = r.version, class = r.class }, true)   -- AD-34.6: relayed = fill-only
-            end
-          end
-        end
-        CommDKP:SetTable(CommDKP_DKPTable, true, commObject.Data.DKPTable, commObject.CurrentTeam);
-        CommDKP:RestoreKnownPlayerMeta(commObject.CurrentTeam, metaIndex)
-        for i = 1, #commObject.Data.DKPTable do
-          local r = commObject.Data.DKPTable[i]
-          if type(r) == "table" and type(r.player) == "string" and r.player ~= "" then
-            CommDKP:GetTable(CommDKP_Profiles, true, commObject.CurrentTeam)[r.player] = r
-          end
-        end
-        CommDKP:SetTable(CommDKP_DKPHistory, true, commObject.Data.DKP, commObject.CurrentTeam);
-        CommDKP:SetTable(CommDKP_Loot, true, commObject.Data.Loot, commObject.CurrentTeam);
-        CommDKP:GetTable(CommDKP_DKPHistory, true, commObject.CurrentTeam).seed = 0   -- AD-36.3.2 (BR-28.9b): same as the no-popup branch;
-        CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam).seed = 0         -- also drops an older client's serialized .seed
-        CommDKP:SetTable(CommDKP_Archive, true, commObject.Data.Archive, commObject.CurrentTeam);
-
-        local minBidTable = CommDKP:FormatPriceTable(commObject.Data.MinBids, true);
-        local newMinBidTable = {}
-        for i=1, #minBidTable do
-          local id = minBidTable[i].itemID;
-          if id == nil and minBidTable[i].link ~= nil then
-            id = minBidTable[i].link:match("|Hitem:(%d+):")
-          end
-          if id ~= nil then
-            newMinBidTable[id] = minBidTable[i];
-          end
-        end
-
-        CommDKP:SetTable(CommDKP_MinBids, true, newMinBidTable, commObject.CurrentTeam);
-        core.DB["teams"] = commObject.Teams;
-
-        if follow then CommDKP:SetCurrentTeam(commObject.CurrentTeam) end   -- AD-36.5.5 (BR-28.16): team-scoped
-        
-        CommDKP:FilterDKPTable(core.currentSort, "reset")
-        CommDKP:StatusVerify_Update()
-      end,
-      timeout = 0,
-      whileDead = true,
-      hideOnEscape = true,
-      preferredIndex = 3,
-    }
-    StaticPopup_Show ("FULL_TABS_ALERT")
-  else
-    local follow = tostring(commObject.CurrentTeam) == tostring(CommDKP:GetCurrentTeamIndex())               -- AD-36.5.5 (a)
-      or #CommDKP:GetTable(CommDKP_DKPTable, true, CommDKP:GetCurrentTeamIndex()) == 0                          -- (b), before replacement
-    local metaIndex = CommDKP:BuildKnownMetaIndex()   -- AD-26.4.3: pre-overwrite snapshot
-    if type(commObject.Data.DKPTable) == "table" then
-      for i = 1, #commObject.Data.DKPTable do
-        local r = commObject.Data.DKPTable[i]
-        if type(r) == "table" and type(r.player) == "string" and not CommDKP:IsSelf(r.player) then
-          CommDKP:CachePlayerMeta(r.player, { spec = r.spec, roleData = not CommDKP:IsPlaceholderMeta("role", r.role) and r.spec or nil, version = r.version, class = r.class }, true)   -- AD-34.6: relayed = fill-only
-        end
-      end
-    end
-    CommDKP:SetTable(CommDKP_DKPTable, true, commObject.Data.DKPTable, commObject.CurrentTeam);
-    CommDKP:RestoreKnownPlayerMeta(commObject.CurrentTeam, metaIndex)
-    for i = 1, #commObject.Data.DKPTable do
-      local r = commObject.Data.DKPTable[i]
-      if type(r) == "table" and type(r.player) == "string" and r.player ~= "" then
-        CommDKP:GetTable(CommDKP_Profiles, true, commObject.CurrentTeam)[r.player] = r
-      end
-    end
-    CommDKP:SetTable(CommDKP_DKPHistory, true, commObject.Data.DKP, commObject.CurrentTeam);
-    CommDKP:SetTable(CommDKP_Loot, true, commObject.Data.Loot, commObject.CurrentTeam);
-    -- reset seeds since this is a fullbroadcast (AD-36.5.5: moved up, matching AD-36.3.2, so seed is 0 before any StatusVerify_Update)
-    CommDKP:GetTable(CommDKP_DKPHistory, true, commObject.CurrentTeam).seed = 0 
-    CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam).seed = 0
-    CommDKP:SetTable(CommDKP_Archive, true, commObject.Data.Archive, commObject.CurrentTeam);
-
-    local minBidTable = CommDKP:FormatPriceTable(commObject.Data.MinBids, true);
-    local newMinBidTable = {}
-    for i=1, #minBidTable do
-      local id = minBidTable[i].itemID;
-      if id == nil and minBidTable[i].link ~= nil then
-        id = minBidTable[i].link:match("|Hitem:(%d+):")
-      end
-      if id ~= nil then
-        newMinBidTable[id] = minBidTable[i];
-      end
-    end
-
-    CommDKP:SetTable(CommDKP_MinBids, true, newMinBidTable, commObject.CurrentTeam);
-
-    core.DB["teams"] = commObject.Teams;
-    if follow then CommDKP:SetCurrentTeam(commObject.CurrentTeam) end   -- AD-36.5.5 (BR-28.16): team-scoped
-    CommDKP:FilterDKPTable(core.currentSort, "reset");
-    CommDKP:StatusVerify_Update();
-  end
-  
-  print("[CommunityDKP] COMMS: Full broadcast receive finished for team "..CommDKP:GetTeamName(commObject.CurrentTeam));
-  -- AD-30.1.3(b) (F-7): outside the popup branch, so it also runs when the user declines.
-  CommDKP:QueueTalentSend("broadcast")
-  CommDKP:CommTrace("RECV CommDKPAllTabs from=%s: officer copy of my meta=%s -> re-send queued", tostring(sender), selfState)
-end
-
-
-----------
--- 2-WEEK MERGE HANDLERS
-----------
-
-function CommDKP:MergeSend(prefix, commObject, channel)
-  local _channel = channel or "GUILD";
-  local _prefix = prefix or "CommDKPMerge";
-
-  if channel then -- check if we are targeting specific player
-    print("[CommunityDKP] COMMS: You started 2-week broadcast for team "..CommDKP:GetTeamName(CommDKP:GetCurrentTeamIndex()).." to player "..channel);
-    local wPacket = CommDKP.Sync:ToPrintSafePacket(commObject)   -- AD-34.2 (G-26.2)
-    CommDKP.Sync:SendCommMessage(prefix, wPacket, "WHISPER", channel, "NORMAL", CommDKP_BroadcastFull_Callback, channel);
-  else
-    CommDKP.Sync:SendData("CommDKPPreBroad", prefix, nil);
-    CommDKP.Sync:SendCommMessage(prefix, commObject, _channel, nil, "NORMAL", CommDKP_BroadcastFull_Callback, _channel);
-  end
-end
-
-
-function CommDKP:MergeReceived(commObject, channel, who)
-  if type(who) == "string" and who ~= "" and not CommDKP:IsSelf(who) then
-    core.LastOfficerSender = who
-  end
-  -- AD-30.1.3(c): what this merge says about MY row (no sender is passed to this handler).
-  local selfState = CommDKP:IncomingSelfMetaState(commObject.Data and commObject.Data.Profiles)
-  core.LastBroadcastSelfMeta = { state = selfState, kind = "merge", from = nil, t = GetTime() }
-  for i=1, #commObject.Data.DKP do
-    local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true, commObject.CurrentTeam), commObject.Data.DKP[i].index, "index")
-
-    if not search and ((CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam).DKPMeta and CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam).DKPMeta < commObject.Data.DKP[i].date) or (not CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam).DKPMeta)) then   -- prevents adding entry if this entry has already been archived
-      local players = {strsplit(",", strsub(commObject.Data.DKP[i].players, 1, -2))}
-      local dkp
-
-      if strfind(commObject.Data.DKP[i].dkp, "%-%d*%.?%d+%%") then
-        dkp = {strsplit(",", commObject.Data.DKP[i].dkp)}
-      end
-
-      if commObject.Data.DKP[i].deletes then      -- adds deletedby field to entry if the received table is a delete entry
-        local search_del = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true, commObject.CurrentTeam), commObject.Data.DKP[i].deletes, "index")
-
-        if search_del then
-          CommDKP:GetTable(CommDKP_DKPHistory, true, commObject.CurrentTeam)[search_del[1][1]].deletedby = commObject.Data.DKP[i].index
-        end
-      end
-      
-      if not commObject.Data.DKP[i].deletedby then
-        local search_del = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true, commObject.CurrentTeam), commObject.Data.DKP[i].index, "deletes")
-
-        if search_del then
-          commObject.Data.DKP[i].deletedby = CommDKP:GetTable(CommDKP_DKPHistory, true, commObject.CurrentTeam)[search_del[1][1]].index
-        end
-      end
-
-      table.insert(CommDKP:GetTable(CommDKP_DKPHistory, true, commObject.CurrentTeam), commObject.Data.DKP[i])
-
-      for j=1, #players do
-        if players[j] then
-          local findEntry = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam), players[j], "player")
-
-          if strfind(commObject.Data.DKP[i].dkp, "%-%d*%.?%d+%%") then     -- handles decay entries
-            if findEntry then
-              CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[findEntry[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[findEntry[1][1]].dkp + tonumber(dkp[j])
-            else
-              if not CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam)[players[j]] or (CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam)[players[j]] and CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam)[players[j]].deleted ~= true) then
-                CommDKP_Profile_Create(players[j], tonumber(dkp[j]), nil, nil, commObject.CurrentTeam)
-              end
-            end
-          else
-            if findEntry then
-              CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[findEntry[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[findEntry[1][1]].dkp + tonumber(commObject.Data.DKP[i].dkp)
-              if (tonumber(commObject.Data.DKP[i].dkp) > 0 and not commObject.Data.DKP[i].deletes) or (tonumber(commObject.Data.DKP[i].dkp) < 0 and commObject.Data.DKP[i].deletes) then -- adjust lifetime if it's a DKP gain or deleting a DKP gain 
-                CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[findEntry[1][1]].lifetime_gained = CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[findEntry[1][1]].lifetime_gained + commObject.Data.DKP[i].dkp   -- NOT if it's a DKP penalty or deleteing a DKP penalty
-              end
-            else
-              if not CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam)[players[j]] or (CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam)[players[j]] and CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam)[players[j]].deleted ~= true) then
-                local class
-
-                if (tonumber(commObject.Data.DKP[i].dkp) > 0 and not commObject.Data.DKP[i].deletes) or (tonumber(commObject.Data.DKP[i].dkp) < 0 and commObject.Data.DKP[i].deletes) then
-                  CommDKP_Profile_Create(players[j], tonumber(commObject.Data.DKP[i].dkp), tonumber(commObject.Data.DKP[i].dkp), nil, commObject.CurrentTeam)
-                else
-                  CommDKP_Profile_Create(players[j], tonumber(commObject.Data.DKP[i].dkp), nil, nil, commObject.CurrentTeam)
-                end
-              end
-            end
-          end
-        end
-      end
-    end
-  end
-
-  if CommDKP.ConfigTab6 and CommDKP.ConfigTab6.history and CommDKP.ConfigTab6:IsShown() then
-    CommDKP:DKPHistory_Update(true)
-  end
-
-  for i=1, #commObject.Data.Loot do
-    local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam), commObject.Data.Loot[i].index, "index")
-
-    if not search and ((CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam).LootMeta and CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam).LootMeta < commObject.Data.Loot[i].date) or (not CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam).LootMeta)) then -- prevents adding entry if this entry has already been archived
-      if commObject.Data.Loot[i].deletes then
-        local search_del = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam), commObject.Data.Loot[i].deletes, "index")
-
-        if search_del and not CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam)[search_del[1][1]].deletedby then
-          CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam)[search_del[1][1]].deletedby = commObject.Data.Loot[i].index
-        end
-      end
-
-      if not commObject.Data.Loot[i].deletedby then
-        local search_del = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam), commObject.Data.Loot[i].index, "deletes")
-
-        if search_del then
-          commObject.Data.Loot[i].deletedby = CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam)[search_del[1][1]].index
-        end
-      end
-
-      table.insert(CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam), commObject.Data.Loot[i])
-
-      local findEntry = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam), commObject.Data.Loot[i].player, "player")
-
-      if findEntry then
-        CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[findEntry[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[findEntry[1][1]].dkp + commObject.Data.Loot[i].cost
-        CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[findEntry[1][1]].lifetime_spent = CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[findEntry[1][1]].lifetime_spent + commObject.Data.Loot[i].cost
-      else
-        if not CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam)[commObject.Data.Loot[i].player] or (CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam)[commObject.Data.Loot[i].player] and CommDKP:GetTable(CommDKP_Archive, true, commObject.CurrentTeam)[commObject.Data.Loot[i].player].deleted ~= true) then
-          CommDKP_Profile_Create(commObject.Data.Loot[i].player, commObject.Data.Loot[i].cost, 0, commObject.Data.Loot[i].cost, commObject.CurrentTeam)
-        end
-      end
-    end
-  end
-
-  local metaIndex = CommDKP:BuildKnownMetaIndex()   -- AD-26.4.3: snapshot before rows are created
-  for i=1, #commObject.Data.Profiles do
-
-    local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam), commObject.Data.Profiles[i].player, "player")
-
-    if search then
-      if CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[search[1][1]].class == "NONE" then
-        CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[search[1][1]].class = commObject.Data.Profiles[i].class
-      end
-      local row, src = CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam)[search[1][1]], commObject.Data.Profiles[i]
-      if not CommDKP:IsSelf(row.player) then                                   -- AD-30.1.3(c): placeholder-only fill
-        if CommDKP:IsPlaceholderMeta("spec", row.spec) and not CommDKP:IsPlaceholderMeta("spec", src.spec) then row.spec = src.spec end
-        if CommDKP:IsPlaceholderMeta("role", row.role) and not CommDKP:IsPlaceholderMeta("role", src.role) then row.role = src.role end
-        if CommDKP:IsPlaceholderMeta("version", row.version) and not CommDKP:IsPlaceholderMeta("version", src.version) then row.version = src.version end
-        CommDKP:CachePlayerMeta(row.player, { spec = row.spec, roleData = not CommDKP:IsPlaceholderMeta("role", row.role) and row.spec or nil, version = row.version, class = row.class }, true)   -- AD-34.6: relayed = fill-only
-        local profs = CommDKP:GetTable(CommDKP_Profiles, true, commObject.CurrentTeam)
-        if type(profs[row.player]) ~= "table" then profs[row.player] = CommDKP:GetDefaultEntity() end
-        profs[row.player].player = row.player
-        profs[row.player].spec = row.spec
-        profs[row.player].role = row.role
-        profs[row.player].version = row.version
-      end
-    else
-      local p = commObject.Data.Profiles[i]
-      if type(p) == "table" and type(p.player) == "string" and not CommDKP:IsSelf(p.player) then
-        CommDKP:CachePlayerMeta(p.player, { spec = p.spec, roleData = not CommDKP:IsPlaceholderMeta("role", p.role) and p.spec or nil, version = p.version, class = p.class }, true)   -- AD-34.6: relayed = fill-only
-      end
-      CommDKP:HydratePlayerRow(p, metaIndex)   -- AD-26.4.3
-      tinsert(CommDKP:GetTable(CommDKP_DKPTable, true, commObject.CurrentTeam), p)
-      if type(p) == "table" and type(p.player) == "string" and p.player ~= "" then
-        CommDKP:GetTable(CommDKP_Profiles, true, commObject.CurrentTeam)[p.player] = p
-      end
-    end
-  end
-
-  -- AD-36.2.4 (BR-28.6, CM-12): newest first for the MERGED team, UI open or not, current team or not. table.sort only
-  -- touches the array part, so .seed survives. nil / non-numeric dates sort last; ties keep any order (G-28.6).
-  local function newestFirst(a, b) return (tonumber(a and a.date) or -1) > (tonumber(b and b.date) or -1) end
-  table.sort(CommDKP:GetTable(CommDKP_DKPHistory, true, commObject.CurrentTeam), newestFirst)
-  table.sort(CommDKP:GetTable(CommDKP_Loot, true, commObject.CurrentTeam), newestFirst)
-  -- AD-36.3.3 (BR-28.10, CM-04): an ORPHANED seed is cleared after a merge (G4 already validated the sender; guild or
-  -- WHISPER). Orphaned = non-zero AND still not found AND (malformed per R-SEED, OR not newer than the newest entry this
-  -- sender merged for that table). A seed newer than everything merged is kept (another officer may own it).
-  for _, pair in ipairs({ { CommDKP_DKPHistory, commObject.Data.DKP }, { CommDKP_Loot, commObject.Data.Loot } }) do
-    local tbl = CommDKP:GetTable(pair[1], true, commObject.CurrentTeam)
-    local seed = tbl.seed
-    if seed ~= nil and seed ~= 0 and not (type(seed) == "string" and CommDKP:Table_Search(tbl, seed, "index")) then
-      local seedDate
-      if type(seed) == "string" then local _, d = strsplit("-", seed); seedDate = tonumber(d) end   -- R-SEED (D-36.4)
-      local newest
-      for i = 1, #pair[2] do
-        local d = type(pair[2][i]) == "table" and tonumber(pair[2][i].date) or nil
-        if d and (not newest or d > newest) then newest = d end
-      end
-      if seedDate == nil or (newest ~= nil and seedDate <= newest) then tbl.seed = 0 end   -- G-28.5: no payload date -> (i) only
-    end
-  end
-  CommDKP:LootHistory_Reset()
-  CommDKP:LootHistory_Update(L["NOFILTER"])
-  CommDKP:FilterDKPTable(core.currentSort, "reset")
-  CommDKP:StatusVerify_Update()
-  CommDKP:QueueTalentSend("broadcast")   -- AD-26.4.3 / AD-26.5.1 (b)
-  CommDKP:CommTrace("RECV CommDKPMerge from=?: officer copy of my meta=%s -> re-send queued", selfState)   -- AD-30.1.3(c)
-  return
 end
 
 
@@ -1157,34 +724,6 @@ function CommDKP:BidShareReceived(commObject)
     CommDKP:Bids_Set(commObject.Data)
   end
   return
-end
-
-----------
--- CommDKPPreBroad message HANDLERS
-----------
-
-function CommDKP:PreBroadSend(prefix, commObject, channel)
-  local _channel = channel or "GUILD";
-  local _prefix = prefix or "CommDKPPreBroad";
-  CommDKP.Sync:SendCommMessage(_prefix, commObject, _channel);
-end
-
-
-function CommDKP:PreBroadReceived(commObject, sender)
-
-  if CommDKP:IsSelf(sender) then   -- AD-36.6.1 (BR-28.18, CM-18)
-    if commObject.Data == "CommDKPAllTabs" then
-      print("[CommunityDKP] COMMS: You started Full Broadcast for team "..CommDKP:GetTeamName(commObject.CurrentTeam));
-    elseif commObject.Data == "CommDKPMerge" then
-      print("[CommunityDKP] COMMS: You started 2-week broadcast for team "..CommDKP:GetTeamName(commObject.CurrentTeam));
-    end
-  else
-    if commObject.Data == "CommDKPAllTabs" then
-      print("[CommunityDKP] COMMS: Full broadcast started by "..sender.." for team "..CommDKP:GetTeamName(commObject.CurrentTeam));
-    elseif commObject.Data == "CommDKPMerge" then
-      print("[CommunityDKP] COMMS: 2-week merge broadcast started by "..sender.." for team "..CommDKP:GetTeamName(commObject.CurrentTeam));
-    end
-  end
 end
 
 ----------

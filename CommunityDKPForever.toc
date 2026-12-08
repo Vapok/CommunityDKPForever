@@ -58,6 +58,7 @@ Modules/SettingsStaging.lua
 Modules/UI/SettingsDialogs.lua
 Modules/UI/LootStrip.lua
 Modules/GuildSync/Journal.lua
+Modules/GuildSync/Digest.lua
 Modules/GuildSync/Trust.lua
 Modules/GuildSync/Engine.lua
 Modules/GuildSync/Apply.lua

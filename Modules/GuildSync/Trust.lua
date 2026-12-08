@@ -86,7 +86,7 @@ function Tr:Attest(sender, vv, e)
 	if not st or J.readOnly then return false end
 	st.attest[sender] = { at = Now(), e = IsInt(e) and e or 0, vv = ReadVV(vv) }
 	PruneAttest(st)
-	self:Recheck()
+	self:RequestRecheck()
 	return true
 end
 
@@ -162,6 +162,23 @@ function Tr:Classify(op, sender)
 	if self:Anchored(op) then return "verified", "L2" end
 	if self:IsOfficer(op.a) then return "quarantine", "L4" end
 	return "reject", "author"
+end
+
+------------------------------------------------
+-- AD-59 §4.3: debounced Recheck (<= 1 per RECHECK_DEBOUNCE s; skipped when the quarantine set is empty)
+------------------------------------------------
+function Tr:RequestRecheck()
+	if Tr.recheckArmed then return end
+	local st = GS.Journal:Get()
+	if not (st and next(st.q) ~= nil) then return end
+	Tr.recheckArmed = true
+	local EC = GS.Engine and GS.Engine.C
+	C_Timer.After(EC and EC.RECHECK_DEBOUNCE or 1, GS.GM(function()
+		Tr.recheckArmed = false
+		local E = GS.Engine
+		if E and (E.ingestPending or 0) > 0 then return Tr:RequestRecheck() end
+		Tr:Recheck()
+	end))
 end
 
 ------------------------------------------------

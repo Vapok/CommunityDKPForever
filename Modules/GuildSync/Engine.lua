@@ -25,6 +25,7 @@ E.C = {
 	PAGE_BUDGET = 48, PAGE_BUDGET_WINDOW = 300,
 	CP_DELAY = 60, CP_INTERVAL = 600,
 	DIGEST_TTL = 600, DIGEST_JITTER = 8,        -- AD-59 §3.3 / §3.6
+	HEAD_PASS = 1, RECHECK_DEBOUNCE = 1,       -- AD-59 §5.2 / §4.3
 	HEARD_SECONDS = 600, SYNC_SECONDS = 15,
 	ATTEST_KEEP = 14 * 86400, QUARANTINE_KEEP = 14 * 86400, PREV_EPOCH_KEEP = 14 * 86400,
 	MAX_LOG_OPS = 5000, PRUNE_TO = 4000, MAX_QUARANTINE = 2000,
@@ -141,12 +142,14 @@ end
 ------------------------------------------------
 -- §14.3 envelope and receive
 ------------------------------------------------
+local ghKey, ghVal       -- AD-59 §5.1: one SHA-256 per guild key per session
 local function GuildHash()
 	local J = GS.Journal
 	local PRM = CommDKP.PRM
 	local gk = J and J.Key and J:Key()
 	if not (gk and PRM and PRM.Hash) then return nil end
-	return PRM.Hash.H32_SHA(gk)
+	if gk ~= ghKey then ghKey, ghVal = gk, PRM.Hash.H32_SHA(gk) end
+	return ghVal
 end
 
 function E:BuildEnvelope(k, d)
@@ -452,6 +455,7 @@ end
 function E:FireNeed(token)
 	if token ~= self.needToken then return end
 	self.needTimer = nil
+	if (self.ingestPending or 0) > 0 then return self:ScheduleNeed() end      -- AD-59 §4.2: ops already queued
 	local j = J()
 	if not j:Ready() then return end
 	local missing, want = self:Missing()
@@ -681,44 +685,129 @@ end
 ------------------------------------------------
 local MAX_OPS_PER_MSG = 400
 
-local function Ingest(list, sender)
+E.inQ, E.inHead, E.inTail, E.ingestPending = E.inQ or {}, E.inHead or 1, E.inTail or 0, E.ingestPending or 0
+
+local function SliceExpired(deadline)
+	return deadline ~= nil and deadline ~= math.huge and CommDKP.Slice_Expired ~= nil and CommDKP:Slice_Expired(deadline) or false
+end
+
+-- One queued entry (AD-59 §4.2): the exact pre-AD-59 per-op body. Fast path (held quarantined, same h) skips Validate/OpHash.
+local function ProcessEntry(e, gk)
 	local j, tr = J(), Tr()
 	local st = j:Get()
-	if not (st and j:Ready()) or type(list) ~= "table" then return end
-	local gk = j:Key()
-	local verified, seen = {}, {}
-	local function addVerified(op)
-		local key = op.c .. SEP .. op.s
-		if not seen[key] then seen[key] = true; verified[#verified + 1] = op end
+	local grp, sender = e.grp, e.sender
+	if not st then return end
+	local op = e.op
+	if op then
+		if not (j.Validate(op) and op.h == j.OpHash(gk, op)) then return end
+	else
+		op = e.held
 	end
+	local function addVerified(o)
+		local key = o.c .. SEP .. o.s
+		if not grp.seen[key] then grp.seen[key] = true; grp.verified[#grp.verified + 1] = o end
+	end
+	local verdict, why = tr:Classify(op, sender)
+	if verdict == "verified" or verdict == "quarantine" then
+		if verdict == "verified" and why == "L2" then      -- the anchored path vouches for quarantined predecessors
+			for _, p in ipairs(tr:Anchored(op) or {}) do
+				if p ~= op and st.q[p.c .. SEP .. p.s] ~= nil then
+					st.q[p.c .. SEP .. p.s] = nil
+					addVerified(p)
+				end
+			end
+		end
+		local held = type(st.log[op.c]) == "table" and st.log[op.c][op.s] ~= nil
+		if verdict == "quarantine" and not held and j:QCount() >= C.MAX_QUARANTINE then
+			if not E.quarantineFullTraced then       -- R-46R-1 B-2: keep the earliest, drop the rest
+				E.quarantineFullTraced = true
+				if E.Trace then E:Trace("quarantine full (" .. C.MAX_QUARANTINE .. "): dropping new quarantined ops") end
+			end
+		elseif Put(op, verdict) ~= false then
+			grp.touched = true
+			if verdict == "verified" then j:Observe(op.L); addVerified(op) end
+		end
+	end
+end
+
+local function FinishGroup(grp)
+	local A = GS.Adapter
+	if #grp.verified > 0 and A and A.ApplyVerified then A:ApplyVerified(grp.verified) end      -- one call per message
+	if grp.touched then local t = Tr(); if t and t.RequestRecheck then t:RequestRecheck() end end
+end
+
+local function IngestStep(job, deadline)
+	local gk = J():Key()
+	local did = 0
+	local P = GS.Apply
+	while E.inHead <= E.inTail do
+		local e = E.inQ[E.inHead]
+		if did > 0 and P and P.IsLargeUnit and P.IsLargeUnit(e.op or e.held) then return false end   -- large unit: fresh tick
+		E.inQ[E.inHead] = nil
+		E.inHead = E.inHead + 1
+		E.ingestPending = E.inTail - E.inHead + 1
+		did = did + 1
+		local ok, err = pcall(ProcessEntry, e, gk)
+		if not ok then Trace("gsync: ingest entry failed: %s", tostring(err)) end
+		local grp = e.grp
+		grp.left = grp.left - 1
+		if grp.left <= 0 then
+			local ok2, err2 = pcall(grp.done, grp)
+			if not ok2 then Trace("gsync: ingest done failed: %s", tostring(err2)) end
+		end
+		if SliceExpired(deadline) then return false end
+	end
+	E.inQ, E.inHead, E.inTail, E.ingestPending = {}, 1, 0, 0
+	return true
+end
+
+-- grp = { done = fn(grp) } supplied by the handler. Ingest fills verified/seen/touched/left (AD-59 §4.1-4.2).
+local function Ingest(list, sender, grp)
+	local j = J()
+	local st = j:Get()
+	grp.verified, grp.seen, grp.touched, grp.left = {}, {}, false, 0
+	if not (st and j:Ready()) or type(list) ~= "table" then return grp.done(grp) end
+	local enq, n = {}, 0
 	for i, op in ipairs(list) do
 		if i > MAX_OPS_PER_MSG then break end
-		if type(op) == "table" and j.Validate(op) and op.h == j.OpHash(gk, op) then
-			local verdict, why = tr:Classify(op, sender)
-			if verdict == "verified" or verdict == "quarantine" then
-				if verdict == "verified" and why == "L2" then      -- the anchored path vouches for quarantined predecessors
-					for _, p in ipairs(tr:Anchored(op) or {}) do
-						if p ~= op and st.q[p.c .. SEP .. p.s] ~= nil then
-							st.q[p.c .. SEP .. p.s] = nil
-							addVerified(p)
-						end
-					end
+		if type(op) == "table" and type(op.c) == "string" and IsInt(op.s) and IsHex16(op.h) then
+			local key = op.c .. SEP .. op.s
+			local fl = st.floor[op.c]
+			local ek = key .. "|" .. op.h
+			if (type(fl) == "table" and type(fl.s) == "number" and op.s <= fl.s) or enq[ek] then
+				-- skip: below the pruning floor (Put refuses) or an identical (c, s, h) already queued in this message
+			else
+				local ch = st.log[op.c]
+				local have = type(ch) == "table" and ch[op.s]
+				local entry
+				if type(have) == "table" and have.h == op.h then
+					if st.q[key] ~= nil then entry = { held = have, sender = sender, grp = grp } end   -- fast path
+				else
+					entry = { op = op, sender = sender, grp = grp }                                     -- slow path
 				end
-				local held = type(st.log[op.c]) == "table" and st.log[op.c][op.s] ~= nil
-				if verdict == "quarantine" and not held and j:QCount() >= C.MAX_QUARANTINE then
-					if not E.quarantineFullTraced then       -- R-46R-1 B-2: keep the earliest, drop the rest
-						E.quarantineFullTraced = true
-						if E.Trace then E:Trace("quarantine full (" .. C.MAX_QUARANTINE .. "): dropping new quarantined ops") end
-					end
-				elseif Put(op, verdict) ~= false then
-					if verdict == "verified" then j:Observe(op.L); addVerified(op) end
+				if entry then
+					enq[ek] = true
+					n = n + 1
+					E.inTail = E.inTail + 1
+					E.inQ[E.inTail] = entry
 				end
 			end
 		end
 	end
-	tr:Recheck()      -- hands whatever it releases from quarantine to the Adapter itself
-	local A = GS.Adapter
-	if #verified > 0 and A and A.ApplyVerified then A:ApplyVerified(verified) end
+	if n == 0 then return grp.done(grp) end
+	grp.left = n
+	E.ingestPending = E.inTail - E.inHead + 1
+	if CommDKP.Slice_Run then
+		CommDKP:Slice_Run("gsync.ingest", GS.GM(IngestStep), {
+			immediate = true,
+			onError = function(_, err)
+				E.inQ, E.inHead, E.inTail, E.ingestPending = {}, 1, 0, 0
+				Trace("gsync: ingest job failed: %s", tostring(err))
+			end,
+		})
+	else
+		IngestStep(nil, math.huge)
+	end
 end
 
 E.H.HEAD = function(self, d, sender)
@@ -793,8 +882,10 @@ end
 
 E.H.OP = function(self, d, sender)
 	if type(d) ~= "table" or type(d.op) ~= "table" then return end
-	Ingest({ d.op }, sender)
-	self:CheckBehind()
+	Ingest({ d.op }, sender, { done = function(grp)
+		FinishGroup(grp)
+		E:CheckBehind()
+	end })
 end
 
 E.H.BATCH = function(self, d, sender)
@@ -812,18 +903,20 @@ E.H.BATCH = function(self, d, sender)
 	end
 	local p = self.pending
 	if p and Covered(p.start, p.createdAt) then self.pending = nil end      -- coverage cancel
-	Ingest(d.ops, sender)
-	if type(d.gap) == "table" then
-		local held = HeldVV()
-		for c, f in pairs(d.gap) do
-			if type(c) == "string" and type(f) == "table" and IsInt(f.s) and (held[c] and held[c].s or 0) < f.s then
-				SetDiverged("gap", sender)
-				break
+	Ingest(d.ops, sender, { done = function(grp)
+		FinishGroup(grp)
+		if type(d.gap) == "table" then      -- deferred: must see the ingested ops (no false "gap")
+			local held = HeldVV()
+			for c, f in pairs(d.gap) do
+				if type(c) == "string" and type(f) == "table" and IsInt(f.s) and (held[c] and held[c].s or 0) < f.s then
+					SetDiverged("gap", sender)
+					break
+				end
 			end
 		end
-	end
-	if self.watching then self:ArmRetry() end
-	self:CheckBehind()
+		if E.watching then E:ArmRetry() end
+		E:CheckBehind()
+	end })
 end
 
 E.H.CP = function(self, d, sender)
@@ -845,7 +938,8 @@ function E:State()
 	local now = GetTime()
 	local A = GS.Adapter
 	if now - self.lastNeedAt <= C.SYNC_SECONDS or now - self.lastPageAt <= C.SYNC_SECONDS
-		or (A and type(A.applyPending) == "number" and A.applyPending > 0) then
+		or (A and type(A.applyPending) == "number" and A.applyPending > 0)
+		or (self.ingestPending or 0) > 0 then
 		return { state = "syncing" }
 	end
 	if next(st.q) ~= nil then return { state = "unverified" } end

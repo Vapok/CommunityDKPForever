@@ -552,18 +552,7 @@ function J:HeldVV()
 			local ve = type(st.vv) == "table" and st.vv[c]
 			local top = type(ve) == "table" and type(ve.s) == "number" and ve.s or 0
 			while type(ch[top + 1]) == "table" do top = top + 1 end
-			if top > 0 and type(ch[top]) == "table" then
-				out[c] = { s = top, h = ch[top].h }
-			elseif top > 0 and type(ve) == "table" and ve.s == top and type(ve.h) == "string" then
-				out[c] = { s = top, h = ve.h }          -- AD-60: the head op sits at or below a snapshot floor (gc'd); vv is the head
-			end
-		end
-	end
-	if type(st.vv) == "table" then                         -- AD-60: a chain adopted from a snapshot cut has a vv entry but no log yet
-		for c, ve in pairs(st.vv) do
-			if out[c] == nil and type(st.log[c]) ~= "table" and type(ve) == "table" and type(ve.s) == "number" and ve.s > 0 and type(ve.h) == "string" then
-				out[c] = { s = ve.s, h = ve.h }
-			end
+			if top > 0 and type(ch[top]) == "table" then out[c] = { s = top, h = ch[top].h } end
 		end
 	end
 	return out

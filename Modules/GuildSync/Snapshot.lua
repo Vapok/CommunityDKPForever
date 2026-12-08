@@ -766,7 +766,10 @@ function S.Commit(stage, header)
 	-- Assign
 	local olds = {}
 	for c, f in pairs(plan.floor) do st.floor[c] = f end
-	for c, v in pairs(plan.vv) do st.vv[c] = v end
+	for c, v in pairs(plan.vv) do
+		st.vv[c] = v
+		if type(st.log[c]) ~= "table" then st.log[c] = {} end      -- HeldVV reads the vv head of an adopted chain
+	end
 	for c in pairs(plan.forked) do st.log[c] = {} end
 	if type(header.e) == "number" and header.e > (st.epoch or 0) then st.epoch = header.e end
 	if type(header.L) == "number" and header.L > (st.lamport or 0) then st.lamport = header.L end

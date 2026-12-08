@@ -33,11 +33,53 @@ end
 -- UX §12.4.2: one height helper. Full 556 in every mode (the Max Bid line lives in the Your Bid summary row, so no
 -- per-mode delta); collapsed (no Bids card) 328. Replaces 556/528 and 283/255; layout constants only.
 -- AD-42 §6.5 (36F): both add the team line and footer offer while shown.
+-- AD-54 S-3: the accepted-bid strip grows the CONTENT (window and Your Bid card, top edge fixed), not a W.GrowWindow
+-- slot (GrowWindow keeps Content's height constant), so the growth is a window-local term in BIDINT_HEIGHT.
+local ACK_GROW, YOURBID_H = 28, 124
 local function BIDINT_HEIGHT(collapsed)
-  local grown = W.GrownHeight(core.BidInterface)
+  local f = core.BidInterface
+  local grown = W.GrownHeight(f) + ((f and f.cdkpAckGrow) or 0)
   if collapsed then return 328 + grown end
   return 556 + grown
 end
+
+local function SetAckGrow(f, px)
+  local old = f.cdkpAckGrow or 0
+  if old == px then return end
+  f.cdkpAckGrow = px
+  f.YourBidCard:SetHeight(YOURBID_H + px)
+  local left, top = f:GetLeft(), f:GetTop()
+  if left and top then f:ClearAllPoints(); f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top) end   -- same re-anchor as W.GrowWindow
+  f:SetHeight(f:GetHeight() + px - old)
+end
+
+local function RGBA(c, fb)
+  c = c or fb
+  return { c.r or c[1] or fb[1], c.g or c[2] or fb[2], c.b or c[3] or fb[3], 1 }
+end
+local function Mix(a, b, t)
+  return a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t, 1
+end
+
+-- AD-54 U-49.1: paints only from BidAck:Get() (re-validated on every show, D-54.9).
+local function PaintBidAck(f)
+  local strip = f and f.BidAckStrip
+  if not strip then return end
+  local BA = CommDKP.BidAck
+  local ack = BA and BA:Get() or nil
+  if not ack then strip:Hide(); SetAckGrow(f, 0); return end
+  local lead, value = BA.Text(ack)
+  local prm = W.InPRMWindow(f)
+  local accent = prm and { CommDKP.Theme:Color("prmHi") } or RGBA(core.Palette and core.Palette.gold, { 1, 0.82, 0 })
+  local card = prm and { CommDKP.Theme:Color("prmBgCard") } or RGBA(core.Palette and core.Palette.bg1, { 0.13, 0.10, 0.08 })
+  strip.Fill:SetColorTexture(Mix(card, BA.GREEN, 0.14))
+  strip.Lead:SetText(W.SafeText(lead)); strip.Lead:SetTextColor(unpack(BA.GREEN))
+  strip.Amount:SetText(W.SafeText(value)); strip.Amount:SetTextColor(accent[1], accent[2], accent[3], 1)
+  strip:Show()
+  SetAckGrow(f, ACK_GROW)
+end
+
+function CommDKP:BidInterface_SetAck() PaintBidAck(core.BidInterface) end   -- called by BidAck:Notify
 
 -- AD-42 §6.5 (36F): Community Team auctions are named in a header line above the content.
 local function PaintTeamLine(line)
@@ -60,6 +102,7 @@ local function PaintRaidStrips(f, ctx)
   line:SetShown(isPRM)
   W.GrowWindow(f, "teamline", isPRM and 20 or 0, 0)
   f.FooterOffer:Update()
+  PaintBidAck(f)
 end
 
 local function BindRaidContext(f)
@@ -118,6 +161,7 @@ local function CancelBid_OnClick()
   if core.BidInterface and core.BidInterface.Bid then core.BidInterface.Bid:ClearFocus() end
   if BiddingLocked() then return end
   SendBidder("!bid cancel")
+  if CommDKP.BidAck then CommDKP.BidAck:Clear("cancel") end   -- AD-54 A-3: optimistic; the auctioneer's clear is idempotent
 end
 
 -- AD-45 §6.4: roll layout/behaviour. The auctioneer's "#R" marker wins; otherwise the legacy v1.1.0 fallback
@@ -794,8 +838,40 @@ function CommDKP:BidInterface_Create()
     if BiddingLocked() then return end
     f.Bid:ClearFocus();
     SendBidder("pass")
+    if CommDKP.BidAck then CommDKP.BidAck:Clear("pass") end   -- AD-54 A-3: Pass never withdraws at the auctioneer
     core.BidInterface:Hide()
   end)
+
+  -- AD-54 U-49.1: accepted-bid strip inside the Your Bid card (textures only; hidden until BidAck:Get() has a value)
+  local strip = CreateFrame("Frame", nil, yb)
+  strip:SetPoint("TOPLEFT", yb, "TOPLEFT", W.PAD, -92)
+  strip:SetPoint("TOPRIGHT", yb, "TOPRIGHT", -W.PAD, -92)
+  strip:SetHeight(22)
+  strip:EnableMouse(false)
+  strip.cdkpNoTint = true
+  strip.Fill = strip:CreateTexture(nil, "BACKGROUND")
+  strip.Fill:SetAllPoints(strip)
+  strip.Edges = CommDKP:CreatePixelBorder(strip, { 0.424, 0.796, 0.373, 0.55 })
+  strip.Rail = strip:CreateTexture(nil, "ARTWORK")
+  strip.Rail:SetPoint("TOPLEFT", strip, "TOPLEFT", 0, 0)
+  strip.Rail:SetPoint("BOTTOMLEFT", strip, "BOTTOMLEFT", 0, 0)
+  strip.Rail:SetWidth(3)
+  strip.Rail:SetColorTexture(0.424, 0.796, 0.373, 1)
+  strip.Check = strip:CreateTexture(nil, "OVERLAY")
+  strip.Check:SetSize(12, 12)
+  strip.Check:SetPoint("LEFT", strip, "LEFT", 10, 0)
+  strip.Check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+  strip.Check:SetVertexColor(0.424, 0.796, 0.373, 1)
+  strip.Lead = W.CreateText(strip, "body", nil, "LEFT")
+  strip.Lead:SetPoint("LEFT", strip.Check, "RIGHT", 6, 0)
+  if strip.Lead.SetWordWrap then strip.Lead:SetWordWrap(false) end
+  strip.Amount = W.CreateText(strip, "heading", nil, "LEFT")
+  strip.Amount:SetPoint("LEFT", strip.Lead, "RIGHT", 4, 0)
+  strip.Amount:SetPoint("RIGHT", strip, "RIGHT", -8, 0)
+  if strip.Amount.SetWordWrap then strip.Amount:SetWordWrap(false) end
+  strip:Hide()
+  if CommDKP.Theme then CommDKP.Theme:Register(strip, function() PaintBidAck(f) end) end
+  f.BidAckStrip = strip
 
   if core.DB.defaults.AutoOpenBid == nil then
     core.DB.defaults.AutoOpenBid = true

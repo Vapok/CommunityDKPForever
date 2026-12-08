@@ -87,6 +87,21 @@ local function BidderName(name)
   return CommDKP:ResolveRosterName(name) or name    -- AD-13.3: multi-word Forever names
 end
 
+-- AD-54 D-54.3: the bidder's own entry in this auction's list as an ack value (nil = none), and the stored name.
+local function OwnAck(name)
+  local BA = CommDKP.BidAck
+  if not BA then return nil, nil end
+  name = BidderName(name)                                   -- the same normalization the handler uses (AD-42 §4.2)
+  for i = 1, #Bids_Submitted do
+    local e = Bids_Submitted[i]
+    if e and CommDKP:SamePlayer(e.player, name) then
+      local cost = core.BiddingWindow and core.BiddingWindow.cost and core.BiddingWindow.cost:GetNumber() or nil
+      return BA.EntryAck(e, core.DB.modes, cost), e.player
+    end
+  end
+  return nil, nil
+end
+
 -- AD-42 §4.2 (E-7): bid list sharing. Guild: sent at once. PRM: at most one per second (trailing, latest state);
 -- final = true drops the pending flush and sends at once.
 local pendingShare = nil                 -- { ctx = team context the scheduled flush belongs to }
@@ -185,6 +200,8 @@ local function Roll_OnEvent(self, event, arg1, ...)
         local entry = {player=name, roll=r, range=" ("..low.."-"..high..")"}
         if CommDKP.RollRules.IsZeroSumRoll(core.DB.modes) then entry.dkp = dkp end   -- AD-45 §3.3.1
         table.insert(Bids_Submitted, entry)
+        local BA = CommDKP.BidAck
+        if BA then BA:Sync(name, nil, (OwnAck(name))) end           -- AD-54: roll accepted (Q-49.3)
         if core.DB.modes.BroadcastBids then
           ShareBids()
         end
@@ -395,6 +412,28 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
   end
 
 
+end
+
+-- AD-54 §5.1.2: accepted-bid acknowledgement around the handler above (installed once). The body is unchanged.
+do
+  local body = CommDKP_CHAT_MSG_WHISPER
+  local depth = 0                                           -- `!dkp <n>` re-enters the global: one ack, from the outer call
+  local function WithStack(e) return (debugstack and (tostring(e) .. "\n" .. debugstack(2))) or e end
+  CommDKP_CHAT_MSG_WHISPER = function(text, ...)
+    local sender, BA = ..., CommDKP.BidAck
+    if depth > 0 or not (BA and core.BidInProgress and BA:IsOpen()) or type(text) ~= "string" or type(sender) ~= "string"
+        or (issecretvalue and (issecretvalue(text) or issecretvalue(sender))) then
+      return body(text, ...)
+    end
+    local n, args = select("#", ...), { ... }
+    local before, beforeName = OwnAck(sender)
+    depth = depth + 1
+    local ok, err = xpcall(function() body(text, unpack(args, 1, n)) end, WithStack)
+    depth = depth - 1
+    if not ok then error(err, 0) end                        -- identical failure behaviour (F-54.2)
+    local after, afterName = OwnAck(sender)
+    BA:Sync(afterName or beforeName or BidderName(sender), before, after)
+  end
 end
 
 -- AD-42 §4.2: a !dkp argument on the executing team's roster: exact name, else case-insensitive full name, else a
@@ -822,6 +861,7 @@ local function StartBidding()
   mode = core.DB.modes.mode;
   core.AuctionCtx = CommDKP.PRM and CommDKP.PRM:GetActiveContext() or nil    -- AD-42 §4.1
   core.BidInProgress = true;
+  if CommDKP.BidAck then CommDKP.BidAck:StartOwn(core.AuctionCtx, CurrItemForBid) end   -- AD-54: my window's auction = my auction
 
   if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
     core.BiddingWindow.cost:SetNumber(CommDKP_round(core.BiddingWindow.minBid:GetNumber(), core.DB.modes.rounding))
@@ -1021,6 +1061,7 @@ local function ToggleTimerBtn(self)
 end
 
 function CommDKP:ClearBidWindow()
+  if CommDKP.BidAck then CommDKP.BidAck:WithdrawOutstanding(); CommDKP.BidAck:OnOwnEnd("cleared") end   -- AD-54
   CurrItemForBid = "";
   CurrItemIcon = "";
   Bids_Submitted = {}
@@ -1094,6 +1135,7 @@ function CommDKP:BroadcastStopBidTimer()
     timer:Hide()
   end
   CommDKP.Sync:SendData("CommDKPCommand", "StopBidTimer")
+  if CommDKP.BidAck then CommDKP.BidAck:OnOwnEnd("stopped") end   -- AD-54
   -- AD-42 §4.1: the End Bidding toggle, the award and the disenchant paths all end the auction through here
   if not core.BidInProgress then EndAuctionContext() end
 end
@@ -1195,6 +1237,12 @@ function CommDKP:StartBidTimer(seconds, title, itemIcon)
     end
     self:SetValue(timer)
     if timer >= duration then
+      if CommDKP.BidAck then   -- AD-54 O-18: Bidding closed clears the indicator (every client)
+        local BA = CommDKP.BidAck
+        local key = BA.ItemKeyOf(title)
+        BA:EndAuctionFor(key, "closed")
+        if BA.own and BA.own.itemKey == key then BA:OnOwnEnd("closed") end
+      end
       if CurrItemForBid and core.BidInProgress then
         CommDKP:SendChat(L["BIDDINGCLOSED"], "RAID_WARNING")
         events:UnregisterEvent("CHAT_MSG_SYSTEM")
@@ -1341,12 +1389,15 @@ local function RightClickMenu(self)
 
   menu = {
     { text = L["REMOVEENTRY"], notCheckable = true, func = function()
+      local who = Bids_Submitted[self.index].player
+      local before = OwnAck(who)                                 -- AD-54
       if Bids_Submitted[self.index].bid then
         CommDKP:SendChat(L["YOURBIDOF"].." "..Bids_Submitted[self.index].bid.." "..L["DKP"].." "..L["MANUALLYDENIED"], "WHISPER", nil, Bids_Submitted[self.index].player)
       else
         CommDKP:SendChat(L["YOURBID"].." "..L["MANUALLYDENIED"], "WHISPER", nil, Bids_Submitted[self.index].player)
       end
       table.remove(Bids_Submitted, self.index)
+      if CommDKP.BidAck then CommDKP.BidAck:Sync(who, before, (OwnAck(who))) end   -- AD-54: manual denial clears
       if core.DB.modes.BroadcastBids then
         ShareBids()
       end

@@ -81,6 +81,7 @@ Modules/DKPModes.lua
 Modules/Modes/DKPModesMain.lua
 Modules/Modes/DKPModesMisc.lua
 Modules/BidInterface.lua
+Modules/BidAck.lua
 Modules/LootDrop/Model.lua
 Modules/LootDrop/Announce.lua
 Modules/LootDrop/Tracker.lua

@@ -61,6 +61,7 @@ local function Resolve(s, row, state)
 	row.state = state
 	row.phase = nil
 	row.closedAt = nil
+	row.ack = nil                         -- AD-54: any exit from open ACTIVE drops the accepted-bid indicator
 	Bump(s)
 	s.resolvedRev = s.rev                 -- only WINNER / DISENCHANTED / SKIPPED ever reach here (never NOBIDS)
 	return row
@@ -134,6 +135,7 @@ function Model.Park(s)
 				row.phase = nil
 				row.closedAt = nil
 				row.opened = nil
+				row.ack = nil
 			end
 		end
 	end
@@ -215,12 +217,14 @@ function Model.OnBidStart(s, itemKey, now, deBase)
 		active.state = (active.phase == "closed") and STATES.NOBIDS or STATES.WAITING
 		active.phase = nil
 		active.closedAt = nil
+		active.ack = nil
 	end
 	target.state = STATES.ACTIVE
 	target.phase = "open"
 	target.deBase = tonumber(deBase) or 0
 	target.opened = nil
 	target.closedAt = nil
+	target.ack = nil
 	Bump(s)
 	return target
 end
@@ -230,6 +234,7 @@ function Model.OnBidEnd(s, now)
 	if not row or row.phase ~= "open" then return nil end
 	row.phase = "closed"
 	row.closedAt = now
+	row.ack = nil                                         -- AD-54 O-18: Bidding closed
 	Bump(s)
 	return row
 end
@@ -276,6 +281,7 @@ function Model.Tick(s, now)
 			row.state = STATES.NOBIDS
 			row.phase = nil
 			row.closedAt = nil
+			row.ack = nil
 			Bump(s)                                           -- NOT resolvedRev: NOBIDS never arms auto-close
 			return row
 		end
@@ -296,6 +302,28 @@ function Model.OnSkip(s, sectionKey, rowIdx, itemKey)
 		end
 	end
 	return nil
+end
+
+-- AD-54 5.5.1: mirror one accepted-bid ack onto the FIRST open ACTIVE row whose itemKey matches ack.itemKey and
+-- whose section passes match(sec); every other row's ack is dropped. ack == nil clears all. Returns changed.
+local function AckEq(a, b)
+	if a == nil or b == nil then return a == b end
+	return a.kind == b.kind and a.amount == b.amount and a.pct == b.pct and a.lo == b.lo and a.hi == b.hi
+end
+
+function Model.SetAck(s, ack, match)
+	local changed, placed = false, false
+	for row, sec in EachRow(s) do
+		local want
+		if ack ~= nil and not placed and row.state == STATES.ACTIVE and row.phase == "open" and not sec.retired
+			and row.itemKey == tostring(ack.itemKey) and type(match) == "function" and match(sec) == true then
+			placed = true
+			want = { kind = ack.kind, amount = ack.amount, pct = ack.pct, lo = ack.lo, hi = ack.hi }
+		end
+		if not AckEq(row.ack, want) then row.ack = want; changed = true end
+	end
+	if changed then Bump(s) end                           -- never resolvedRev
+	return changed
 end
 
 function Model.Locate(s, row)

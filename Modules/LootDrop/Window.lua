@@ -28,6 +28,7 @@ local MAX_BODY_H = MAX_VISIBLE_ROWS * ROW_PITCH + 2 * (SEC_PITCH + SEC_GAP)
 local BTN_RIGHT, OPEN_W, SKIP_W, BTN_H, BTN_GAP = 8, 96, 48, 22, 6
 local BID_W, BID_H = 62, 24
 local TEXT_LEFT = 47
+local ACK_MIN_W = 40                                         -- AD-54: narrowest accepted-bid text that is still worth showing
 
 local function IsSecret(v) return issecretvalue ~= nil and v ~= nil and issecretvalue(v) end
 local function Now() return (GetTime and GetTime()) or 0 end
@@ -236,6 +237,13 @@ local function BuildRow(n)
 	rf.State = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	rf.State:SetPoint("TOPLEFT", rf, "TOPLEFT", TEXT_LEFT, -25)
 	rf.State:SetJustifyH("LEFT"); rf.State:SetWordWrap(false)
+	-- AD-54 U-49.2: inline accepted-bid indicator after the state text (separator rule + check + text); hidden by default
+	rf.AckSep = rf:CreateTexture(nil, "OVERLAY")
+	rf.AckSep:SetSize(1, 9); rf.AckSep:Hide()
+	rf.AckCheck = rf:CreateTexture(nil, "OVERLAY")
+	rf.AckCheck:SetSize(10, 10); rf.AckCheck:SetTexture("Interface\\Buttons\\UI-CheckBox-Check"); rf.AckCheck:SetVertexColor(unpack(GREEN)); rf.AckCheck:Hide()
+	rf.Ack = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	rf.Ack:SetJustifyH("LEFT"); rf.Ack:SetWordWrap(false); rf.Ack:Hide()
 	rf.Timer = rf:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	rf.Timer:SetJustifyH("RIGHT")
 	rf.ProgressBack = Fill(rf, "ARTWORK", "rule")
@@ -475,6 +483,26 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	elseif open then budget = rowW - TEXT_LEFT - 8 - BID_W - 8 - 44 - BTN_RIGHT
 	else budget = rowW - TEXT_LEFT - 8 - 30 end
 	rf.Name:SetWidth(budget); rf.State:SetWidth(budget)
+	-- AD-54 5.5.3 (S-4): accepted-bid indicator, only on the open ACTIVE row; State is narrowed AFTER the budget call
+	local shownAck = false
+	local ack, BA = open and row.ack or nil, CommDKP.BidAck
+	if ack and BA and BA.Text then
+		local stateW = ceil(rf.State:GetStringWidth() or 0)
+		local ackW = budget - stateW - 26                         -- 12 gap + 10 check + 4
+		if stateW > 0 and ackW >= ACK_MIN_W then
+			rf.State:SetWidth(stateW)
+			local x = TEXT_LEFT + stateW
+			rf.AckSep:ClearAllPoints(); rf.AckSep:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 5, -27)
+			rf.AckSep:SetColorTexture(unpack(P("line")))
+			rf.AckCheck:ClearAllPoints(); rf.AckCheck:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 12, -26)
+			rf.Ack:ClearAllPoints(); rf.Ack:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 26, -25)
+			rf.Ack:SetWidth(ackW)
+			local lead, value = BA.Text(ack)
+			rf.Ack:SetText(Tint(GREEN, lead) .. " " .. Tint(P("gold"), value))
+			shownAck = true
+		end
+	end
+	SetShown(rf.AckSep, shownAck); SetShown(rf.AckCheck, shownAck); SetShown(rf.Ack, shownAck)
 	rf.Hit:SetWidth(min(260, budget + 30))
 	if open then Win:UpdateTimer(Win.lastRemaining, rf) end
 	rf:Show()

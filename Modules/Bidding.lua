@@ -1478,7 +1478,7 @@ function CommDKP:BidScrollFrame_Update()
               c = { r = 0.67, g = 0.67, b = 0.67 }
             end
             local playerDKP = dkp_total and dkpTable[dkp_total[1][1]].dkp or 0
-            rank = CommDKP:GetGuildRank(entry.player) or ""
+            rank = CommDKP:GetDisplayRank(entry.player, core.AuctionCtx) or ""
             row:Show()
             row.index = index
             row.player = entry.player

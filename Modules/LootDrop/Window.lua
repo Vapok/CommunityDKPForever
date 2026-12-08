@@ -196,6 +196,8 @@ function Win.OnOpenBidding(row, sec)
 			return
 		end
 	elseif not IsOfficer() or LD.Busy() then return end
+	local T, s = LD.Tracker, LD.session                      -- R-48.11 D-1: stamp the DE baseline before the Bidding window opens
+	if T and T.DEBase and s then pcall(Model.MarkOpened, s, row, T.DEBase(sec, row.itemKey)) end
 	CommDKP:ToggleBidWindow(row.link, row.icon or LD.FALLBACK_ICON, ItemName(row))
 end
 

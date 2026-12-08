@@ -133,6 +133,7 @@ function Model.Park(s)
 				if row.state == STATES.ACTIVE then row.state = (row.phase == "closed") and STATES.NOBIDS or STATES.WAITING end
 				row.phase = nil
 				row.closedAt = nil
+				row.opened = nil
 			end
 		end
 	end
@@ -218,6 +219,7 @@ function Model.OnBidStart(s, itemKey, now, deBase)
 	target.state = STATES.ACTIVE
 	target.phase = "open"
 	target.deBase = tonumber(deBase) or 0
+	target.opened = nil
 	target.closedAt = nil
 	Bump(s)
 	return target
@@ -247,8 +249,24 @@ function Model.OnDisenchant(s, itemKey, scope)
 	itemKey = itemKey ~= nil and tostring(itemKey) or nil
 	if not itemKey then return nil end
 	local row = FindRow(s, itemKey, { ACTIVE = true }, scope) or FindRow(s, itemKey, { NOBIDS = true }, scope)
+	if not row then                                       -- R-48.11 D-1: a WAITING row the officer opened (no Start Bid)
+		for r, sec in EachRow(s) do
+			if r.itemKey == itemKey and r.state == STATES.WAITING and r.opened == true and not sec.retired
+				and (scope == nil or scope[sec]) then row = r; break end
+		end
+	end
 	if not row then return nil end
 	return Resolve(s, row, STATES.DISENCHANTED)
+end
+
+-- R-48.11 D-1: Open Bidding (no Start Bid yet) stamps the row's DE baseline. WAITING / NOBIDS, non-retired rows only.
+function Model.MarkOpened(s, row, deBase)
+	if type(row) ~= "table" or not (row.state == STATES.WAITING or row.state == STATES.NOBIDS) then return nil end
+	local sec = Model.Locate(s, row)
+	if not sec or sec.retired then return nil end
+	row.opened = true
+	row.deBase = tonumber(deBase) or 0
+	return row                                            -- no Bump: nothing visible changes
 end
 
 function Model.Tick(s, now)

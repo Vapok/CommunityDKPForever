@@ -195,6 +195,15 @@ local function RollMinMax_Get()
   return CommDKP.RollRules.Range(core.DB.modes.rolls, tbl[search[1][1]].dkp)
 end
 
+-- AD-63 §4.3 (P2-L-4): one handler pair per loot button, set once; the link is read at hover time.
+local function LootBtn_OnEnter(self)
+  local link = self.cdkpLink
+  if not link then return end
+  GameTooltip:SetOwner(self:GetParent(), "ANCHOR_BOTTOMRIGHT", 0, 500);
+  GameTooltip:SetHyperlink(link)
+end
+local function LootBtn_OnLeave(self) GameTooltip:Hide(); end
+
 local function UpdateBidderWindow()
 	local i = 1;
 	local mode = core.DB.modes.mode;
@@ -211,17 +220,12 @@ local function UpdateBidderWindow()
 	end
 	core.BidInterface.lootContainer:SetSize(28, 28)
 
+	for j = 1, 10 do core.BidInterface.LootTableButtons[j].cdkpLink = nil end
 	for k,v in pairs(lootTable) do
 		core.BidInterface.LootTableIcons[i]:SetTexture(tonumber(v.icon))
 		core.BidInterface.LootTableIcons[i]:Show()
 		core.BidInterface.LootTableButtons[i]:Show();
-		core.BidInterface.LootTableButtons[i]:SetScript("OnEnter", function(self)
-			GameTooltip:SetOwner(self:GetParent(), "ANCHOR_BOTTOMRIGHT", 0, 500);
-			GameTooltip:SetHyperlink(v.link)
-		end)
-		core.BidInterface.LootTableButtons[i]:SetScript("OnLeave", function(self)
-			GameTooltip:Hide();
-		end)
+		core.BidInterface.LootTableButtons[i].cdkpLink = v.link   -- AD-63 §4.3: handlers are static, link read at hover
 		if tonumber(v.icon) == tonumber(icon) and v.link == link then
 			CommDKP:ShowButtonGlow(core.BidInterface.LootTableButtons[i])
 		else
@@ -269,6 +273,70 @@ local function UpdateBidderWindow()
 	core.BidInterface.Boss:SetText(CommDKP:GetLootSourceName() or core.DB.bossargs.LastKilledBoss)  -- AD-51 §4.7: loot source first, cursor fallback
 end
 
+-- AD-63 §4.1 (BR-54.2, R-3): bidder row + rank from the AD-55 index / roster cache, memoised per name per signature.
+core.BidProbe = core.BidProbe or {}
+local BI_META, biSig = {}, { rows = nil, stamp = nil, rrev = nil, ctx = nil }
+local GREY = { r = 0.67, g = 0.67, b = 0.67 }
+
+-- AD-63 §4.2 (BR-54.2 / AC-54.2): unknown bidders are queued by the render and created out of combat only.
+local profileQ, profileN, profileFrame, profileTimer = {}, 0, nil, false
+
+local function InCombat() return InCombatLockdown ~= nil and InCombatLockdown() and true or false end
+
+local function FlushProfiles()
+  profileTimer = false
+  if profileN == 0 or InCombat() then return end
+  local q = profileQ
+  profileQ, profileN = {}, 0
+  local PRM, created = CommDKP.PRM, false
+  for _, item in pairs(q) do
+    local function create()
+      local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
+      if CommDKP:Index_FindRowCI(rows, "player", item.name) then return end      -- created meanwhile
+      if CommDKP_Profile_Create and CommDKP_Profile_Create(item.name) then created = true end
+    end
+    if PRM and item.ctx then PRM:WithContext(item.ctx, create) else create() end
+  end
+  if profileFrame then profileFrame:UnregisterEvent("PLAYER_REGEN_ENABLED") end
+  if created and core.BidInterface then pcall(CommDKP_BidInterface_Update) end   -- recolour once
+end
+
+local function QueueProfile(name)
+  local key = name:lower()
+  if profileQ[key] then return end
+  local PRM = CommDKP.PRM
+  profileQ[key] = { name = name, ctx = PRM and PRM:GetExecContext() or nil }   -- the context the legacy render ran in
+  profileN = profileN + 1
+  local p = core.BidProbe; if p then p.profileQueued = (p.profileQueued or 0) + 1 end
+  if InCombat() then
+    if not profileFrame and CreateFrame then
+      profileFrame = CreateFrame("Frame")
+      profileFrame:SetScript("OnEvent", FlushProfiles)
+    end
+    if profileFrame then profileFrame:RegisterEvent("PLAYER_REGEN_ENABLED") end
+  elseif not profileTimer and C_Timer and C_Timer.After then
+    profileTimer = true
+    C_Timer.After(0, FlushProfiles)
+  end
+end
+
+local function BIMetaFor(entry, rows, stamp, rrev, ctx)
+  if biSig.rows ~= rows or biSig.stamp ~= stamp or biSig.rrev ~= rrev or biSig.ctx ~= ctx then
+    for k in pairs(BI_META) do BI_META[k] = nil end
+    biSig.rows, biSig.stamp, biSig.rrev, biSig.ctx = rows, stamp, rrev, ctx
+  end
+  local name = entry.player
+  if type(name) ~= "string" then return nil end
+  local key = name:lower()
+  local m = BI_META[key]
+  if m then return m end
+  local row = CommDKP:Index_FindRow(rows, "player", name) or CommDKP:Index_FindRowCI(rows, "player", name)
+  m = { row = row or false,
+        rank = CommDKP:GetDisplayRank(entry.player, core.BidInterface and core.BidInterface.cdkpCtx) or "" }   -- verbatim (test_cdkp047 pin)
+  BI_META[key] = m
+  return m
+end
+
 function CommDKP_BidInterface_Update()
   local numOptions = #Bids_Submitted;
   local index, row
@@ -282,6 +350,10 @@ function CommDKP_BidInterface_Update()
 
   if not core.BidInterface.bidTable:IsShown() then return end
 
+    local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
+    local stamp = CommDKP:Index_Stamp(rows)
+    local rrev = CommDKP.GuildRoster_GetRev and CommDKP:GuildRoster_GetRev() or 0
+    local ctx = core.BidInterface.cdkpCtx
     SortBidTable()
     local muted = MutedHex() -- AD-22.8.3: read once per refresh (BR-084.3)
     local isRoll = AuctionIsRoll()
@@ -300,19 +372,12 @@ function CommDKP_BidInterface_Update()
         index = offset + i
         local entry = Bids_Submitted[index]    -- AD-13.3: always index by scrolled position
         if entry then
-            local dkpTable = CommDKP:GetTable(CommDKP_DKPTable, true)
-            local dkp_total = CommDKP:Table_Search(dkpTable, entry.player)
-            if not dkp_total and CommDKP_Profile_Create(entry.player) then
-              dkp_total = CommDKP:Table_Search(dkpTable, entry.player)
-            end
-            local c
-            if dkp_total then
-              c = CommDKP:GetCColors(dkpTable[dkp_total[1][1]].class)
-            else       -- unprofiled bidder: grey
-              c = { r = 0.67, g = 0.67, b = 0.67 }
-            end
-            local playerDKP = dkp_total and dkpTable[dkp_total[1][1]].dkp or 0
-            rank = CommDKP:GetDisplayRank(entry.player, core.BidInterface and core.BidInterface.cdkpCtx) or ""
+            local m = BIMetaFor(entry, rows, stamp, rrev, ctx)
+            local r = m and m.row
+            if not r and type(entry.player) == "string" then QueueProfile(entry.player) end   -- AD-63 §4.2: never created here
+            local c = (r and CommDKP:GetCColors(r.class)) or GREY
+            local playerDKP = r and r.dkp or 0
+            rank = m and m.rank or ""
             row:Show()
             row.index = index
             row.player = entry.player
@@ -398,6 +463,7 @@ local function ApplyRaiderHeaders(f)
 end
 
 function CommDKP:BidInterface_Toggle()
+  if CommDKP.BidScrollFrame_Flush then CommDKP:BidScrollFrame_Flush() end   -- AD-63 §4.4 (I-63.5)
   core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()
   local f = core.BidInterface;
   local mode = core.DB.modes.mode;
@@ -663,6 +729,8 @@ function CommDKP:BidInterface_Create()
     f.LootTableButtons[i] = CreateFrame("Button", "CommDKPBidderLootTableButton", cur)
     f.LootTableButtons[i]:SetPoint("TOPLEFT", f.LootTableIcons[i], "TOPLEFT", 0, 0);
     f.LootTableButtons[i]:SetSize(28, 28);
+    f.LootTableButtons[i]:SetScript("OnEnter", LootBtn_OnEnter)
+    f.LootTableButtons[i]:SetScript("OnLeave", LootBtn_OnLeave)
     f.LootTableButtons[i]:Hide()
 
     if i==1 then

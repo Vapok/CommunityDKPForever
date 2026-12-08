@@ -796,14 +796,13 @@ function CommDKP:GetThemeColor()
 	return c;
 end
 
-function CommDKP:GetPlayerDKP(player)
-	local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), player)
-
-	if search then
-		return CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp
-	else
-		return false;
+function CommDKP:GetPlayerDKP(player)   -- AD-63 §3.2 (BR-54.1): indexed `player` lookup (D-63.1); no Table_Search
+	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
+	local row = type(player) == "string" and (CommDKP:Index_FindRow(rows, "player", player) or CommDKP:Index_FindRowCI(rows, "player", player))
+	if row then
+		return row.dkp
 	end
+	return false;
 end
 
 function CommDKP:PurgeNewState(rows, archive, limit, kind)   -- AD-56 §4.1: kind = "loot" | "dkp"
@@ -1342,27 +1341,32 @@ function CommDKP:StartTimer(seconds, ...)
 	local audioPlayed = false;  -- so audio only plays once
 	local expiring;             -- determines when red blinking bar starts. @ 30 sec if timer > 120 seconds, @ 10 sec if below 120 seconds
 
+	local lastT10, tv                                            -- AD-63 §7: displayed tenth last painted, its value
 	CommDKP.BidTimer:SetScript("OnUpdate", function(self, elapsed)   -- timer loop
 		timer = timer + elapsed
-		timerText = CommDKP_round(duration - timer, 1)
-		if tonumber(timerText) > 60 then
-			timerMinute = math.floor(tonumber(timerText) / 60, 0);
-			modulo = tonumber(timerText) % 60;
-			if tonumber(modulo) < 10 then modulo = "0"..modulo end
-			CommDKP.BidTimer.timertext:SetText(timerMinute..":"..modulo)
-		else
-			CommDKP.BidTimer.timertext:SetText(timerText)
+		local t10 = math.floor((duration - timer) * 10 + 0.5)       -- once per frame; no string.format
+		if t10 ~= lastT10 then
+			lastT10, tv = t10, t10 / 10
+			timerText = tv
+			if tv > 60 then
+				timerMinute = math.floor(tv / 60, 0);
+				modulo = tv % 60;
+				if modulo < 10 then modulo = "0"..modulo end
+				CommDKP.BidTimer.timertext:SetText(timerMinute..":"..modulo)
+			else
+				CommDKP.BidTimer.timertext:SetText(timerText)
+			end
 		end
 		if duration >= 120 then
 			expiring = 30;
 		else
 			expiring = 10;
 		end
-		if tonumber(timerText) < expiring then
+		if tv < expiring then
 			if audioPlayed == false then
 				PlaySound(23639);
 			end
-			if tonumber(timerText) < 10 then
+			if tv < 10 then
 				audioPlayed = true
 				StopSound(23639)
 			end

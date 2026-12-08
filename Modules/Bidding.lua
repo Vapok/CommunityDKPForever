@@ -87,6 +87,14 @@ local function BidderName(name)
   return CommDKP:ResolveRosterName(name) or name    -- AD-13.3: multi-word Forever names
 end
 
+-- AD-63 §3.2 (D-63.1): O(1) roster row by the `player` field: exact, then case-insensitive. Never Table_Search.
+local function RosterRow(rows, name)
+  if type(rows) ~= "table" or type(name) ~= "string" then return nil end
+  return CommDKP:Index_FindRow(rows, "player", name) or CommDKP:Index_FindRowCI(rows, "player", name)
+end
+
+core.BidProbe = core.BidProbe or {}   -- AD-63: session-only test probe, never read by addon logic
+
 -- AD-54 D-54.3: the bidder's own entry in this auction's list as an ack value (nil = none), and the stored name.
 local function OwnAck(name)
   local BA = CommDKP.BidAck
@@ -102,9 +110,9 @@ local function OwnAck(name)
   return nil, nil
 end
 
--- AD-42 §4.2 (E-7): bid list sharing. Guild: sent at once. PRM: at most one per second (trailing, latest state);
--- final = true drops the pending flush and sends at once.
-local pendingShare = nil                 -- { ctx = team context the scheduled flush belongs to }
+-- AD-42 §4.2 (E-7) + AD-63 §3.5: bid list sharing, Guild and Community Teams alike: at most one per second (trailing,
+-- latest state, in the context that scheduled it); final = true drops the pending flush and sends at once.
+local pendingShare = nil                 -- { ctx = context the scheduled flush belongs to }
 
 local function SendBidCopy()
   local copy = {}
@@ -113,37 +121,92 @@ local function SendBidCopy()
 end
 
 local function ShareBids(final)
-  local PRM = PRMExec()
-  if not PRM then
-    CommDKP.Sync:SendData("CommDKPBidShare", Bids_Submitted)
-    return
-  end
+  local PRM = CommDKP.PRM
   if final then
     pendingShare = nil
     SendBidCopy()
     return
   end
-  local ctx = PRM:GetExecContext()
-  if pendingShare and PRM:SameContext(pendingShare.ctx, ctx) then return end
+  local ctx = PRM and PRM:GetExecContext() or nil
+  if pendingShare and (pendingShare.ctx == ctx or (PRM and PRM:SameContext(pendingShare.ctx, ctx))) then return end
   local token = { ctx = ctx }
   pendingShare = token
   C_Timer.After(1, function()
     if pendingShare ~= token then return end             -- cancelled by a final flush, or superseded
     pendingShare = nil
-    PRM:WithContext(token.ctx, SendBidCopy)
+    if PRM and token.ctx then PRM:WithContext(token.ctx, SendBidCopy) else SendBidCopy() end
   end)
 end
 
--- AD-42 §4.1: the auction is over. Releases core.AuctionCtx and, for a Community Team, flushes the final bid list.
+-- AD-63 §3.4 (BR-54.1 / AC-54.1): event-driven repaints are coalesced to one trailing paint per BID_PAINT_DELAY.
+local BID_PAINT_DELAY = 1.0
+local paint = { scope = 0, req = false, pending = false, dirty = false, gen = 0 }
+
+local function PaintVisible()
+  local bw, bi = core.BiddingWindow, core.BidInterface
+  return (bw ~= nil and bw:IsShown()) or (bi ~= nil and bi:IsShown())
+end
+
+-- Request a paint (event paths). Hidden -> dirty mark only. Otherwise one trailing paint per BID_PAINT_DELAY.
+function CommDKP:BidScrollFrame_Request()
+  local bw = core.BiddingWindow
+  if not (bw and bw.bidTable) then return end
+  if not PaintVisible() then paint.dirty = true; return end
+  if paint.pending then return end
+  paint.pending = true
+  paint.gen = paint.gen + 1
+  local gen = paint.gen
+  if C_Timer and C_Timer.After then
+    C_Timer.After(BID_PAINT_DELAY, function()
+      if paint.pending and paint.gen == gen then CommDKP:BidScrollFrame_Flush() end
+    end)
+  else
+    CommDKP:BidScrollFrame_Flush()                               -- no timer API (sandbox): paint now
+  end
+end
+
+-- Runs a pending or dirty paint now (I-63.5). No-op when nothing is owed.
+function CommDKP:BidScrollFrame_Flush()
+  if not (paint.pending or paint.dirty or paint.req) then return end
+  paint.pending, paint.req = false, false
+  local bw = core.BiddingWindow
+  if bw and bw.bidTable and PaintVisible() then
+    CommDKP:BidScrollFrame_Update()                            -- clears paint.dirty
+  else
+    paint.dirty = true
+  end
+end
+
+-- AD-42 §4.1: the auction is over. Releases core.AuctionCtx and flushes the final bid list.
 local function EndAuctionContext()
+  CommDKP:BidScrollFrame_Flush()                               -- AD-63 §3.4.5 (I-63.5): the list is current at auction end
   local ctx = core.AuctionCtx
   core.AuctionCtx = nil
   local PRM = CommDKP.PRM
-  if not (PRM and ctx and PRM:IsPRMContext(ctx)) then return end
-  PRM:WithContext(ctx, function()
-    -- an award has already emptied the list: with nothing pending, raiders keep what they see (as in Guild Mode)
-    if core.DB.modes.BroadcastBids and (pendingShare or #Bids_Submitted > 0) then ShareBids(true) end
-  end)
+  if PRM and ctx and PRM:IsPRMContext(ctx) then
+    PRM:WithContext(ctx, function()
+      -- an award has already emptied the list: with nothing pending, raiders keep what they see (as in Guild Mode)
+      if core.DB.modes.BroadcastBids and (pendingShare or #Bids_Submitted > 0) then ShareBids(true) end
+    end)
+  elseif pendingShare then                                      -- AD-63 §3.5: Guild, a coalesced share is owed
+    if core.DB.modes.BroadcastBids then
+      if PRM and ctx then PRM:WithContext(ctx, ShareBids, true) else ShareBids(true) end
+    else
+      pendingShare = nil
+    end
+  end
+end
+
+-- AD-63 §3.1 (BR-54.1): the roll pattern is built once per source string (locale string changes only on reload).
+local rollSrc, rollPat
+local function RollPattern()
+  local src = (GetLocale() == 'deDE') and "%s w\195\188rfelt. Ergebnis: %d (%d-%d)" or RANDOM_ROLL_RESULT
+  if src ~= rollSrc then
+    local p = string.gsub(src, "[%(%)-]", "%%%1")
+    p = string.gsub(p, "%%s", "(.+)")
+    rollPat, rollSrc = string.gsub(p, "%%d", "%(%%d+%)"), src
+  end
+  return rollPat
 end
 
 local function Roll_OnEvent(self, event, arg1, ...)
@@ -152,16 +215,13 @@ local function Roll_OnEvent(self, event, arg1, ...)
     if issecretvalue and issecretvalue(arg1) then return end
 
     -- corrects roll pattern for german clients (local copy: never write to Blizzard's global string, it taints it)
-    local rollResult = (GetLocale() == 'deDE') and "%s w\195\188rfelt. Ergebnis: %d (%d-%d)" or RANDOM_ROLL_RESULT
-    local pattern = string.gsub(rollResult, "[%(%)-]", "%%%1")
-    pattern = string.gsub(pattern, "%%s", "(.+)")
-    pattern = string.gsub(pattern, "%%d", "%(%%d+%)")
+    local pattern = RollPattern()                      -- AD-63 §3.1
 
     for name, roll, low, high in string.gmatch(arg1, pattern) do
       name = BidderName(name)                          -- AD-13.3 / AD-42 §4.2
       local tbl = CommDKP:GetTable(CommDKP_DKPTable, true)
-      local search = CommDKP:Table_Search(tbl, name)
-      if not search then
+      local row = RosterRow(tbl, name)                 -- AD-63 §3.2
+      if not row then
         -- D-39.B: a non-roster roller is refused BEFORE any range maths indexes the roster row
         CommDKP:SendChat(L["NAMENOTFOUND"], "WHISPER", nil, name)
         -- AD-45 §6.1 / Q-45.4: a team auction also asks the officers about the unlisted roller
@@ -171,7 +231,7 @@ local function Roll_OnEvent(self, event, arg1, ...)
         end
         return
       end
-      local dkp = tbl[search[1][1]].dkp
+      local dkp = row.dkp
       local lo, hi = CommDKP.RollRules.Range(core.DB.modes.rolls, dkp)      -- D-39.D: the one range
       if tonumber(low) > lo or tonumber(high) > hi then
         CommDKP:SendChat(L["ROLLDECLINED"].." "..lo.."-"..hi..".", "WHISPER", nil, name)
@@ -183,7 +243,12 @@ local function Roll_OnEvent(self, event, arg1, ...)
         return
       end
 
-      if not CommDKP:Table_Search(Bids_Submitted, name) then
+      local lname, dup = name:lower(), false           -- AD-63 §3.2: O(B) CI scan on the `player` field
+      for i = 1, #Bids_Submitted do
+        local p = Bids_Submitted[i] and Bids_Submitted[i].player
+        if type(p) == "string" and p:lower() == lname then dup = true; break end
+      end
+      if not dup then
         local r = tonumber(roll)                          -- D-39.A: store and compare numbers, never strings
         if core.DB.modes.AnnounceBid and (not Bids_Submitted[1] or r > CommDKP.RollRules.RollValue(Bids_Submitted[1].roll)) then
           local msgTarget = "RAID";
@@ -208,7 +273,7 @@ local function Roll_OnEvent(self, event, arg1, ...)
       else
         CommDKP:SendChat(L["ONLYONEROLLWARN"], "WHISPER", nil, name)
       end
-      CommDKP:BidScrollFrame_Update()
+      CommDKP:BidScrollFrame_Request()                 -- AD-63 §3.4.4
     end
   end
 end
@@ -433,6 +498,20 @@ do
     if not ok then error(err, 0) end                        -- identical failure behaviour (F-54.2)
     local after, afterName = OwnAck(sender)
     BA:Sync(afterName or beforeName or BidderName(sender), before, after)
+  end
+end
+
+-- AD-63 §3.4.3 (BR-54.1): one coalesced repaint per bid event. Wraps the AD-54 wrapper; neither it nor the body changes.
+do
+  local inner = CommDKP_CHAT_MSG_WHISPER
+  local function WithStack(e) return (debugstack and (tostring(e) .. "\n" .. debugstack(2))) or e end
+  CommDKP_CHAT_MSG_WHISPER = function(...)
+    local n, args = select("#", ...), { ... }
+    paint.scope = paint.scope + 1
+    local ok, err = xpcall(function() return inner(unpack(args, 1, n)) end, WithStack)
+    paint.scope = paint.scope - 1
+    if paint.scope == 0 and paint.req then paint.req = false; CommDKP:BidScrollFrame_Request() end
+    if not ok then error(err, 0) end
   end
 end
 
@@ -742,9 +821,10 @@ function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
       if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
         
         -- Max bid values
-        local search_max = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_MaxBids, true), itemName)
+        local maxBids = CommDKP:GetTable(CommDKP_MaxBids, true)   -- AD-63 §3.7
+        local search_max = CommDKP:Table_Search(maxBids, itemName, "item", 1)
         if search_max then
-          maxBid = CommDKP:GetTable(CommDKP_MaxBids, true)[search_max[1][1]].maxbid
+          maxBid = maxBids[search_max[1][1]].maxbid
         else
           maxBid = CommDKP:GetMaxBid(CurrItemForBid)
         end
@@ -1180,24 +1260,57 @@ function CommDKP:StartBidTimer(seconds, title, itemIcon)
   -- AD-42 §17 (D-38.16): saved position on UIParent, else centered
   CommDKP:PlaceSaved(CommDKP.BidTimer, core.DB.timerpos, { "CENTER", UIParent, "CENTER", 0, 0 })
 
+  local lastT10, tv                                              -- AD-63 §7: displayed tenth last painted, its value
   CommDKP.BidTimer:SetScript("OnUpdate", function(self, elapsed)
     timer = timer + elapsed
     Timer = timer;       -- stores external copy of timer for extending
-    timerText = CommDKP_round(duration - timer, 1)
-    if tonumber(timerText) > 60 then
-      timerMinute = math.floor(tonumber(timerText) / 60, 0);
-      modulo = tonumber(timerText) % 60;
-      if tonumber(modulo) < 10 then modulo = "0"..modulo end
-      CommDKP.BidTimer.timertext:SetText(timerMinute..":"..modulo)
-    else
-      CommDKP.BidTimer.timertext:SetText(timerText)
+    local t10 = math.floor((duration - timer) * 10 + 0.5)       -- once per frame (D-63.6); no string.format
+    if t10 ~= lastT10 then
+      lastT10, tv = t10, t10 / 10
+      timerText = tv
+      if tv > 60 then
+        timerMinute = math.floor(tv / 60, 0);
+        modulo = tv % 60;
+        if modulo < 10 then modulo = "0"..modulo end
+        CommDKP.BidTimer.timertext:SetText(timerMinute..":"..modulo)
+      else
+        CommDKP.BidTimer.timertext:SetText(timerText)
+      end
+      if tv == 10 and messageSent[1] == false then
+        if audioPlayed == false then
+              PlaySound(23639);
+            end
+        CommDKP:Print(L["TENSECONDSTOBID"])
+        messageSent[1] = true;
+      end
+      if tv == 5 and messageSent[2] == false then
+        CommDKP:Print("5")
+        messageSent[2] = true;
+      end
+      if tv == 4 and messageSent[3] == false then
+        CommDKP:Print("4")
+        messageSent[3] = true;
+      end
+      if tv == 3 and messageSent[4] == false then
+        CommDKP:Print("3")
+        messageSent[4] = true;
+      end
+      if tv == 2 and messageSent[5] == false then
+        CommDKP:Print("2")
+        messageSent[5] = true;
+      end
+      if tv == 1 and messageSent[6] == false then
+        CommDKP:Print("1")
+        messageSent[6] = true;
+      end
+      local p = core.BidProbe; if p then p.timerText = (p.timerText or 0) + 1 end
     end
     if duration >= 120 then
       expiring = 30;
     else
       expiring = 10;
     end
-    if tonumber(timerText) < expiring then
+    if tv < expiring then
       CommDKP.BidTimer:SetStatusBarColor(0.8, 0.1, 0, alpha)
       if alpha > 0 then
         alpha = alpha - 0.005
@@ -1206,34 +1319,6 @@ function CommDKP:StartBidTimer(seconds, title, itemIcon)
       end
     else
       CommDKP.BidTimer:SetStatusBarColor(0, 0.8, 0)
-    end
-
-    if tonumber(timerText) == 10 and messageSent[1] == false then
-      if audioPlayed == false then
-            PlaySound(23639);
-          end
-      CommDKP:Print(L["TENSECONDSTOBID"])
-      messageSent[1] = true;
-    end
-    if tonumber(timerText) == 5 and messageSent[2] == false then
-      CommDKP:Print("5")
-      messageSent[2] = true;
-    end
-    if tonumber(timerText) == 4 and messageSent[3] == false then
-      CommDKP:Print("4")
-      messageSent[3] = true;
-    end
-    if tonumber(timerText) == 3 and messageSent[4] == false then
-      CommDKP:Print("3")
-      messageSent[4] = true;
-    end
-    if tonumber(timerText) == 2 and messageSent[5] == false then
-      CommDKP:Print("2")
-      messageSent[5] = true;
-    end
-    if tonumber(timerText) == 1 and messageSent[6] == false then
-      CommDKP:Print("1")
-      messageSent[6] = true;
     end
     self:SetValue(timer)
     if timer >= duration then
@@ -1470,8 +1555,33 @@ local function SortBidTable()             -- sorts the Loot History Table by dat
     end)
 end
 
+-- AD-63 §3.3 (BR-54.1, R-5): per-entry bidder meta, filled on the first paint after accept. Session-only, weak keys.
+local BID_META = setmetatable({}, { __mode = "k" })
+local GREY = { r = 0.67, g = 0.67, b = 0.67 }                 -- unprofiled bidder (was a new table per row)
+
+-- sig = { rows, stamp, rrev, ctx }: computed once per update
+local function MetaFor(entry, sig)
+  local m = BID_META[entry]
+  if m and m.rows == sig.rows and m.stamp == sig.stamp and m.rrev == sig.rrev and m.ctx == sig.ctx and m.player == entry.player then
+    return m
+  end
+  m = m or {}
+  m.rows, m.stamp, m.rrev, m.ctx, m.player = sig.rows, sig.stamp, sig.rrev, sig.ctx, entry.player
+  m.row = RosterRow(sig.rows, entry.player) or false
+  m.rank = CommDKP:GetDisplayRank(entry.player, core.AuctionCtx) or ""   -- verbatim expression (test_cdkp047 pin)
+  BID_META[entry] = m
+  local p = core.BidProbe; p.metaBuilds = (p.metaBuilds or 0) + 1
+  return m
+end
+
 function CommDKP:BidScrollFrame_Update()
+  if paint.scope > 0 then paint.req = true; return end        -- AD-63 §3.4: inside a bid event, coalesced at scope exit
+  paint.pending, paint.dirty, paint.req = false, false, false  -- any synchronous paint satisfies an owed one
+  local p = core.BidProbe; p.paint = (p.paint or 0) + 1
   local numOptions = #Bids_Submitted;
+  local dkpRows = CommDKP:GetTable(CommDKP_DKPTable, true)     -- AD-63 §3.3: hoisted (was per row)
+  local sig = { rows = dkpRows, stamp = CommDKP:Index_Stamp(dkpRows),
+                rrev = CommDKP.GuildRoster_GetRev and CommDKP:GuildRoster_GetRev() or 0, ctx = core.AuctionCtx }
   local index, row
     local offset = FauxScrollFrame_GetOffset(core.BiddingWindow.bidTable) or 0
     local rank;
@@ -1521,16 +1631,11 @@ function CommDKP:BidScrollFrame_Update()
         index = offset + i
         local entry = Bids_Submitted[index]    -- AD-13.3: always index by scrolled position
         if entry then
-            local dkpTable = CommDKP:GetTable(CommDKP_DKPTable, true)
-            local dkp_total = CommDKP:Table_Search(dkpTable, entry.player)
-            local c
-            if dkp_total then
-              c = CommDKP:GetCColors(dkpTable[dkp_total[1][1]].class)
-            else       -- unprofiled bidder: grey
-              c = { r = 0.67, g = 0.67, b = 0.67 }
-            end
-            local playerDKP = dkp_total and dkpTable[dkp_total[1][1]].dkp or 0
-            rank = CommDKP:GetDisplayRank(entry.player, core.AuctionCtx) or ""
+            local m = MetaFor(entry, sig)                              -- AD-63 §3.3
+            local r = m.row
+            local c = (r and CommDKP:GetCColors(r.class)) or GREY      -- live class colour via the cached row
+            local playerDKP = r and r.dkp or 0                         -- live DKP
+            rank = m.rank
             row:Show()
             row.index = index
             row.player = entry.player
@@ -1741,6 +1846,7 @@ function CommDKP:CreateBidWindow()
     core.DB.bidpos.y = yOff;
   end);
   -- HookScript (not SetScript): SetScript would wipe the floater registry hooks (§10.1.3).
+  f:HookScript("OnShow", function() CommDKP:BidScrollFrame_Flush() end)   -- AD-63 §3.4.5
   f:HookScript("OnHide", function ()
     if core.BidInProgress then
       CommDKP:Print(L["CLOSEDBIDINPROGRESS"])
@@ -2107,6 +2213,7 @@ function CommDKP:CreateBidWindow()
         CommDKP:Print(L["BIDDINGLOCKED"])
         return
       end
+      CommDKP:BidScrollFrame_Flush()                   -- AD-63 §3.4.5 (I-63.5): cost / row order current before they are read
       if SelectedBidder["player"] then
         if strlen(strtrim(core.BiddingWindow.boss:GetText(), " ")) < 1 then       -- verifies there is a boss name
           StaticPopupDialogs["VALIDATE_BOSS"] = {

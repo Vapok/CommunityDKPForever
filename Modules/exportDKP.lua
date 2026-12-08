@@ -6,185 +6,195 @@ local L = core.L;
 local DD = CommDKP.DD                     -- AD-16.3: selector protocol (FormatDropDown)
 local W = CommDKP.Widgets
 
-local function GenerateDKPTables(table, format)
+local function GenerateDKPTables(tbl, format)
 	local ExportString;
+	local parts = {}                       -- AD-63 §6: one table.concat per call
 	local ExportDefinition;
 
 	if format == "HTML" then
-		if table == CommDKP:GetTable(CommDKP_DKPTable, true) then
-			ExportString = "<html>\n<script>\nfunction openTab(tabName) {\n   var i;\n   var x = document.getElementsByClassName(\"tab\");\n   for (i = 0; i < x.length; i++) {\n      x[i].style.display = \"none\";\n   }\n   document.getElementById(tabName).style.display = \"block\";\n}\n</script>\n";
-			ExportString = ExportString.."<script>var whTooltips = {colorLinks: true, iconizeLinks: true, renameLinks: true};</script><script src=\"https://wow.zamimg.com/widgets/power.js\"></script>\n"
-			ExportString = ExportString.."<style>\nhtml { background-color: #000; };\n.divTable{ display: table; float: left; margin: 10px 10px; }\n.divTableRow { display: table-row; background-color: #000}\n.divTableRow:hover { background-color: #222; }\n.divTableHeading { background-color: #EEE; display: table-header-group; }\n.divTableCell, .divTableHead { border: 1px solid #999999; display: table-cell; padding: 3px 10px; }\n";
-			ExportString = ExportString..".divPlayer { border: 1px solid #999999; display: table-cell; width: 700px; padding: 3px 10px; text-align: left; vertical-align: middle; word-wrap: normal; color: #ffffff; }\n.divClass { border: 1px solid #999999; display: table-cell; padding: 3px 10px; text-align: center; vertical-align: middle; color: #ffffff; }\n.divDKP { border: 1px solid #999999; display: table-cell; width: 200px%; padding: 3px 10px; text-align: center; vertical-align: middle; color: #ffffff; }\n"
-			ExportString = ExportString..".divPlayerHeader { border: 1px solid #999999; display: table-cell; font-weight: bold; width: 50%; padding: 3px 10px; text-align: left; background-color: #bbb; }\n.divClassHeader { border: 1px solid #999999; display: table-cell; font-weight: bold; width: 150px; padding: 3px 10px; text-align: center; background-color: #bbb; }\n.divDKPHeader { border: 1px solid #999999; display: table-cell; font-weight: bold; width: 30%; padding: 3px 10px; text-align: center; background-color: #bbb; }\n"
-			ExportString = ExportString..".divTableHeading { background-color: #EEE; display: table-header-group; font-weight: bold; }\n.divTableFoot { background-color: #EEE; display: table-footer-group; font-weight: bold; }\n.divTableBody { display: table-row-group; }\n</style>\n\n"
-			ExportString = ExportString.."<br /><br />\n<div>\n   <button onclick=\"openTab('DKP')\">DKP Table</button>\n   <button onclick=\"openTab('DKPHistory')\">DKP History</button>\n   <button onclick=\"openTab('LootHistory')\">Loot History</button>\n</div>\n<br /><br />\n"
+		if tbl == CommDKP:GetTable(CommDKP_DKPTable, true) then
+			parts[#parts + 1] = "<html>\n<script>\nfunction openTab(tabName) {\n   var i;\n   var x = document.getElementsByClassName(\"tab\");\n   for (i = 0; i < x.length; i++) {\n      x[i].style.display = \"none\";\n   }\n   document.getElementById(tabName).style.display = \"block\";\n}\n</script>\n";
+			parts[#parts + 1] = "<script>var whTooltips = {colorLinks: true, iconizeLinks: true, renameLinks: true};</script><script src=\"https://wow.zamimg.com/widgets/power.js\"></script>\n"
+			parts[#parts + 1] = "<style>\nhtml { background-color: #000; };\n.divTable{ display: table; float: left; margin: 10px 10px; }\n.divTableRow { display: table-row; background-color: #000}\n.divTableRow:hover { background-color: #222; }\n.divTableHeading { background-color: #EEE; display: table-header-group; }\n.divTableCell, .divTableHead { border: 1px solid #999999; display: table-cell; padding: 3px 10px; }\n";
+			parts[#parts + 1] = ".divPlayer { border: 1px solid #999999; display: table-cell; width: 700px; padding: 3px 10px; text-align: left; vertical-align: middle; word-wrap: normal; color: #ffffff; }\n.divClass { border: 1px solid #999999; display: table-cell; padding: 3px 10px; text-align: center; vertical-align: middle; color: #ffffff; }\n.divDKP { border: 1px solid #999999; display: table-cell; width: 200px%; padding: 3px 10px; text-align: center; vertical-align: middle; color: #ffffff; }\n"
+			parts[#parts + 1] = ".divPlayerHeader { border: 1px solid #999999; display: table-cell; font-weight: bold; width: 50%; padding: 3px 10px; text-align: left; background-color: #bbb; }\n.divClassHeader { border: 1px solid #999999; display: table-cell; font-weight: bold; width: 150px; padding: 3px 10px; text-align: center; background-color: #bbb; }\n.divDKPHeader { border: 1px solid #999999; display: table-cell; font-weight: bold; width: 30%; padding: 3px 10px; text-align: center; background-color: #bbb; }\n"
+			parts[#parts + 1] = ".divTableHeading { background-color: #EEE; display: table-header-group; font-weight: bold; }\n.divTableFoot { background-color: #EEE; display: table-footer-group; font-weight: bold; }\n.divTableBody { display: table-row-group; }\n</style>\n\n"
+			parts[#parts + 1] = "<br /><br />\n<div>\n   <button onclick=\"openTab('DKP')\">DKP Table</button>\n   <button onclick=\"openTab('DKPHistory')\">DKP History</button>\n   <button onclick=\"openTab('LootHistory')\">Loot History</button>\n</div>\n<br /><br />\n"
 
-			ExportString = ExportString.."<div id=\"DKP\" class=\"tab\"><div class=\"divTable\" style=\"width: 30%;border: 1px solid #000;\">\n   <div class=\"divTableBody\">\n      <div class=\"divTableRow\">\n         <div class=\"divPlayerHeader\">Player</div>\n         <div class=\"divClassHeader\">Class</div>\n         <div class=\"divDKPHeader\">DKP</div>\n      </div>\n"
+			parts[#parts + 1] = "<div id=\"DKP\" class=\"tab\"><div class=\"divTable\" style=\"width: 30%;border: 1px solid #000;\">\n   <div class=\"divTableBody\">\n      <div class=\"divTableRow\">\n         <div class=\"divPlayerHeader\">Player</div>\n         <div class=\"divClassHeader\">Class</div>\n         <div class=\"divDKPHeader\">DKP</div>\n      </div>\n"
 
-			for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do
-				ExportString = ExportString.."      <div class=\"divTableRow\">\n         <div class=\"divPlayer\">"..CommDKP:GetTable(CommDKP_DKPTable, true)[i].player.."</div>\n         <div class=\"divClass\" style=\"width: 150px;\"><img src=\"https://wow.zamimg.com/images/wow/icons/large/classicon_"..strlower(CommDKP:GetTable(CommDKP_DKPTable, true)[i].class)..".jpg\" height=\"24\" width=\"24\" /></div>\n         <div class=\"divDKP\">"..CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp.."</div>\n      </div>\n"
+			for i=1, #tbl do
+				local r = tbl[i]
+				parts[#parts + 1] = "      <div class=\"divTableRow\">\n         <div class=\"divPlayer\">"..r.player.."</div>\n         <div class=\"divClass\" style=\"width: 150px;\"><img src=\"https://wow.zamimg.com/images/wow/icons/large/classicon_"..strlower(r.class)..".jpg\" height=\"24\" width=\"24\" /></div>\n         <div class=\"divDKP\">"..r.dkp.."</div>\n      </div>\n"
 			end
 
-			ExportString = ExportString.."   </div>\n</div>\n</div>"
-		elseif table == CommDKP:GetTable(CommDKP_DKPHistory, true) then
+			parts[#parts + 1] = "   </div>\n</div>\n</div>"
+		elseif tbl == CommDKP:GetTable(CommDKP_DKPHistory, true) then
 			local numrows;
 
-			if #CommDKP:GetTable(CommDKP_DKPHistory, true) > 200 then
+			if #tbl > 200 then
 				numrows = 200;
 			else
-				numrows = #CommDKP:GetTable(CommDKP_DKPHistory, true)
+				numrows = #tbl
 			end
 
-			ExportString = "<div id=\"DKPHistory\" class=\"tab\" style=\"display:none;\"><div class=\"divTable\" style=\"width: 95%;border: 1px solid #000;\">\n   <div class=\"divTableBody\">\n      <div class=\"divTableRow\">\n         <div class=\"divPlayerHeader\">Players</div>\n         <div class=\"divClassHeader\" style=\"width: 4%;\">DKP</div>\n         <div class=\"divDKPHeader\">Date/Reason</div>\n      </div>\n"
+			parts[#parts + 1] = "<div id=\"DKPHistory\" class=\"tab\" style=\"display:none;\"><div class=\"divTable\" style=\"width: 95%;border: 1px solid #000;\">\n   <div class=\"divTableBody\">\n      <div class=\"divTableRow\">\n         <div class=\"divPlayerHeader\">Players</div>\n         <div class=\"divClassHeader\" style=\"width: 4%;\">DKP</div>\n         <div class=\"divDKPHeader\">Date/Reason</div>\n      </div>\n"
 
 			for i=1, numrows do
-				ExportString = ExportString.."      <div class=\"divTableRow\">\n         <div class=\"divPlayer\" style=\"font-size: 0.7em; width: 71%;\">"..gsub(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].players, ",", ", ").."</div>\n         <div class=\"divClass\" style=\"width: 4%;\">"..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].dkp.."</div>\n         <div class=\"divDKP\" style=\"width: 25%; font-size: 0.7em;\">"..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].reason.."<br />("..date("%m/%d/%y %H:%M:%S", CommDKP:GetTable(CommDKP_DKPHistory, true)[i].date)..") </div>\n      </div>\n"
+				local r = tbl[i]
+				parts[#parts + 1] = "      <div class=\"divTableRow\">\n         <div class=\"divPlayer\" style=\"font-size: 0.7em; width: 71%;\">"..gsub(r.players, ",", ", ").."</div>\n         <div class=\"divClass\" style=\"width: 4%;\">"..r.dkp.."</div>\n         <div class=\"divDKP\" style=\"width: 25%; font-size: 0.7em;\">"..r.reason.."<br />("..date("%m/%d/%y %H:%M:%S", r.date)..") </div>\n      </div>\n"
 			end
-			ExportString = ExportString.."   </div>\n</div>\n</div>"
+			parts[#parts + 1] = "   </div>\n</div>\n</div>"
 
-		elseif table == CommDKP:GetTable(CommDKP_Loot, true) then
+		elseif tbl == CommDKP:GetTable(CommDKP_Loot, true) then
 			local numrows;
 			local baseUrl = "https://classic.wowhead.com/";
 
-			if #CommDKP:GetTable(CommDKP_Loot, true) > 200 then
+			if #tbl > 200 then
 				numrows = 200;
 			else
-				numrows = #CommDKP:GetTable(CommDKP_Loot, true)
+				numrows = #tbl
 			end
-			ExportString = "<div id=\"LootHistory\" class=\"tab\" style=\"display:none;\"><div class=\"divTable\" style=\"width: 50%;border: 1px solid #000;\">\n   <div class=\"divTableBody\">\n      <div class=\"divTableRow\">\n         <div class=\"divPlayerHeader\">Loot</div>\n         <div class=\"divClassHeader\">Player</div>\n         <div class=\"divDKPHeader\">From</div>\n      </div>\n"
+			parts[#parts + 1] = "<div id=\"LootHistory\" class=\"tab\" style=\"display:none;\"><div class=\"divTable\" style=\"width: 50%;border: 1px solid #000;\">\n   <div class=\"divTableBody\">\n      <div class=\"divTableRow\">\n         <div class=\"divPlayerHeader\">Loot</div>\n         <div class=\"divClassHeader\">Player</div>\n         <div class=\"divDKPHeader\">From</div>\n      </div>\n"
 			for i=1, numrows do
-				local cur = CommDKP:GetTable(CommDKP_Loot, true)[i].loot
+				local r = tbl[i]
+				local cur = r.loot
 				local itemNumber = strsub(cur, string.find(cur, "Hitem:")+6, string.find(cur, ":", string.find(cur, "Hitem:")+6)-1)
-				ExportString = ExportString.."      <div class=\"divTableRow\">\n         <div class=\"divPlayer\" style=\"width: 40%;\"><a href=\""..baseUrl.."item="..itemNumber.."\" data-wowhead=\"item="..itemNumber.."\"></a> ("..CommDKP:GetTable(CommDKP_Loot, true)[i].cost.." DKP)</div>\n         <div class=\"divClass\" style=\"width: 20%;\">"..CommDKP:GetTable(CommDKP_Loot, true)[i].player.."</div>\n         <div class=\"divDKP\" style=\"width: 40%; font-size: 0.7em;\">"..CommDKP:GetTable(CommDKP_Loot, true)[i].zone..": "..CommDKP:GetTable(CommDKP_Loot, true)[i].boss.."<br />("..date("%m/%d/%y %H:%M:%S", CommDKP:GetTable(CommDKP_Loot, true)[i].date)..") </div>\n      </div>\n"
+				parts[#parts + 1] = "      <div class=\"divTableRow\">\n         <div class=\"divPlayer\" style=\"width: 40%;\"><a href=\""..baseUrl.."item="..itemNumber.."\" data-wowhead=\"item="..itemNumber.."\"></a> ("..r.cost.." DKP)</div>\n         <div class=\"divClass\" style=\"width: 20%;\">"..r.player.."</div>\n         <div class=\"divDKP\" style=\"width: 40%; font-size: 0.7em;\">"..r.zone..": "..r.boss.."<br />("..date("%m/%d/%y %H:%M:%S", r.date)..") </div>\n      </div>\n"
 			end
-			ExportString = ExportString.."   </div>\n</div>\n</div>\n</html>"
+			parts[#parts + 1] = "   </div>\n</div>\n</div>\n</html>"
 		end
 	elseif format == "CSV" then
-		if table == CommDKP:GetTable(CommDKP_DKPTable, true) then
-			Headers = "player,class,DKP,previousDKP,lifetimeGained,lifetimeSpent\n"
-			ExportString = Headers.."";
-			for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do
-				if i == #CommDKP:GetTable(CommDKP_DKPTable, true) then
-					ExportString = ExportString..CommDKP:GetTable(CommDKP_DKPTable, true)[i].player..","..CommDKP:GetTable(CommDKP_DKPTable, true)[i].class..","..CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp..","..CommDKP:GetTable(CommDKP_DKPTable, true)[i].previous_dkp..","..CommDKP:GetTable(CommDKP_DKPTable, true)[i].lifetime_gained..","..CommDKP:GetTable(CommDKP_DKPTable, true)[i].lifetime_spent;
+		if tbl == CommDKP:GetTable(CommDKP_DKPTable, true) then
+			local headers = "player,class,DKP,previousDKP,lifetimeGained,lifetimeSpent\n"
+			parts[#parts + 1] = headers;
+			for i=1, #tbl do
+				local r = tbl[i]
+				if i == #tbl then
+					parts[#parts + 1] = r.player..","..r.class..","..r.dkp..","..r.previous_dkp..","..r.lifetime_gained..","..r.lifetime_spent;
 				else
-					ExportString = ExportString..CommDKP:GetTable(CommDKP_DKPTable, true)[i].player..","..CommDKP:GetTable(CommDKP_DKPTable, true)[i].class..","..CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp..","..CommDKP:GetTable(CommDKP_DKPTable, true)[i].previous_dkp..","..CommDKP:GetTable(CommDKP_DKPTable, true)[i].lifetime_gained..","..CommDKP:GetTable(CommDKP_DKPTable, true)[i].lifetime_spent.."\n";
+					parts[#parts + 1] = r.player..","..r.class..","..r.dkp..","..r.previous_dkp..","..r.lifetime_gained..","..r.lifetime_spent.."\n";
 				end
 			end
-		elseif table == CommDKP:GetTable(CommDKP_DKPHistory, true) then
+		elseif tbl == CommDKP:GetTable(CommDKP_DKPHistory, true) then
 			local numrows;
 
-			if #CommDKP:GetTable(CommDKP_DKPHistory, true) > 200 then
+			if #tbl > 200 then
 				numrows = 200;
 			else
-				numrows = #CommDKP:GetTable(CommDKP_DKPHistory, true)
+				numrows = #tbl
 			end
 
-			Headers = "player,DKP,date,reason\n"
-			ExportString = Headers.."";
+			local headers = "player,DKP,date,reason\n"
+			parts[#parts + 1] = headers;
 			for i=1, numrows do
-				local PlayerString = strsub(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].players, 1, -2)
+				local r = tbl[i]
+				local PlayerString = strsub(r.players, 1, -2)
 
 				if i == numrows then
-					ExportString = ExportString.."\""..PlayerString.."\""..","..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].dkp..","..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].date..",".."\""..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].reason.."\"";
+					parts[#parts + 1] = "\""..PlayerString.."\""..","..r.dkp..","..r.date..",".."\""..r.reason.."\"";
 				else
-					ExportString = ExportString.."\""..PlayerString.."\""..","..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].dkp..","..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].date..",".."\""..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].reason.."\"".."\n";
+					parts[#parts + 1] = "\""..PlayerString.."\""..","..r.dkp..","..r.date..",".."\""..r.reason.."\"".."\n";
 				end
 			end
-		elseif table == CommDKP:GetTable(CommDKP_Loot, true) then
+		elseif tbl == CommDKP:GetTable(CommDKP_Loot, true) then
 			local numrows;
 
-			if #CommDKP:GetTable(CommDKP_Loot, true) > 200 then
+			if #tbl > 200 then
 				numrows = 200;
 			else
-				numrows = #CommDKP:GetTable(CommDKP_Loot, true)
+				numrows = #tbl
 			end
 			
-			Headers = "player,itemName,itemNumber,zone,boss,date,cost\n"
-			ExportString = Headers.."";
+			local headers = "player,itemName,itemNumber,zone,boss,date,cost\n"
+			parts[#parts + 1] = headers;
 			for i=1, numrows do
-				local cur = CommDKP:GetTable(CommDKP_Loot, true)[i].loot
+				local r = tbl[i]
+				local cur = r.loot
 				local itemNumber = strsub(cur, string.find(cur, "Hitem:")+6, string.find(cur, ":", string.find(cur, "Hitem:")+6)-1)
 				local itemName = strsub(cur, string.find(cur, "::|h%[")+5, string.find(cur, "%]", string.find(cur, "::|h%[")+5)-1)
 				
 				if i == numrows then
-					ExportString = ExportString..CommDKP:GetTable(CommDKP_Loot, true)[i].player..",".."\""..itemName.."\""..","..itemNumber..",".."\""..CommDKP:GetTable(CommDKP_Loot, true)[i].zone.."\""..","..CommDKP:GetTable(CommDKP_Loot, true)[i].boss..","..CommDKP:GetTable(CommDKP_Loot, true)[i].date..","..CommDKP:GetTable(CommDKP_Loot, true)[i].cost;
+					parts[#parts + 1] = r.player..",".."\""..itemName.."\""..","..itemNumber..",".."\""..r.zone.."\""..","..r.boss..","..r.date..","..r.cost;
 				else
-					ExportString = ExportString..CommDKP:GetTable(CommDKP_Loot, true)[i].player..",".."\""..itemName.."\""..","..itemNumber..",".."\""..CommDKP:GetTable(CommDKP_Loot, true)[i].zone.."\""..","..CommDKP:GetTable(CommDKP_Loot, true)[i].boss..","..CommDKP:GetTable(CommDKP_Loot, true)[i].date..","..CommDKP:GetTable(CommDKP_Loot, true)[i].cost.."\n";
+					parts[#parts + 1] = r.player..",".."\""..itemName.."\""..","..itemNumber..",".."\""..r.zone.."\""..","..r.boss..","..r.date..","..r.cost.."\n";
 				end
 			end
 		end
 	elseif format == "XML" then
-		if table == CommDKP:GetTable(CommDKP_DKPTable, true) then
-			ExportString = "<dkptable>\n";
-			for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do
-				ExportString = ExportString.."    <dkpentry>\n        <player>"..CommDKP:GetTable(CommDKP_DKPTable, true)[i].player.."</player>\n        <class>"..CommDKP:GetTable(CommDKP_DKPTable, true)[i].class.."</class>\n        <dkp>"..CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp.."</dkp>\n        <lifetimegained>"..CommDKP:GetTable(CommDKP_DKPTable, true)[i].lifetime_gained.."</lifetimegained>\n        <lifetimespent>"..CommDKP:GetTable(CommDKP_DKPTable, true)[i].lifetime_spent.."</lifetimespent>\n    </dkpentry>\n";
+		if tbl == CommDKP:GetTable(CommDKP_DKPTable, true) then
+			parts[#parts + 1] = "<dkptable>\n";
+			for i=1, #tbl do
+				local r = tbl[i]
+				parts[#parts + 1] = "    <dkpentry>\n        <player>"..r.player.."</player>\n        <class>"..r.class.."</class>\n        <dkp>"..r.dkp.."</dkp>\n        <lifetimegained>"..r.lifetime_gained.."</lifetimegained>\n        <lifetimespent>"..r.lifetime_spent.."</lifetimespent>\n    </dkpentry>\n";
 			end
-			ExportString = ExportString.."</dkptable>"
-		elseif table == CommDKP:GetTable(CommDKP_DKPHistory, true) then
+			parts[#parts + 1] = "</dkptable>"
+		elseif tbl == CommDKP:GetTable(CommDKP_DKPHistory, true) then
 			local numrows;
 
-			if #CommDKP:GetTable(CommDKP_DKPHistory, true) > 200 then
+			if #tbl > 200 then
 				numrows = 200;
 			else
-				numrows = #CommDKP:GetTable(CommDKP_DKPHistory, true)
+				numrows = #tbl
 			end
 
-			ExportString = "<dkphistory>\n";
+			parts[#parts + 1] = "<dkphistory>\n";
 			for i=1, numrows do
+				local r = tbl[i]
 				local deletes;
 				local deletedby;
-				if CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes == nil then 
+				if r.deletes == nil then 
 					deletes = ''
 				else
-					deletes = CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes
+					deletes = r.deletes
 				end
 	
-				if CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletedby == nil then 
+				if r.deletedby == nil then 
 					deletedby = ''
 				else
-					deletedby = CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletedby
+					deletedby = r.deletedby
 				end
 	
-				ExportString = ExportString.."    <historyentry>\n        <playerstring>"..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].players.."</playerstring>\n        <dkp>"..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].dkp.."</dkp>\n        <timestamp>"..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].date.."</timestamp>\n        <reason>"..CommDKP:GetTable(CommDKP_DKPHistory, true)[i].reason.."</reason>\n        <deletes>"..deletes.."</deletes>\n        <deletedby>"..deletedby.."</deletedby>\n    </historyentry>\n";
+				parts[#parts + 1] = "    <historyentry>\n        <playerstring>"..r.players.."</playerstring>\n        <dkp>"..r.dkp.."</dkp>\n        <timestamp>"..r.date.."</timestamp>\n        <reason>"..r.reason.."</reason>\n        <deletes>"..deletes.."</deletes>\n        <deletedby>"..deletedby.."</deletedby>\n    </historyentry>\n";
 			end
-			ExportString = ExportString.."</dkphistory>";
-		elseif table == CommDKP:GetTable(CommDKP_Loot, true) then
+			parts[#parts + 1] = "</dkphistory>";
+		elseif tbl == CommDKP:GetTable(CommDKP_Loot, true) then
 			local numrows;
 
-			if #CommDKP:GetTable(CommDKP_Loot, true) > 200 then
+			if #tbl > 200 then
 				numrows = 200;
 			else
-				numrows = #CommDKP:GetTable(CommDKP_Loot, true)
+				numrows = #tbl
 			end
 			
-			ExportString = "<loothistory>\n";
+			parts[#parts + 1] = "<loothistory>\n";
 			for i=1, numrows do
-				local cur = CommDKP:GetTable(CommDKP_Loot, true)[i].loot
+				local r = tbl[i]
+				local cur = r.loot
 				local itemNumber = strsub(cur, string.find(cur, "Hitem:")+6, string.find(cur, ":", string.find(cur, "Hitem:")+6)-1)
 				local itemName = strsub(cur, string.find(cur, "::|h%[")+5, string.find(cur, "%]", string.find(cur, "::|h%[")+5)-1)
 				
 				local deletes;
 				local deletedby;
-				if CommDKP:GetTable(CommDKP_Loot, true)[i].deletes == nil then 
+				if r.deletes == nil then 
 					deletes = ''
 				else
-					deletes = CommDKP:GetTable(CommDKP_Loot, true)[i].deletes
+					deletes = r.deletes
 				end
 	
-				if CommDKP:GetTable(CommDKP_Loot, true)[i].deletedby == nil then 
+				if r.deletedby == nil then 
 					deletedby = ''
 				else
-					deletedby = CommDKP:GetTable(CommDKP_Loot, true)[i].deletedby
+					deletedby = r.deletedby
 				end
 	
-				ExportString = ExportString.."    <lootentry>\n        <player>"..CommDKP:GetTable(CommDKP_Loot, true)[i].player.."</player>\n        <itemname>"..itemName.."</itemname>\n        <itemnumber>"..itemNumber.."</itemnumber>\n        <zone>"..CommDKP:GetTable(CommDKP_Loot, true)[i].zone.."</zone>\n        <boss>"..CommDKP:GetTable(CommDKP_Loot, true)[i].boss.."</boss>\n        <timestamp>"..CommDKP:GetTable(CommDKP_Loot, true)[i].date.."</timestamp>\n        <cost>"..CommDKP:GetTable(CommDKP_Loot, true)[i].cost.."</cost>\n        <deletes>"..deletes.."</deletes>\n        <deletedby>"..deletedby.."</deletedby>\n    </lootentry>\n";
+				parts[#parts + 1] = "    <lootentry>\n        <player>"..r.player.."</player>\n        <itemname>"..itemName.."</itemname>\n        <itemnumber>"..itemNumber.."</itemnumber>\n        <zone>"..r.zone.."</zone>\n        <boss>"..r.boss.."</boss>\n        <timestamp>"..r.date.."</timestamp>\n        <cost>"..r.cost.."</cost>\n        <deletes>"..deletes.."</deletes>\n        <deletedby>"..deletedby.."</deletedby>\n    </lootentry>\n";
 			end
-			ExportString = ExportString.."</loothistory>";
+			parts[#parts + 1] = "</loothistory>";
 		end
 	end
 
-
+	if #parts > 0 then ExportString = table.concat(parts) end   -- nil for an unknown table/format (legacy SetText(nil))
 	CommDKPExportBoxEditBox:SetText(ExportString)
 end
 

@@ -113,6 +113,9 @@ end
 ------------------------------------------------
 -- §13.2 author side (AD-57: author once)
 ------------------------------------------------
+-- AD-60 §11.3: bumped on every local table write (applied op, authored op) so an officer snapshot cut can detect change.
+A.writeSeq = A.writeSeq or 0
+
 local RecordedFail   -- forward declaration; defined with the other authoring helpers below
 
 -- AD-57 §3.1: Guild Mode officer data is authored once into the journal. SendData routes JOURNALED prefixes here.
@@ -123,6 +126,7 @@ function A:AuthorOnce(prefix, data, targetTeam)
 	local J = GS.Journal
 	local k = self.MAP[prefix]
 	if not (k or self.SETTINGS_PREFIX[prefix]) then return end
+	self.writeSeq = self.writeSeq + 1
 	if not J:Ready() then RecordedFail(k or "SETTINGS", "notready"); return end
 	local ct = tostring(CommDKP:GetCurrentTeamIndex())
 	local tt = tostring(targetTeam or ct)
@@ -298,6 +302,7 @@ local function ApplyOne(op, ctx)
 		reported[k] = true
 		Trace("gsync: apply %s failed: %s", tostring(k), tostring(err))
 	end
+	A.writeSeq = A.writeSeq + 1
 	local D = GS.Digest                                    -- AD-59 §3.4: invalidate after the applier ran (ok or not)
 	if D then
 		if k == "TEAMS" then D.InvalidateAll()
@@ -455,6 +460,7 @@ end
 function A:AuthorRows(k, t, rows, ct, tt)
 	local J, E = GS.Journal, GS.Engine
 	local sent = 0
+	self.writeSeq = self.writeSeq + 1
 	if GS.Digest then GS.Digest.Invalidate(k == "ROSTER_ADD" and tt or ct) end    -- AD-59 §3.4
 	local function Go(from, to)
 		local part = rows
@@ -604,6 +610,7 @@ function A:RecordSettingsDiff(ev)
 					J:SetLWW(g, op, cur)           -- same value shape the receiver stores (x.d)
 					self.lastOwn[g] = { L = op.L, at = GetTime() }
 					if E and E.BroadcastOp then E:BroadcastOp(op, text) end
+					self.writeSeq = self.writeSeq + 1
 					n = n + 1
 				end
 			end

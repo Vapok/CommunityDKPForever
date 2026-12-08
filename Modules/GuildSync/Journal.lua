@@ -551,8 +551,17 @@ function J:HeldVV()
 		if type(ch) == "table" then
 			local ve = type(st.vv) == "table" and st.vv[c]
 			local top = type(ve) == "table" and type(ve.s) == "number" and ve.s or 0
+			local base = top
 			while type(ch[top + 1]) == "table" do top = top + 1 end
-			if top > 0 and type(ch[top]) == "table" then out[c] = { s = top, h = ch[top].h } end
+			if top > 0 and type(ch[top]) == "table" then
+				out[c] = { s = top, h = ch[top].h }
+			elseif top > 0 and top == base then
+				-- AD-60 §18.3: compacted; the cut op was gc'd (<= floor.s), the vv head is the contiguous held head
+				local fl = st.floor and st.floor[c]
+				if type(fl) == "table" and type(fl.s) == "number" and fl.s >= top and type(ve.h) == "string" then
+					out[c] = { s = top, h = ve.h }
+				end
+			end
 		end
 	end
 	return out
@@ -562,11 +571,76 @@ function J:SetDiverged(why, by)
 	local st = self:Get()
 	if not (st and not J.readOnly) or st.div ~= nil then return end
 	st.div = { at = Now(), why = why, by = by }
+	local W = GS.SnapWire      -- AD-60 §11.1: requester trigger, deferred so the caller's frame finishes first
+	if W and W.OnDiverged then
+		C_Timer.After(0, GS.GM(function() W:OnDiverged(why, by) end))
+	end
 end
 
 function J:ClearDiverged()
 	local st = Peek(self)
 	if st and not J.readOnly and st.div ~= nil then st.div = nil end
+end
+
+-- AD-60 §11.1 / §8.3: pure read (no writes). Plans the journal side of a snapshot swap for header = SHDR payload.
+-- -> { floor = { [c] = { s, h } }, vv = { [c] = { s, h } }, forked = { [c] = true }, gc = { [c] = s }, R = { ops... } }
+--    or nil, "chain" (my own chain does not line up with the officer's cut).
+function J:PlanCut(header)
+	local st = Peek(self)
+	if not (st and type(header) == "table" and type(header.vv) == "table") then return nil, "chain" end
+	local mine = {}
+	if type(st.me) == "table" then
+		for _, c in pairs(st.me) do if type(c) == "string" then mine[c] = true end end
+	end
+	local plan = { floor = {}, vv = {}, forked = {}, gc = {}, R = {} }
+	for c, ref in pairs(header.vv) do
+		local ch = type(st.log[c]) == "table" and st.log[c] or nil
+		local fl, ve = st.floor[c], st.vv[c]
+		local op = ch and ch[ref.s]
+		local fork = false
+		if type(op) == "table" then
+			fork = op.h ~= ref.h and st.q[c .. SEP .. ref.s] == nil
+		elseif type(fl) == "table" and fl.s == ref.s then
+			fork = fl.h ~= ref.h
+		elseif type(ve) == "table" and ve.s == ref.s then
+			fork = ve.h ~= ref.h
+		end
+		if fork then
+			if mine[c] then return nil, "chain" end
+			plan.forked[c] = true
+		end
+		local cur = type(ve) == "table" and type(ve.s) == "number" and ve.s or 0
+		if plan.forked[c] or cur < ref.s then
+			plan.vv[c] = { s = ref.s, h = ref.h }
+		end
+		-- AD-60 AC-61.3: the floor follows the cut even when my vv already reached it (StartGC drops ops <= the cut,
+		-- and HeldVV / Missing() need the floor to see those ops as held)
+		if plan.forked[c] or type(fl) ~= "table" or (fl.s or 0) < ref.s then
+			plan.floor[c] = { s = ref.s, h = ref.h }
+		end
+		plan.gc[c] = ref.s
+	end
+	-- R: verified ops held above the cut (own ops the officer lacks, foreign ops it lacks). Forked chains are discarded.
+	local held = self:HeldVV()
+	local R = plan.R
+	for c, ch in pairs(st.log) do
+		if type(ch) == "table" and not plan.forked[c] then
+			local top = header.vv[c] and header.vv[c].s or 0
+			if held[c] and held[c].s > top then
+				for s, op in pairs(ch) do
+					if type(s) == "number" and s > top and type(op) == "table" and st.q[c .. SEP .. s] == nil then
+						R[#R + 1] = op
+					end
+				end
+			end
+		end
+	end
+	table.sort(R, function(a, b)
+		if a.L ~= b.L then return a.L < b.L end
+		if a.c ~= b.c then return a.c < b.c end
+		return a.s < b.s
+	end)
+	return plan
 end
 
 local function Newer(e1, L1, c1, e2, L2, c2)

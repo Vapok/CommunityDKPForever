@@ -276,14 +276,14 @@ function P.DEL_HIST(self, ctx, x, op)
 end
 
 function P.ROSTER_ADD(self, ctx, x, op)
-	if CommDKP:IsSelf(op.a) then return end
+	if CommDKP:IsSelf(op.a) and not (ctx.replayOps and ctx.replayOps[op]) then return end
 	local d = Copy(x.d)
 	core.LastOfficerSender = op.a
 	CommDKP:AddEntitiesToDKPTable(d, x.tt, { quiet = true, dirty = Dirty(ctx) })
 end
 
 function P.ROSTER_DEL(self, ctx, x, op)
-	if CommDKP:IsSelf(op.a) then return end
+	if CommDKP:IsSelf(op.a) and not (ctx.replayOps and ctx.replayOps[op]) then return end
 	local d = Copy(x.d)
 	local team = tostring(x.ct)
 	local b = P.Buckets(ctx, team)

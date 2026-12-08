@@ -800,7 +800,7 @@ function CommDKP:OnInitialize(event, name)		-- This is the FIRST function to run
 					if CommDKP.UIConfig.TabMenu then CommDKP.UIConfig.TabMenu:Hide() end
 					CommDKP.UIConfig:Hide()										-- no orphaned black box on screen
 				end
-				CommDKP:PrintAlways("UI failed to build (Guild Leader: type /dkp test). " .. core.InitError)
+				CommDKP:PrintAlways("UI failed to build. Type /reload. If it keeps happening, report it to the addon author. Error: " .. core.InitError)
 			end
 			core.KeyEventUI = CreateFrame("Frame","KeyEventFrame", UIParent);
 

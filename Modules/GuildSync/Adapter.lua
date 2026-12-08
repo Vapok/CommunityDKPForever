@@ -25,6 +25,9 @@ A.SETTINGS_PREFIX = { CommDKPDKPModes = "modes", CommDKPMinBid = "min", CommDKPM
 local INDEX_TABLE = { AWARD = "DKPHistory", DECAY = "DKPHistory", DEL_HIST = "DKPHistory", LOOT = "Loot", DEL_LOOT = "Loot" }
 
 A.digests = A.digests or {}
+A.replay = A.replay or setmetatable({}, { __mode = "k" })   -- AD-60 §8.3: ops being replayed above a snapshot cut (never a field on the op)
+
+function A:ResetDedupe() self.digests = {} end
 A.lastOwn = A.lastOwn or {}
 A.lastNotice = A.lastNotice or {}
 A.dirty = A.dirty or {}
@@ -113,6 +116,9 @@ end
 ------------------------------------------------
 -- §13.2 author side (AD-57: author once)
 ------------------------------------------------
+-- AD-60 §11.3: bumped on every local table write (applied op, authored op) so an officer snapshot cut can detect change.
+A.writeSeq = A.writeSeq or 0
+
 local RecordedFail   -- forward declaration; defined with the other authoring helpers below
 
 -- AD-57 §3.1: Guild Mode officer data is authored once into the journal. SendData routes JOURNALED prefixes here.
@@ -123,6 +129,7 @@ function A:AuthorOnce(prefix, data, targetTeam)
 	local J = GS.Journal
 	local k = self.MAP[prefix]
 	if not (k or self.SETTINGS_PREFIX[prefix]) then return end
+	self.writeSeq = self.writeSeq + 1
 	if not J:Ready() then RecordedFail(k or "SETTINGS", "notready"); return end
 	local ct = tostring(CommDKP:GetCurrentTeamIndex())
 	local tt = tostring(targetTeam or ct)
@@ -298,6 +305,7 @@ local function ApplyOne(op, ctx)
 		reported[k] = true
 		Trace("gsync: apply %s failed: %s", tostring(k), tostring(err))
 	end
+	A.writeSeq = A.writeSeq + 1
 	local D = GS.Digest                                    -- AD-59 §3.4: invalidate after the applier ran (ok or not)
 	if D then
 		if k == "TEAMS" then D.InvalidateAll()
@@ -321,6 +329,7 @@ end
 local function Step(job, deadline)
 	local ctx = job.state.ctx
 	if not ctx then ctx = NewCtx(); job.state.ctx = ctx end
+	ctx.replayOps = A.replay
 	ctx.dirty = A.dirty                     -- FlushRefresh swaps A.dirty; never write to a stale set
 	ctx.B, ctx.rev = {}, CommDKP:GetTableKeyRev()   -- AD-59 F-58.R2: fresh bucket cache per tick
 	local did = 0
@@ -333,6 +342,7 @@ local function Step(job, deadline)
 			pcall(GS.Journal.MarkApplied, GS.Journal, op)
 			Trace("gsync: ApplyOne failed: %s", tostring(err))
 		end
+		A.replay[op] = nil                      -- 60D-2: st.log keeps ops alive past the weak key; never leak a replay mark
 		A.queue[A.qHead] = nil
 		A.qHead = A.qHead + 1
 		did = did + 1
@@ -344,22 +354,41 @@ local function Step(job, deadline)
 end
 
 -- list: verified ops. Applied in (L, c, s) order within each call; calls drain from one FIFO queue (D-58.9).
-function A:ApplyVerified(list)
+function A:ApplyVerified(list, opts)
 	if type(list) ~= "table" or #list == 0 then return end
 	local ops = {}
-	for i, op in ipairs(list) do ops[i] = op end
+	local replay = type(opts) == "table" and opts.replay
+	for i, op in ipairs(list) do
+		ops[i] = op
+		if replay then A.replay[op] = true end
+	end
 	table.sort(ops, function(a, b)
 		if a.L ~= b.L then return a.L < b.L end
 		if a.c ~= b.c then return a.c < b.c end
 		return a.s < b.s
 	end)
+	if type(opts) == "table" and type(opts.onDone) == "function" then
+		A.doneCbs = A.doneCbs or {}
+		A.doneCbs[#A.doneCbs + 1] = opts.onDone
+	end
 	local q = A.queue
 	for i = 1, #ops do q[A.qTail + i] = ops[i] end
 	A.qTail = A.qTail + #ops
 	A.applyPending = A.qTail - A.qHead + 1     -- R-46R-1 M-3: read by Engine:State priority 3
 	CommDKP:Slice_Run("gsync.apply", GS.GM(Step), {
-		onDone = function() A:FlushRefresh("batch") end,
-		onError = function() A.queue, A.qHead, A.qTail, A.applyPending = {}, 1, 0, 0 end,
+		onDone = function()
+			A:FlushRefresh("batch")
+			local cbs = A.doneCbs
+			A.doneCbs = nil
+			if cbs then for i = 1, #cbs do pcall(cbs[i]) end end   -- the shared job may predate this call's opts
+		end,
+		onError = function()
+			A.queue, A.qHead, A.qTail, A.applyPending = {}, 1, 0, 0
+			for k in pairs(A.replay) do A.replay[k] = nil end
+			local cbs = A.doneCbs
+			A.doneCbs = nil
+			if cbs then for i = 1, #cbs do pcall(cbs[i]) end end
+		end,
 	})
 end
 
@@ -447,7 +476,7 @@ end
 
 function RecordedFail(k, why)
 	local L = core.L
-	local fmt = L and rawget(L, "GSYNC_NOTRECORDED") or "Guild Sync: this change was saved on your client but could not be shared with the guild (%s: %s). Run /dkp test."
+	local fmt = L and rawget(L, "GSYNC_NOTRECORDED") or "Guild Sync: this change was saved only on your client and was not shared with the guild (%s: %s). Make the change again; an automatic repair can undo changes that were not shared."
 	CommDKP:Print(fmt:format(k, tostring(why)))
 end
 
@@ -455,6 +484,7 @@ end
 function A:AuthorRows(k, t, rows, ct, tt)
 	local J, E = GS.Journal, GS.Engine
 	local sent = 0
+	self.writeSeq = self.writeSeq + 1
 	if GS.Digest then GS.Digest.Invalidate(k == "ROSTER_ADD" and tt or ct) end    -- AD-59 §3.4
 	local function Go(from, to)
 		local part = rows
@@ -604,6 +634,7 @@ function A:RecordSettingsDiff(ev)
 					J:SetLWW(g, op, cur)           -- same value shape the receiver stores (x.d)
 					self.lastOwn[g] = { L = op.L, at = GetTime() }
 					if E and E.BroadcastOp then E:BroadcastOp(op, text) end
+					self.writeSeq = self.writeSeq + 1
 					n = n + 1
 				end
 			end
@@ -666,7 +697,6 @@ function A:FireBase(token, reason, tries)
 	local J, E = GS.Journal, GS.Engine
 	local PRM = CommDKP.PRM
 	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready()) or (PRM and PRM.routing) then return end
-	local st = J:Get()
 	local accepted = GS.Digest.Request(GS.GM(function(dg)    -- AD-59 §3.6: async digest
 		if token ~= A.baseToken then return end
 		if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready()) or (PRM and PRM.routing) then return end
@@ -737,6 +767,24 @@ function A:CheckBase(op)
 	self:ScheduleDigestCheck(d.vv, d.dg, op.a, d.e, op)
 end
 
+-- F-59.R1: where the local vv stands against a clean reference. -> "past" | "behind" | "fork" | "equal"
+local function Position(cleanVV, base)
+	local cur = GS.Journal:VV()
+	local behind = false
+	for c, r in pairs(cleanVV) do
+		local have = cur[c] and cur[c].s or 0
+		local adj = base ~= nil and c == base.c and cur[c] ~= nil and cur[c].s == base.s
+		if adj then have = base.s - 1 end
+		if have > r.s then return "past" end
+		if have < r.s then
+			behind = true
+		elseif not adj and r.h and cur[c] and cur[c].h ~= r.h then
+			return "fork"
+		end
+	end
+	return behind and "behind" or "equal"
+end
+
 -- ref = { [c] = { s, h|nil } }, dg = { [team] = hex }. Runs when the local vv equals ref and no bulk legacy
 -- stream is active (retired); retried every 15 s (max 20); dropped once the local vv moves past ref.
 function A:ScheduleDigestCheck(ref, dg, by, e, base)
@@ -765,21 +813,10 @@ function A:ScheduleDigestCheck(ref, dg, by, e, base)
 		local st = J:Get()
 		if not (st and J:Ready()) then return end
 		if e ~= nil and e ~= st.epoch then return end  -- a different epoch's reference
-		local cur = J:VV()
-		local behind = false
-		for c, r in pairs(cleanVV) do
-			local have = cur[c] and cur[c].s or 0
-			local adj = base ~= nil and c == base.c and cur[c] ~= nil and cur[c].s == base.s
-			if adj then have = base.s - 1 end
-			if have > r.s then return end              -- moved past: the next CP covers it
-			if have < r.s then
-				behind = true
-			elseif not adj and r.h and cur[c] and cur[c].h ~= r.h then
-				J:SetDiverged("fork", by)
-				return
-			end
-		end
-		if behind then return Retry() end
+		local pos = Position(cleanVV, base)
+		if pos == "past" then return end               -- moved past: the next CP covers it
+		if pos == "fork" then J:SetDiverged("fork", by); return end
+		if pos == "behind" then return Retry() end
 		local function Mismatch(dg)
 			for team, hex in pairs(clean) do
 				if dg[team] ~= hex then return true end
@@ -788,6 +825,7 @@ function A:ScheduleDigestCheck(ref, dg, by, e, base)
 		end
 		local function cb2(fresh)                       -- I-59.2: SetDiverged only after a fresh compute
 			if token ~= A.checkToken then return end
+			if Position(cleanVV, base) ~= "equal" then return end   -- F-59.R1: local vv moved during the compute
 			if Mismatch(fresh) then
 				J:SetDiverged(base and "base" or "cp", by)
 			else
@@ -796,6 +834,7 @@ function A:ScheduleDigestCheck(ref, dg, by, e, base)
 		end
 		local function cb(mine)
 			if token ~= A.checkToken then return end
+			if Position(cleanVV, base) ~= "equal" then return end   -- F-59.R1
 			if not Mismatch(mine) then J:ClearDiverged(); return end
 			if not GS.Digest.Request(GS.GM(cb2), { fresh = true }) then Retry() end
 		end

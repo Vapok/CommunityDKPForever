@@ -36,7 +36,8 @@ local C = E.C
 local ENVELOPE_VERSION = 1
 
 E.DROP = { HEAD = true, NEED = true, BATCH = true, CP = true }     -- OP is never dropped (CommGate defers it)
-E.PRIO = { HEAD = "NORMAL", META = "NORMAL", NEED = "NORMAL", OP = "NORMAL", BATCH = "BULK", CP = "BULK" }
+E.PRIO = { HEAD = "NORMAL", META = "NORMAL", NEED = "NORMAL", OP = "NORMAL", BATCH = "BULK", CP = "BULK",
+	SREQ = "NORMAL", SOFF = "NORMAL", SACK = "NORMAL", SHDR = "BULK", SCHK = "BULK" }      -- AD-60 §4.1 (not in E.DROP: CommGate defers)
 E.peers = E.peers or {}
 E.hints = E.hints or {}
 E.reannounce = false
@@ -87,7 +88,7 @@ function E:RegisterPrefix()
 		if not warned then
 			warned = true
 			local fmt = core.L and rawget(core.L, "GSYNC_PREFIX_FAIL")
-				or "Guild Sync: could not register %s (code %s). Run /dkp test."
+				or "Guild Sync: could not register %s (code %s). Type /reload. If it keeps happening, report it to the addon author."
 			CommDKP:Print(fmt:format(GS.PREFIX, tostring(code)))
 		end
 	end
@@ -101,10 +102,10 @@ local function UsePrintSafe()
 	return PRM and PRM.Wire and PRM.Wire:UsePrintSafe() or false
 end
 
-function E:Encode(env)
+function E:Encode(env, level)
 	local printSafe = UsePrintSafe()
 	local ok, text = pcall(function()
-		local compressed = LibDeflate:CompressDeflate(AceSerializer:Serialize(env), { level = 9 })
+		local compressed = LibDeflate:CompressDeflate(AceSerializer:Serialize(env), { level = level or 9 })
 		if printSafe then return LibDeflate:EncodeForPrint(compressed) end
 		return LibDeflate:EncodeForWoWAddonChannel(compressed)
 	end)
@@ -274,13 +275,13 @@ E.needTries = E.needTries or 0
 ------------------------------------------------
 -- 14.4 send of already-encoded text (shared with paging)
 ------------------------------------------------
-function E:SendEncoded(k, text, prio)
+function E:SendEncoded(k, text, prio, cb, cbArg)
 	if CommDKP:IsMessagingRestricted() and E.DROP[k] then
 		E.reannounce = true
 		return false, "dropped_lockdown"
 	end
 	if not CommDKP:IsCommGateInstalled() then return false, "no_gate" end
-	CommDKP.Sync:SendCommMessage(GS.PREFIX, text, "GUILD", nil, prio or E.PRIO[k])
+	CommDKP.Sync:SendCommMessage(GS.PREFIX, text, "GUILD", nil, prio or E.PRIO[k], cb, cbArg)
 	return true
 end
 
@@ -306,6 +307,14 @@ function E:BuildHead()
 	local vv = {}
 	for i = 1, math.min(#names, 64) do vv[names[i]] = cur[names[i]] end
 	return { vv = vv, e = st.epoch, L = st.lamport, b = core.BuildNumber, q = j:QCount() }
+end
+
+-- AD-60 snapshot kinds: dispatch only (SnapWire owns validation).
+for _, kind in ipairs({ "SREQ", "SOFF", "SHDR", "SACK", "SCHK" }) do
+	E.H[kind] = function(self, d, canon)
+		local W = GS.SnapWire
+		if W and W.On then W:On(kind, d, canon) end
+	end
 end
 
 -- AD-57 §3.5: META control kind (not a journal op; not hashed/logged).
@@ -431,6 +440,8 @@ end
 
 function E:CheckBehind()
 	local missing = self:Missing()
+	local W = GS.SnapWire
+	if W and W.HoldNeed and W:HoldNeed() then return missing end      -- AD-60 §5.4
 	if missing > 0 and not self.needTimer and not self.watching then self:ScheduleNeed() end
 	return missing
 end
@@ -590,6 +601,10 @@ local function PageBudgetLeft()
 	E.pageLog = keep
 	return C.PAGE_BUDGET - #keep
 end
+
+-- AD-60 §6.4: snapshot streaming shares the page budget.
+function E:PageBudgetLeft() return PageBudgetLeft() end
+function E:NotePage() self.pageLog[#self.pageLog + 1] = GetTime() end
 
 function E:SendPlan(p)
 	if self.pending ~= p then return end        -- cancelled by coverage
@@ -825,6 +840,8 @@ E.H.HEAD = function(self, d, sender)
 		for c, e in pairs(vv) do j:NoteHeard(c, e.s) end      -- R-46R-1 B-1: non-officer HEADs are hints only
 		tr:Attest(sender, d.vv, d.e)
 		self.officerHeads[sender] = { at = GetTime(), vv = vv }
+		local W = GS.SnapWire
+		if W and W.OnOfficerHeard then W:OnOfficerHeard() end      -- AD-60 §5.3
 	end
 	AddHint(sender, vv, d.e, officer)
 	self.headPend[sender] = { vv = vv, officer = officer }
@@ -1017,6 +1034,10 @@ if CreateFrame and not E.frame then
 			E.loginNeed = true
 			After(C.HEAD_LOGIN_DELAY, function() E:AnnounceHead("login") end)
 			After(C.HEAD_INTERVAL_OFFICER, OfficerTick)
+			After(GS.Snapshot and GS.Snapshot.C.LOGIN_DELAY or 45, function()      -- AD-60 §5.1
+				local W = GS.SnapWire
+				if W and W.Start then W:Start() end
+			end)
 			After(60, function() if J():Ready() then J():Prune() end end)
 			After(20, function() local t = Tr(); if t and J():Ready() then t:Recheck() end end)      -- §12.5 (R-46R-1 M-4)
 			local me = CommDKP.PRM.Store.CanonicalName(CommDKP:GetPlayerName()) or ""      -- hash jitter: no shared PRNG draw (7a)

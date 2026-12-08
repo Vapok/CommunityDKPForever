@@ -128,7 +128,7 @@ end
 
 function CommDKP:ExplainWindowUnavailable()
 	if core.InitError then
-		CommDKP:PrintAlways(L["UI_BUILD_FAILED"] or "The window failed to build. Type /reload (Guild Leader: /dkp test for details).")
+		CommDKP:PrintAlways(L["UI_BUILD_FAILED"] or "The window failed to build. Type /reload. If it keeps happening, report it to the addon author.")
 	else
 		CommDKP:PrintAlways(L["UI_NOT_READY"] or "CommunityDKP Forever is still loading. Try again in a few seconds.")
 	end

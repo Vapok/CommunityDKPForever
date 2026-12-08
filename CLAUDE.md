@@ -27,7 +27,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 | DKP features | `Modules/{Bidding,BidInterface,Award,AutoAward,AdjustDKP,DKPHistory,LootHistory,LootPriceTab,ManageEntries,Standby,RaidTimer,ZeroSumBank,DKPModes,exportDKP,Validate,Repair,ClassGraph}.lua`, `Modules/Modes/` |
 | PRM data / trust | `Modules/PRM/{Context,Store,Roles,Hash,Wire,Ops,Trust,Shell,Sync}.lua` (PRM sync engine is `PRM.SyncEngine`; `CommDKP.Sync` is the AceComm object) |
 | PRM UI / flows | `Modules/PRM/{Gate,GuildState,ContextBar,Join,Raid,Toasts,Roster,TeamDialogs,TeamTab}.lua` |
-| Guild sync | `Modules/GuildSync/{Journal,Digest,Trust,Engine,Apply,Adapter}.lua` (`Digest.lua` digest v2 + session cache, AD-59; prefix `CDKPF-GSync`, outside PRM; GS-001/GS-002). `Apply.lua` direct-applies verified ops via `ApplyVerified` (time-sliced, UI flush deferred while the main window is hidden; AD-58) |
+| Guild sync | `Modules/GuildSync/{Journal,Digest,Trust,Engine,Apply,Adapter,Snapshot,SnapWire}.lua` (`Snapshot.lua` / `SnapWire.lua` snapshot repair, AD-60: `SREQ`/`SOFF`/`SHDR`/`SACK`/`SCHK`, verify-then-swap, replay-above-cut; `Digest.lua` digest v2 + session cache, AD-59; prefix `CDKPF-GSync`, outside PRM; GS-001/GS-002). `Apply.lua` direct-applies verified ops via `ApplyVerified` (time-sliced, UI flush deferred while the main window is hidden; AD-58) |
 
 ## Lua Namespace, Globals & Forever Name Rules
 - Never pollute `_G`. Use the addon namespace table (`local _, core = ...`) and `CommDKP` addon object.
@@ -68,7 +68,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
   - Never call `SendAddonMessage*` directly inside `Modules/PRM/`; route all sends through `CommGate` / `Sync`.
 
 ## QA & Tests
-- Static QA: `python3 ../Harness/tools/wow_qa.py --addon CommunityDKPForever` (addon rules: `../Harness/projects/CommunityDKPForever/tests/qa_rules.py`, incl. `LEG-001..005` guarding retired legacy GM prefixes, AD-57). It does not run the Lua suites.
+- Static QA: `python3 ../Harness/tools/wow_qa.py --addon CommunityDKPForever` (addon rules: `../Harness/projects/CommunityDKPForever/tests/qa_rules.py`, incl. `LEG-001..005` guarding retired legacy GM prefixes, AD-57, and `TXT-001` guarding against `/dkp test` / `/commdkp test` in player-facing text, AD-60). It does not run the Lua suites.
 - Headless suites live in `../Harness/projects/CommunityDKPForever/tests/`: the files listed in `addon.harness.json` `test_suites` (`lua5.1 <suite> "$PWD"`).
 - Multi-client PRM simulator: `lua5.1 ../Harness/projects/CommunityDKPForever/tests/sim/run.lua [--scenario <name>] "$PWD"` (see `../Harness/projects/CommunityDKPForever/tests/sim/README.md`). Not in `test_suites`: a full run is very long. Use `lua5.1`; under `luajit` the golden-wire (7a) checks fail.
 

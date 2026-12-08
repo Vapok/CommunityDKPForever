@@ -62,6 +62,8 @@ Modules/GuildSync/Digest.lua
 Modules/GuildSync/Trust.lua
 Modules/GuildSync/Engine.lua
 Modules/GuildSync/Apply.lua
+Modules/GuildSync/Snapshot.lua
+Modules/GuildSync/SnapWire.lua
 Modules/GuildSync/Adapter.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua

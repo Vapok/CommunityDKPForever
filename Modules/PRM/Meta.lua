@@ -6,7 +6,10 @@
 	survive a rebuild (Ops.lua Commit keeps a field no op owns).
 	Trust: a META changes only the row whose player is the channel sender, and never creates a row.
 	PRM isolation: no legacy prefix strings, no raw addon-message sends (Wire:Send / CommGate only), Secret-safe.
-	Loads directly after Raid.lua. Sending (Schedule / Flush / WriteSelf / OnSelfMeta) arrives with chunk 53B.
+	Loads directly after Raid.lua.
+	Chunk 53B adds the send side: WriteSelf / OnSelfMeta (called by Core SendTalentsAndRole), Schedule / Flush (debounce,
+	15 s per-team floor, lockdown re-arm) and the GROUP_ROSTER_UPDATE trigger. A META is only ever sent while grouped
+	with another member who is on that team's roster (I-53.1), so a solo / idle client sends nothing (I-53.3).
 --]]
 
 local _, core = ...
@@ -276,4 +279,166 @@ Shell.HANDLERS.META = function(team, env, from, dist)
 	Trace("RECV META team=%s from=%s applied", tostring(team.meta and team.meta.id), tostring(from))
 	if changed and CommDKP.QueueRosterRedraw then CommDKP:QueueRosterRedraw() end
 	return true
+end
+
+------------------------------------------------
+-- Send side (chunk 53B)
+------------------------------------------------
+Meta.pending = Meta.pending or {}        -- [teamId] = forced (boolean)
+Meta.lastSent = Meta.lastSent or {}      -- [teamId] = comparable key of the last payload sent
+Meta.sentAt = Meta.sentAt or {}          -- [teamId] = GetTime() of the last send
+Meta.lockTries = 0
+Meta.timerArmed = false
+Meta.groupSnap = Meta.groupSnap or {}    -- [canonical name] = true: the group as of the last GROUP_ROSTER_UPDATE
+
+local function InGroup()
+	return (type(IsInGroup) == "function" and IsInGroup() and true)
+		or (type(IsInRaid) == "function" and IsInRaid() and true) or false
+end
+
+-- Canonical set of the other current group members (never me).
+local function OtherMembers()
+	local out = {}
+	local names = CommDKP.GetGroupRosterNames and CommDKP:GetGroupRosterNames() or {}
+	local me = Store.CanonicalName(CommDKP:GetPlayerName())
+	for n in pairs(names) do
+		local c = Store.CanonicalName(n)
+		if c and c ~= me then out[c] = true end
+	end
+	return out
+end
+
+local function PayloadKey(d)
+	return table.concat({ tostring(d.s), tostring(d.rd), tostring(d.v), tostring(d.c) }, "|")
+end
+
+-- The payload to announce: the last OnSelfMeta report, else what the self overlay knows.
+function Meta:CurrentPayload()
+	if self.selfPayload then return self.selfPayload end
+	local cls
+	if type(UnitClass) == "function" then cls = select(2, UnitClass("player")) end
+	return Meta.Build({ name = CommDKP:GetPlayerName(), version = core.SemVer, class = cls,
+		spec = core.LastTalBuildSent, roleData = core.LastTalRoleSent })
+end
+
+-- Own row of every active team gets my spec / role / version (never inserts a row).
+function Meta:WriteSelf(info)
+	info = type(info) == "table" and info or {}
+	local me = Store.CanonicalName(info.name or CommDKP:GetPlayerName())
+	if not me then return false end
+	local d = Meta.Build(info)
+	local changed = false
+	for _, team in ipairs(self:MyActiveTeams()) do
+		local row = Meta.FindRow(team, me)
+		if row and Meta.ApplyRow(row, d, info.class) then changed = true end
+	end
+	if changed and CommDKP.QueueRosterRedraw then CommDKP:QueueRosterRedraw() end
+	return changed
+end
+
+local function Arm(delay)
+	if Meta.timerArmed then return end
+	if not (C_Timer and C_Timer.After) then return end
+	Meta.timerArmed = true
+	C_Timer.After(delay, function() Meta:Flush() end)
+end
+
+-- Marks a team for an announce and arms the one shared trailing timer.
+function Meta:Schedule(teamId, force)
+	if not teamId then return end
+	self.pending[teamId] = self.pending[teamId] or (force and true or false)
+	Arm(self.DEBOUNCE + math.random() * self.JITTER)
+end
+
+function Meta:OnSelfMeta(info)
+	if type(info) ~= "table" then return end
+	self:WriteSelf(info)
+	self.selfPayload = Meta.Build(info)
+	for _, team in ipairs(self:MyActiveTeams()) do
+		self:Schedule(team.meta and team.meta.id, false)
+	end
+end
+
+-- I-53.1: grouped AND another current group member is on this team's roster.
+local function HasGroupPeer(team, others)
+	if not InGroup() then return false end
+	for _, row in ipairs(Meta.RowsOf(team)) do
+		if type(row) == "table" then
+			local n = Store.CanonicalName(row.player)
+			if n and others[n] then return true end
+		end
+	end
+	return false
+end
+
+function Meta:Flush()
+	self.timerArmed = false
+	if not next(self.pending) then return end
+	if not InGroup() then self.pending = {}; return end
+	if CommDKP:IsMessagingRestricted() then
+		self.lockTries = self.lockTries + 1
+		if self.lockTries <= self.LOCK_TRIES then Arm(self.LOCK_RETRY) else self.pending = {}; self.lockTries = 0 end
+		return
+	end
+	self.lockTries = 0
+	local ids = {}
+	for id in pairs(self.pending) do ids[#ids + 1] = id end
+	table.sort(ids)
+	local payload = self:CurrentPayload()
+	local key = PayloadKey(payload)
+	local others = OtherMembers()
+	local now, sends, wait = Now(), 0, nil
+	for _, id in ipairs(ids) do
+		local forced = self.pending[id]
+		local team = Store:GetTeam(id)
+		if not team or not HasGroupPeer(team, others) then
+			self.pending[id] = nil
+		elseif not forced and self.lastSent[id] == key then
+			self.pending[id] = nil
+		elseif sends >= self.MAX_TEAMS then
+			wait = wait or self.DEBOUNCE                      -- the rest goes on the next flush
+		else
+			local since = self.sentAt[id] and (now - self.sentAt[id]) or nil
+			if since and since < self.FLOOR then
+				local rest = self.FLOOR - since
+				wait = (wait == nil or rest < wait) and rest or wait   -- one trailing send at the floor
+			else
+				local ok = Wire:Send(id, "META", payload)
+				sends = sends + 1
+				if ok then
+					self.lastSent[id] = key
+					self.sentAt[id] = now
+					CommDKP:CommTrace("SEND META team=%s", tostring(id))
+				end
+				self.pending[id] = nil
+			end
+		end
+	end
+	if wait and next(self.pending) then Arm(wait) end
+end
+
+-- GROUP_ROSTER_UPDATE: a newly arrived member who is on one of my teams' rosters gets my meta (forced).
+function Meta:OnGroupUpdate()
+	if not InGroup() then
+		self.groupSnap = {}
+		self.pending = {}
+		return
+	end
+	local now = OtherMembers()
+	local snap = self.groupSnap
+	local fresh = {}
+	for n in pairs(now) do if not snap[n] then fresh[#fresh + 1] = n end end
+	self.groupSnap = now
+	if #fresh == 0 then return end
+	for _, team in ipairs(self:MyActiveTeams()) do
+		for _, n in ipairs(fresh) do
+			if Meta.FindRow(team, n) then self:Schedule(team.meta and team.meta.id, true); break end
+		end
+	end
+end
+
+if CreateFrame then
+	local frame = CreateFrame("Frame")
+	frame:RegisterEvent("GROUP_ROSTER_UPDATE")
+	frame:SetScript("OnEvent", function() pcall(Meta.OnGroupUpdate, Meta) end)
 end

@@ -203,19 +203,19 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 				CommDKP.Sync:SendData("CommDKPSetPrice", minBidEntry);
 			else
 				--found
-				if CommDKP:GetTable(CommDKP_MinBids, true)[itemID].minbid ~= minBidAmount then
+				if minBids[itemID].minbid ~= minBidAmount then
 					if mode == "Static Item Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
 						core.BiddingWindow.CustomMinBid:SetShown(true);
 						core.BiddingWindow.CustomMinBid:SetChecked(core.DB.defaults.CustomMinBid);
 					end
 				end
 
-				CommDKP:GetTable(CommDKP_MinBids, true)[itemID].minbid = minBidEntry.minbid;
-				CommDKP:GetTable(CommDKP_MinBids, true)[itemID].lastbid = minBidEntry.lastbid;
-				CommDKP:GetTable(CommDKP_MinBids, true)[itemID].link = minBidEntry.link;
-				CommDKP:GetTable(CommDKP_MinBids, true)[itemID].icon = minBidEntry.icon;
-				CommDKP:GetTable(CommDKP_MinBids, true)[itemID].item = minBidEntry.item;
-				CommDKP:GetTable(CommDKP_MinBids, true)[itemID].itemID = minBidEntry.itemID;
+				minBids[itemID].minbid = minBidEntry.minbid;
+				minBids[itemID].lastbid = minBidEntry.lastbid;
+				minBids[itemID].link = minBidEntry.link;
+				minBids[itemID].icon = minBidEntry.icon;
+				minBids[itemID].item = minBidEntry.item;
+				minBids[itemID].itemID = minBidEntry.itemID;
 
 				CommDKP.Sync:SendData("CommDKPSetPrice", minBids[itemID]);
 			end

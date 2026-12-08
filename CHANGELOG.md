@@ -3,6 +3,30 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.2.1-beta.2] - 2026-12-08
+
+This is a Beta. It builds on Beta 1 with a bid confirmation line, real mob names on loot, automatic dungeon boss recording, and clearer Community Team rosters. Your saved data carries over as it is. If you hit anything odd, please report it.
+
+### Added
+
+- **Bid confirmation in `Submit Bid` and `Loot Drops`.** Once your bid or roll is accepted, both windows show it, so you know it went through.
+  - You'll see `Bid accepted: N DKP` or `Roll accepted: N (lo-hi)`. Only your own bid or roll is shown, never anyone else's.
+  - It works in every mode, including sealed and blind bids and roll auctions. Officers who bid on their own auction get it too.
+  - It clears when you Cancel, Pass, an officer denies the bid, or you see `Bidding closed`.
+- **Dungeons and raids record themselves.** Kill a boss in a 5-man dungeon or raid the addon hasn't seen before, and the instance and its bosses are saved to your boss lists on their own. Regular mobs stay in `Recent Kills`.
+- **Team Rank in Community Teams.** The roster `Rank` column and the bidder lists in `Bidding` and `Submit Bid` now show `Leader`, `Officer` or `Member` instead of a guild rank. Hover a rank to see the exact role, such as `Co-Leader` or `Master Looter`.
+- **Spec, Role and Version sync in Community Teams.** Team members who are grouped together now share their `Spec`, `Role` and addon `Version` with each other automatically. These survive a reload and a roster rebuild.
+
+### Fixed
+
+- **Real mob names on Master Looter loot.** Loot now shows the name of the corpse that was actually looted instead of an old boss from earlier. You'll see it in `Loot Drops` (with `Name (+N more)` when several corpses dropped loot), in `Bidding` and `Submit Bid`, and in `Loot History`.
+
+### Upgrade and Mixed-Version Notes
+
+- **Everyone needs v1.2.1-beta.2 or newer** to see the bid confirmation, Team Rank, and shared Spec, Role and Version in their own windows.
+
+---
+
 ## [v1.2.1-beta.1] - 2026-12-07
 
 This is a Beta. It adds a live Loot Drops window, a single right-click menu on the minimap button, a clearer Looting Modes screen, and guildmate-to-guildmate history catch-up for Guild Mode. Your saved data carries over as it is. If you hit anything odd, please report it.

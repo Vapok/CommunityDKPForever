@@ -13,6 +13,20 @@ Community Teams give you a second way to run DKP for any group you put together 
 
 ---
 
+## What's New in 1.2.1 Beta 2
+
+This is a Beta release. Your saved data carries over as it is.
+
+- **Bid confirmation.** `Submit Bid` and `Loot Drops` now show `Bid accepted: N DKP` or `Roll accepted: N (lo-hi)` once your bid or roll goes through. It only shows your own, works in every mode (sealed bids and roll auctions included), and clears on Cancel, Pass, a denied bid or `Bidding closed`.
+- **Real mob names on loot.** Master Looter loot shows the name of the corpse that was looted, in `Loot Drops` (`Name (+N more)` for several corpses), `Bidding`, `Submit Bid` and `Loot History`.
+- **Dungeons record themselves.** Kill a boss in a new 5-man dungeon or raid and the instance and its bosses are saved to your boss lists. Regular mobs stay in `Recent Kills`.
+- **Team Rank in Community Teams.** The roster `Rank` column and bidder lists show `Leader`, `Officer` or `Member`. Hover for the exact role, like `Co-Leader` or `Master Looter`.
+- **Spec, Role and Version sync.** Grouped Community Team members share their `Spec`, `Role` and addon `Version` automatically, and it sticks through reloads.
+
+The [CHANGELOG](CHANGELOG.md) has the full list.
+
+---
+
 ## What's New in 1.2.1 Beta 1
 
 This is a Beta release. Your saved data carries over as it is.
@@ -80,7 +94,13 @@ When a boss drops loot, the Loot Drops window opens by itself.
 
 To see it again, right-click the minimap button and pick **Loot Drops**, or type `/dkp loot`. It shows your last boss's drops for your current Guild or Team until the next boss drops something.
 
+Loot shows the real name of the mob that dropped it. When you kill a boss in a dungeon or raid the addon hasn't seen before, it saves the instance and its bosses to your boss lists for you. Regular mobs stay in `Recent Kills`. Once your bid or roll is accepted, `Submit Bid` and `Loot Drops` show `Bid accepted: N DKP` or `Roll accepted: N (lo-hi)`.
+
 If you want players without the addon to see the drops too, turn on **Raid/Party Loot Announcements** in Looting Modes. It's off by default, and addon users don't get the duplicate chat lines.
+
+### Community Teams roster and bidding
+
+In a Community Team, the roster `Rank` column and the bidder lists in `Bidding` and `Submit Bid` show `Leader`, `Officer` or `Member`. Hover over a rank to see the exact role, such as `Co-Leader` or `Master Looter`. Team members who are grouped together also share their `Spec`, `Role` and addon `Version` with each other.
 
 ### Minimap menu
 

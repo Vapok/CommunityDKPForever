@@ -13,14 +13,9 @@ local function IsSecret(v)
 	return issecretvalue ~= nil and v ~= nil and issecretvalue(v) and true or false
 end
 
+-- AD-51 (CDKP-048): the body moved to Modules/LootSource.lua (CommDKP:RecordKilledNPC); local name kept for call sites.
 local function RecordKilledNPC(name)
-	if IsSecret(name) or type(name) ~= "string" or name == "" then return end
-	local list = core.DB and core.DB.bossargs and core.DB.bossargs.LastKilledNPC
-	if not list or CommDKP:Table_Search(list, name) then return end	-- only adds it if it doesn't already exist in the table
-	table.insert(list, 1, name)
-	for i = #list, 16, -1 do  		-- trims the tail end of the stack to 15 entries
-		table.remove(list, i)
-	end
+	if CommDKP.RecordKilledNPC then CommDKP:RecordKilledNPC(name) end
 end
 
 -- Chat events whose text/sender may arrive as Secret Values during restricted encounter contexts.
@@ -113,7 +108,7 @@ CommDKP.Commands = {
 		cost = search.minbid;
 	  end
 
-	  CommDKP:AwardConfirm(nil, cost, core.DB.bossargs.LastKilledBoss, core.DB.bossargs.CurrentRaidZone, item)
+	  CommDKP:AwardConfirm(nil, cost, CommDKP:GetLootSourceName() or core.DB.bossargs.LastKilledBoss, core.DB.bossargs.CurrentRaidZone, item)	-- AD-51 D-51.6
     else
       CommDKP:Print(L["NOPERMISSION"])
     end
@@ -525,14 +520,31 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		if core.Initialized then CommDKP:QueueTalentRefresh() end
 	elseif event == "BOSS_KILL" then
 		if IsSecret(arg1) or IsSecret((...)) then return end	-- AD-11.5: never index/store/print Secret Values
-		if IsInRaid() then
-			RecordKilledNPC((...))				-- AC-1: LastKilledNPC holds the boss name
+		local boss_name = ...
+		local inRaid, inGroup = IsInRaid(), IsInGroup()
+		local _, instType = IsInInstance()
+		local dungeon = (instType == "party")
+		if inGroup then
+			RecordKilledNPC(boss_name)			-- AC-1: LastKilledNPC holds the boss name (AD-51 D-51.11: was IsInRaid)
 		end
 		CommDKP:CheckOfficer()
-		if core.IsOfficer and IsInRaid() then
-			local boss_name = ...;
+		-- AD-51 D-51.10: discovery is local menu data for every client in a raid/party instance (outdoors: raid only)
+		local discover = instType == "raid" or dungeon or ((instType == nil or instType == "none") and inRaid)
+		local zone, bossName, source, isNew
+		-- `or (core.IsOfficer and inRaid)` keeps the old call condition exactly (static ID/name/range hits in any instance type)
+		if discover or (core.IsOfficer and inRaid) then
 			-- AD-11.5: static IDs, known world bosses by name, and discovered Forever encounters
-			local zone, bossName, source, isNew = CommDKP:ResolveOrRegisterEncounter(arg1, boss_name)
+			zone, bossName, source, isNew = CommDKP:ResolveOrRegisterEncounter(arg1, boss_name)
+		end
+		if dungeon then
+			-- 5-man: context only, never Standby / AutoAward (even with a raid group inside the party instance)
+			if zone and core.IsOfficer then
+				if isNew then
+					CommDKP:Print("Discovered new WoW Forever dungeon encounter: "..zone.." - "..bossName.." (ID: "..tostring(arg1)..")")
+				end
+				CommDKP:ApplyBossContext(zone, bossName)
+			end
+		elseif core.IsOfficer and inRaid then
 			if zone then
 				if isNew then
 					CommDKP:Print("Discovered new WoW Forever raid encounter: "..zone.." - "..bossName.." (ID: "..tostring(arg1)..")")
@@ -553,8 +565,8 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 			else
 				CommDKP:Print("Event ID: "..tostring(arg1).." - > "..tostring(boss_name).." Killed. Please report this Event ID at https://github.com/Vapok/CommunityDKPForever/issues to update raid event handlers.")
 			end
-		elseif IsInRaid() then
-			core.DB.bossargs.LastKilledBoss = ...;
+		elseif inRaid then
+			core.DB.bossargs.LastKilledBoss = boss_name
 		end
 	elseif event == "ENCOUNTER_START" then
 		core.InEncounter = true
@@ -568,7 +580,7 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		-- args: encounterID, encounterName, difficultyID, groupSize, success
 		core.InEncounter = false
 		local _, encounterName, _, _, success = arg1, ...
-		if success == 1 and IsInRaid() then
+		if success == 1 and IsInGroup() then
 			RecordKilledNPC(encounterName)
 		end
 	elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then   		-- logs 15 recent zones entered while in a raid party
@@ -729,18 +741,12 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 						end
 					end
 				end
-				local name
-				if not UnitIsFriend("player", "target") and UnitIsDead("target") then
-					local targetName = UnitName("target")  -- sets bidding window name to current target
-					if targetName and not IsSecret(targetName) then
-						name = targetName
-						RecordKilledNPC(targetName)		-- Decision 3: LOOT_OPENED target capture
-					end
-				end
-				if not name then
-					name = core.LastKilledBoss  -- no usable target (chest, or name is a Secret Value): keep last killed boss
-				end
-				lootTable.boss=name
+				-- AD-51 D-51.1: one shared resolver names the loot window (never the boss cursor)
+				local LS = CommDKP.LootSource
+				local res = LS and LS:ForOpenLoot()
+				local name = res and res.primary or (L["LOOT_SOURCE_UNKNOWN"] or "Unknown source")
+				lootTable.boss = name
+				if #lootTable > 0 then CommDKP:SetLootSource(name) end
 				CommDKP.Sync:SendData("CommDKPBossLoot", lootTable)
 
 				for i=1, #lootTable do
@@ -883,7 +889,7 @@ function CommDKP:OnInitialize(event, name)		-- This is the FIRST function to run
 				end
 				if award then
 					-- TODO: Automate the Price a Bit More
-					CommDKP:AwardConfirm(nil, 0, core.DB.bossargs.LastKilledBoss, core.DB.bossargs.CurrentRaidZone, link);
+					CommDKP:AwardConfirm(nil, 0, CommDKP:GetLootSourceName() or core.DB.bossargs.LastKilledBoss, core.DB.bossargs.CurrentRaidZone, link);	-- AD-51 D-51.6
 				end
 			end);
 		end)

@@ -423,7 +423,9 @@ function Model.AddSection(s, src, now)
 
 	s.nextId = (s.nextId or 0) + 1
 	local sec = {
-		id = s.nextId, key = key, name = src.name, announcer = src.announcer, kind = src.kind or "ML", at = now,
+		id = s.nextId, key = key, name = src.name,
+		src = (type(src.src) == "string" and src.src ~= "") and src.src or nil,   -- AD-51: clean primary mob name
+		announcer = src.announcer, kind = src.kind or "ML", at = now,
 		rows = {}, localTest = (src.localTest == true) or nil,
 		cid = cid,
 	}
@@ -503,7 +505,10 @@ function Model.ValidateWire(t)
 		if count ~= 1 then return nil, "link" end
 		items[i] = link
 	end
-	return { v = t.v, k = t.k, n = name, h = t.h, a = t.a, i = items, x = Model.ValidCid(t.x) and t.x or nil }
+	-- AD-51 W-1: optional primary-source field; an invalid value drops the field only, never the message
+	local s = (IsStr(t.s, 1, 4 * LD.MAX_NAME + 64) and not t.s:find("|H", 1, true)) and StripEsc(t.s) or nil
+	if s and (#s > LD.MAX_NAME or s == "") then s = nil end
+	return { v = t.v, k = t.k, n = name, h = t.h, a = t.a, i = items, x = Model.ValidCid(t.x) and t.x or nil, s = s }
 end
 
 ------------------------------------------------

@@ -40,6 +40,7 @@ Modules/comm.lua
 Modules/CommGate.lua
 Modules/Standby.lua
 Modules/RollRules.lua
+Modules/LootSource.lua
 Modules/Bidding.lua
 Modules/LootMode.lua
 CommunityDKP.lua

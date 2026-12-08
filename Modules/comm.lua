@@ -1349,7 +1349,9 @@ function CommDKP:BossLootReceived(commObject)
   local seq = bossLootSeq
 
   local lootList = {};
-  core.DB.bossargs.LastKilledBoss = commObject.Data.boss;
+  -- AD-51 D-51.7: record the loot source (session, per context); never overwrite the persisted boss cursor (B-1)
+  local lootBoss = commObject.Data and commObject.Data.boss
+  if type(lootBoss) == "string" and not (issecretvalue and issecretvalue(lootBoss)) and lootBoss ~= "" then CommDKP:SetLootSource(lootBoss) end
 
   for i=1, #commObject.Data do
     local item = Item:CreateFromItemLink(commObject.Data[i]);

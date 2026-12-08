@@ -12,59 +12,109 @@ local function Remove_Entries()
 	if CommDKP:PRMDenies("roster.edit") then return end
 	CommDKP:StatusVerify_Update()
 	local numPlayers = 0;
-	local removedUsers, c;
+	local c;
 	local deleted = {};
+	local parts = {};
+	-- AD-56 §7.4: buckets hoisted once
+	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
+	local hist = CommDKP:GetTable(CommDKP_DKPHistory, true)
+	local loot = CommDKP:GetTable(CommDKP_Loot, true)
+	local archive = CommDKP:GetTable(CommDKP_Archive, true)
+	local profiles = CommDKP:GetTable(CommDKP_Profiles, true)
+	local standby = CommDKP:GetTable(CommDKP_Standby, true)
+
+	-- AD-56 §7.4: one pass over history (plain find, early break), then one over loot, for every selected name.
+	local function ComputeHas(names)
+		local has, pending, mid, pset = {}, {}, {}, {}
+		for _, n in ipairs(names) do
+			has[n] = false
+			if not pset[n] then
+				pset[n] = true
+				pending[#pending + 1] = n
+				mid[n] = ","..n..","
+			end
+		end
+		local np = #pending
+		for i = 1, #hist do
+			if np == 0 then break end
+			local pl = hist[i].players
+			if type(pl) == "string" then
+				local s = ","..pl
+				local k = 1
+				while k <= np do
+					local n = pending[k]
+					if strfind(s, mid[n], 1, true) then
+						has[n] = true
+						pset[n] = nil
+						pending[k] = pending[np]
+						pending[np] = nil
+						np = np - 1
+					else
+						k = k + 1
+					end
+				end
+			end
+		end
+		if np > 0 then
+			for i = 1, #loot do
+				local p = loot[i].player
+				if p ~= nil and pset[p] then
+					has[p] = true
+					pset[p] = nil
+					np = np - 1
+					if np == 0 then break end
+				end
+			end
+		end
+		return has
+	end
+
+	local want = {}
+	for i = 1, #core.SelectedData do
+		local r = CommDKP:Index_FindRowCI(rows, "player", core.SelectedData[i]["player"])
+		if r then want[#want + 1] = r.player end
+	end
+	local has = ComputeHas(want)
 
 	for i=1, #core.SelectedData do
-		local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.SelectedData[i]["player"]);
-		local flag = false -- flag = only create archive entry if they appear anywhere in the history. If there's no history, there's no reason anyone would have it.
+		local path, pos = CommDKP:Index_FindRowCI(rows, "player", core.SelectedData[i]["player"])
 		local curTime = time()
 
-		if search then
-			local path = CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]]
+		if path then
+			pos = select(2, CommDKP:Index_FindRow(rows, "player", path.player, true))
+		end
+		if path and pos then
+			local flag = has[path.player]		-- flag = only create archive entry if they appear anywhere in the history. If there's no history, there's no reason anyone would have it.
+			if flag == nil then flag = ComputeHas({ path.player })[path.player] end
 
-			for i=1, #CommDKP:GetTable(CommDKP_DKPHistory, true) do
-				if strfind(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].players, ","..path.player..",") or strfind(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].players, path.player..",") == 1 then
-					flag = true
+			if flag then 		-- flags character if they have any loot/dkp history. Only inserts to archive and broadcasts if found. Other players will not have the entry if no history exists
+				if not archive[core.SelectedData[i].player] then
+					archive[core.SelectedData[i].player] = { deleted=true, edited=curTime }
 				end
-			end
-
-			for i=1, #CommDKP:GetTable(CommDKP_Loot, true) do
-				if CommDKP:GetTable(CommDKP_Loot, true)[i].player == path.player then
-					flag = true
-				end
-			end
-			
-			if flag then 		-- above 2 loops flags character if they have any loot/dkp history. Only inserts to archive and broadcasts if found. Other players will not have the entry if no history exists
-				if not CommDKP:GetTable(CommDKP_Archive, true)[core.SelectedData[i].player] then
-					CommDKP:GetTable(CommDKP_Archive, true)[core.SelectedData[i].player] = { deleted=true, edited=curTime }
-				end
-				CommDKP:GetTable(CommDKP_Archive, true)[core.SelectedData[i].player].dkp = path.dkp
-				CommDKP:GetTable(CommDKP_Archive, true)[core.SelectedData[i].player].lifetime_spent = path.lifetime_spent
-				CommDKP:GetTable(CommDKP_Archive, true)[core.SelectedData[i].player].lifetime_gained = path.lifetime_gained
-				CommDKP:GetTable(CommDKP_Archive, true)[core.SelectedData[i].player].deleted = true
-				CommDKP:GetTable(CommDKP_Archive, true)[core.SelectedData[i].player].edited = curTime
+				archive[core.SelectedData[i].player].dkp = path.dkp
+				archive[core.SelectedData[i].player].lifetime_spent = path.lifetime_spent
+				archive[core.SelectedData[i].player].lifetime_gained = path.lifetime_gained
+				archive[core.SelectedData[i].player].deleted = true
+				archive[core.SelectedData[i].player].edited = curTime
 			end
 
 			c = CommDKP:GetCColors(core.SelectedData[i]["class"])
-			if i==1 then
-				removedUsers = "|c"..c.hex..core.SelectedData[i]["player"].."|r"
-			else
-				removedUsers = removedUsers..", |c"..c.hex..core.SelectedData[i]["player"].."|r"
-			end
+			parts[#parts + 1] = "|c"..c.hex..core.SelectedData[i]["player"].."|r"
 			numPlayers = numPlayers + 1
 
-			tremove(CommDKP:GetTable(CommDKP_DKPTable, true), search[1][1])
+			tremove(rows, pos)
+			CommDKP:Index_NoteRemove(rows, path)
 			tinsert(deleted, { player=path.player, deleted=true, dkp=path.dkp, lifetime_gained=path.lifetime_gained, lifetime_spent=path.lifetime_spent, edited=curTime })   -- AD-36.8.2 (BR-28.23)
-			CommDKP:GetTable(CommDKP_Profiles, true)[path.player] = nil;
+			profiles[path.player] = nil;
 
-			local search2 = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Standby, true), core.SelectedData[i].player, "player");
+			local search2 = CommDKP:Table_Search(standby, core.SelectedData[i].player, "player");
 
 			if search2 then
-				table.remove(CommDKP:GetTable(CommDKP_Standby, true), search2[1][1])
+				table.remove(standby, search2[1][1])
 			end
 		end
 	end
+	local removedUsers = table.concat(parts, ", ")
 	table.wipe(core.SelectedData)
 	CommDKPSelectionCount_Update()
 	CommDKP:FilterDKPTable(core.currentSort, "reset")
@@ -88,15 +138,20 @@ local function AddRaidToDKPTable()
 
 	if GroupType ~= "none" then
 		local tempName,tempClass;
-		local addedUsers, c
+		local c
+		local parts = {}
 		local numPlayers = 0;
-		local guildSize = GetNumGuildMembers();
-		local name, rank, rankIndex;
+		local rank, rankIndex;
 		local InGuild = false; -- Only adds player to list if the player is found in the guild roster.
 		local GroupSize;
 		local FlagRecovery = false
 		local curTime = time()
 		local entities = {}
+		-- AD-56 §7.1: buckets hoisted; guild membership from the AD-55 roster cache (no per-raider roster scan)
+		local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
+		local profiles = CommDKP:GetTable(CommDKP_Profiles, true)
+		local archive = CommDKP:GetTable(CommDKP_Archive, true)
+		local R = IsInGuild() and CommDKP:GuildRoster_Get()
 
 		if GroupType == "raid" then
 			GroupSize = 40
@@ -111,17 +166,11 @@ local function AddRaidToDKPTable()
 			InGuild, rank, rankIndex = false, nil, nil			-- RC-11: no rank/guild state leaks from the previous member
 			tempName,_,_,_,_,tempClass = GetRaidRosterInfo(i)
 			tempName = tempName and CommDKP:NormalizeName(tempName)
-			for j=1, guildSize do
-				name, rank, rankIndex = GetGuildRosterInfo(j)
-				name = CommDKP:StripRealm(name)						-- AD-9.5.3: realm suffix optional; nil entries skipped
-				if name and CommDKP:SamePlayer(name, tempName) then
-					InGuild = true;
-					break;  -- keep this member's rank/rankIndex
-				end
-			end
 			if tempName then
+				local e = R and R.byName[tempName]
+				if e ~= nil then InGuild, rank, rankIndex = true, e.rankName, e.rankIndex end
 				local profile = CommDKP:GetDefaultEntity();
-				if not CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), tempName) then
+				if not CommDKP:Index_FindRowCI(rows, "player", tempName) then
 					if InGuild then
 						profile.player=tempName;
 						profile.class=tempClass;
@@ -133,36 +182,33 @@ local function AddRaidToDKPTable()
 					end
 					CommDKP:HydratePlayerRow(profile, metaIndex)		-- AD-26.4.2 P2: before any insert
 					if CommDKP:IsSelf(tempName) then addedSelf = true end
-					tinsert(CommDKP:GetTable(CommDKP_DKPTable, true), profile);
+					tinsert(rows, profile);
+					CommDKP:Index_NoteInsert(rows, profile)
 					tinsert(entities, profile);
-					CommDKP:GetTable(CommDKP_Profiles, true)[tempName] = profile;	-- RC-11: keyed by the raider, not the last guild row
+					profiles[tempName] = profile;	-- RC-11: keyed by the raider, not the last guild row
 					numPlayers = numPlayers + 1;
 					c = CommDKP:GetCColors(tempClass)
-					if addedUsers == nil then
-						addedUsers = "|c"..c.hex..tempName.."|r"; 
-					else
-						addedUsers = addedUsers..", |c"..c.hex..tempName.."|r"
-					end
-					if CommDKP:GetTable(CommDKP_Archive, true)[tempName] and CommDKP:GetTable(CommDKP_Archive, true)[tempName].deleted then
-						profile.dkp = CommDKP:GetTable(CommDKP_Archive, true)[tempName].dkp
-						profile.lifetime_gained = CommDKP:GetTable(CommDKP_Archive, true)[tempName].lifetime_gained
-						profile.lifetime_spent = CommDKP:GetTable(CommDKP_Archive, true)[tempName].lifetime_spent
-						CommDKP:GetTable(CommDKP_Archive, true)[tempName].deleted = "Recovered"
-						CommDKP:GetTable(CommDKP_Archive, true)[tempName].edited = curTime
+					parts[#parts + 1] = "|c"..c.hex..tempName.."|r"
+					if archive[tempName] and archive[tempName].deleted then
+						profile.dkp = archive[tempName].dkp
+						profile.lifetime_gained = archive[tempName].lifetime_gained
+						profile.lifetime_spent = archive[tempName].lifetime_spent
+						archive[tempName].deleted = "Recovered"
+						archive[tempName].edited = curTime
 						FlagRecovery = true
 					end
 				end
 			end
 		end
-		if addedUsers then
-			CommDKP:Print("["..CommDKP:GetTeamName(CommDKP:GetCurrentTeamIndex()).."] "..L["ADDED"].." "..numPlayers.." "..L["PLAYERS"]..": "..addedUsers)
+		if #parts > 0 then
+			CommDKP:Print("["..CommDKP:GetTeamName(CommDKP:GetCurrentTeamIndex()).."] "..L["ADDED"].." "..numPlayers.." "..L["PLAYERS"]..": "..table.concat(parts, ", "))
 		end
 		if core.ClassGraph then
 			CommDKP:ClassGraph_Update()
 		else
 			CommDKP:ClassGraph()
 		end
-		if FlagRecovery then 
+		if FlagRecovery then
 			CommDKP:Print(L["YOUHAVERECOVERED"])
 		end
 		CommDKP:FilterDKPTable(core.currentSort, "reset")
@@ -176,71 +222,106 @@ local function AddRaidToDKPTable()
 	end
 end
 
+-- AD-56 §7.3: time-sliced. Phase 0 snapshot (atomic), phase 1 staging (sliced, no table mutation), phase 2 commit (atomic).
 local function AddGuildToDKPTable(rank, level)
 	if CommDKP:PRMDenies("roster.edit") then return end
-	local guildSize = GetNumGuildMembers();
-	local class, addedUsers, c, name, rankName, rankIndex, charLevel;
-	local numPlayers = 0;
-	local FlagRecovery = false
-	local curTime = time()
-	local entities = {}
+	if CommDKP:Slice_IsRunning("addguild") then return end		-- coalesced: a second click while running is ignored
+	-- Phase 0
+	local team = CommDKP:GetCurrentTeamIndex()
+	local ctx = CommDKP.PRM:GetActiveContext()
+	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
+	local profiles = CommDKP:GetTable(CommDKP_Profiles, true)
+	local archive = CommDKP:GetTable(CommDKP_Archive, true)
 	local metaIndex = CommDKP:BuildKnownMetaIndex()			-- AD-26.4.2 P1
-	local addedSelf = false
-
+	local guildSize = GetNumGuildMembers() or 0;
+	local names, rankNames, rankIdx, levels, classes = {}, {}, {}, {}, {}
 	for i=1, guildSize do
-		name,rankName,rankIndex,charLevel,_,_,_,_,_,_,class = GetGuildRosterInfo(i)
-		name = CommDKP:StripRealm(name)			-- AD-9.5.4: realm suffix optional; nil while the roster refreshes
-		if name then
-		local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), name)
+		local n, rn, ri, lv, _, _, _, _, _, _, cl = GetGuildRosterInfo(i)
+		names[i] = CommDKP:StripRealm(n)			-- AD-9.5.4: realm suffix optional; nil while the roster refreshes
+		rankNames[i], rankIdx[i], levels[i], classes[i] = rn, ri, lv, cl
+	end
+	local staged, stagedSet, cursor = {}, {}, 1
 
-		if not search and (level == nil or (charLevel or 0) >= level) and (rank == nil or rankIndex == rank) then
-			local profile = CommDKP:GetDefaultEntity();
+	local function Commit()
+		-- Phase 2: context guard
+		if not CommDKP.PRM:SameContext(ctx, CommDKP.PRM:GetActiveContext()) or CommDKP:GetTable(CommDKP_DKPTable, true) ~= rows then
+			CommDKP:Print(L["PRMCONTEXTCHANGED"] or "Mode or team changed; nothing was changed.")
+			return
+		end
+		local FlagRecovery = false
+		local curTime = time()
+		local entities, parts = {}, {}
+		local numPlayers = 0
+		local addedSelf = false
+		local c
+		for k=1, #staged do
+			local profile = staged[k]
+			local name = profile.player
+			if not CommDKP:Index_FindRowCI(rows, "player", name) then
+				tinsert(rows, profile);
+				CommDKP:Index_NoteInsert(rows, profile)
+				tinsert(entities, profile);
+				profiles[name] = profile;
+				if CommDKP:IsSelf(name) then addedSelf = true end
 
-			profile.player=name;
-			profile.class=class;
-			profile.rank = rankIndex;
-			profile.rankName = rankName;  -- AD-9.1 R7: the rank string, not the numeric filter
-			CommDKP:HydratePlayerRow(profile, metaIndex)		-- AD-26.4.2 P1 (F7): before any insert
-			if CommDKP:IsSelf(name) then addedSelf = true end
-
-			tinsert(CommDKP:GetTable(CommDKP_DKPTable, true), profile);
-			tinsert(entities, profile);
-			CommDKP:GetTable(CommDKP_Profiles, true)[name] = profile;
-
-			numPlayers = numPlayers + 1;
-			c = CommDKP:GetCColors(class)
-			if addedUsers == nil then
-				addedUsers = "|c"..c.hex..name.."|r"; 
-			else
-				addedUsers = addedUsers..", |c"..c.hex..name.."|r"
-			end
-			if CommDKP:GetTable(CommDKP_Archive, true)[name] and CommDKP:GetTable(CommDKP_Archive, true)[name].deleted then
-				profile.dkp = CommDKP:GetTable(CommDKP_Archive, true)[name].dkp
-				profile.lifetime_gained = CommDKP:GetTable(CommDKP_Archive, true)[name].lifetime_gained
-				profile.lifetime_spent = CommDKP:GetTable(CommDKP_Archive, true)[name].lifetime_spent
-				CommDKP:GetTable(CommDKP_Archive, true)[name].deleted = "Recovered"
-				CommDKP:GetTable(CommDKP_Archive, true)[name].edited = curTime
-				FlagRecovery = true
+				numPlayers = numPlayers + 1;
+				c = CommDKP:GetCColors(profile.class)
+				parts[#parts + 1] = "|c"..c.hex..name.."|r"
+				if archive[name] and archive[name].deleted then
+					profile.dkp = archive[name].dkp
+					profile.lifetime_gained = archive[name].lifetime_gained
+					profile.lifetime_spent = archive[name].lifetime_spent
+					archive[name].deleted = "Recovered"
+					archive[name].edited = curTime
+					FlagRecovery = true
+				end
 			end
 		end
-		end -- if name
+		CommDKP:FilterDKPTable(core.currentSort, "reset")
+		if #parts > 0 then
+			CommDKP:Print("["..CommDKP:GetTeamName(CommDKP:GetCurrentTeamIndex()).."] "..L["ADDED"].." "..numPlayers.." "..L["PLAYERS"]..": "..table.concat(parts, ", "))
+		end
+		if FlagRecovery then
+			CommDKP:Print(L["YOUHAVERECOVERED"])
+		end
+		if core.ClassGraph then
+			CommDKP:ClassGraph_Update()
+		else
+			CommDKP:ClassGraph()
+		end
+		if numPlayers > 0 then
+			CommDKP.Sync:SendData("CommDKPAddUsers", CopyTable(entities))
+		end
+		if addedSelf then CommDKP:QueueTalentSend("added") end
 	end
-	CommDKP:FilterDKPTable(core.currentSort, "reset")
-	if addedUsers then
-		CommDKP:Print("["..CommDKP:GetTeamName(CommDKP:GetCurrentTeamIndex()).."] "..L["ADDED"].." "..numPlayers.." "..L["PLAYERS"]..": "..addedUsers)
+
+	local function step(job, deadline)
+		-- Phase 1: stage without mutating any table
+		while cursor <= guildSize do
+			local i = cursor
+			local name = names[i]
+			if name then
+				local lk = name:lower()
+				if not stagedSet[lk] and not CommDKP:Index_FindRowCI(rows, "player", name)
+					and (level == nil or (levels[i] or 0) >= level) and (rank == nil or rankIdx[i] == rank) then
+					local profile = CommDKP:GetDefaultEntity();
+					profile.player=name;
+					profile.class=classes[i];
+					profile.rank = rankIdx[i];
+					profile.rankName = rankNames[i];  -- AD-9.1 R7: the rank string, not the numeric filter
+					CommDKP:HydratePlayerRow(profile, metaIndex)		-- AD-26.4.2 P1 (F7): before any insert
+					staged[#staged + 1] = profile
+					stagedSet[lk] = true
+				end
+			end
+			cursor = cursor + 1
+			if cursor % 32 == 0 and CommDKP:Slice_Expired(deadline) then return false end
+		end
+		Commit()
+		return true
 	end
-	if FlagRecovery then 
-		CommDKP:Print(L["YOUHAVERECOVERED"])
-	end
-	if core.ClassGraph then
-		CommDKP:ClassGraph_Update()
-	else
-		CommDKP:ClassGraph()
-	end
-	if numPlayers > 0 then
-		CommDKP.Sync:SendData("CommDKPAddUsers", CopyTable(entities))
-	end
-	if addedSelf then CommDKP:QueueTalentSend("added") end
+
+	CommDKP:Slice_Run("addguild", step, { immediate = true })
 end
 
 local function AddTargetToDKPTable()
@@ -252,15 +333,17 @@ local function AddTargetToDKPTable()
 	local curTime = time()
 	local entities = {}
 
-	local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), name)
+	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)		-- AD-56 §7.2: hoisted
+	local search = CommDKP:Table_Search(rows, name)
 	local profile = CommDKP:GetDefaultEntity();
-	
+
 	profile.player=name;
 	profile.class=class;
 
 	if not search then
 		CommDKP:HydratePlayerRow(profile)					-- AD-26.4.2 P3: before the insert
-		tinsert(CommDKP:GetTable(CommDKP_DKPTable, true), profile);
+		tinsert(rows, profile);
+		CommDKP:Index_NoteInsert(rows, profile)
 		tinsert(entities, profile);
 		CommDKP:GetTable(CommDKP_Profiles, true)[name] = profile;
 
@@ -306,11 +389,12 @@ function CommDKP:CopyProfileToTeam(row, team)
 		tinsert(copy,core.WorkingTable[row])
 	end
 
+	local rowsTeam = CommDKP:GetTable(CommDKP_DKPTable, true, team)		-- AD-56 §7.5
 	for i=1, #copy do
 		local profile = copy[i];
 		local name = profile.player;
 
-		local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true, team), name);
+		local search = CommDKP:Index_FindRowCI(rowsTeam, "player", name);
 
 		if not search then
 			profile.norecover = true;
@@ -327,7 +411,11 @@ end
 function CommDKP:AddEntitiesToDKPTable(entities, team)
 	if CommDKP:PRMDenies("roster.edit") then return end
 	team = team or CommDKP:GetCurrentTeamIndex();
-	local addedUsers;
+	local FlagRecovery = false		-- AD-56 §2.2: function local, never a global
+	local parts = {}
+	local rows = CommDKP:GetTable(CommDKP_DKPTable, true, team)		-- AD-56 §7.5: hoisted
+	local profiles = CommDKP:GetTable(CommDKP_Profiles, true, team)
+	local archive = CommDKP:GetTable(CommDKP_Archive, true, team)
 	local numPlayers = 0;
 	local curTime = time()
 	local metaIndex = CommDKP:BuildKnownMetaIndex()			-- AD-26.4.2 P4
@@ -349,12 +437,12 @@ function CommDKP:AddEntitiesToDKPTable(entities, team)
 		local profile = entities[i];
 		local c;
 	
-		local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true, team), name)
-	
-		CommDKP:GetTable(CommDKP_Profiles, true, team)[name] = profile;
+		local search = CommDKP:Index_FindRowCI(rows, "player", name)
+
+		profiles[name] = profile;
 
 		if search then
-			local row = CommDKP:GetTable(CommDKP_DKPTable, true, team)[search[1][1]]
+			local row = search
 			if type(row) == "table" and not CommDKP:IsSelf(name) then
 				if CommDKP:IsPlaceholderMeta("spec", row.spec) and not CommDKP:IsPlaceholderMeta("spec", profile.spec) then row.spec = profile.spec end
 				if CommDKP:IsPlaceholderMeta("role", row.role) and not CommDKP:IsPlaceholderMeta("role", profile.role) then row.role = profile.role end
@@ -365,32 +453,30 @@ function CommDKP:AddEntitiesToDKPTable(entities, team)
 	
 			numPlayers = numPlayers + 1;
 			c = CommDKP:GetCColors(class)
-			if addedUsers == nil then
-				addedUsers = "|c"..c.hex..name.."|r"; 
-			else
-				addedUsers = addedUsers..", |c"..c.hex..name.."|r"
-			end
+			parts[#parts + 1] = "|c"..c.hex..name.."|r"
 			if profile.norecover then
 				profile.norecover = nil;
 			else
-				if CommDKP:GetTable(CommDKP_Archive, true, team)[name] and CommDKP:GetTable(CommDKP_Archive, true, team)[name].deleted then
-					profile.dkp = CommDKP:GetTable(CommDKP_Archive, true, team)[name].dkp
-					profile.lifetime_gained = CommDKP:GetTable(CommDKP_Archive, true, team)[name].lifetime_gained
-					profile.lifetime_spent = CommDKP:GetTable(CommDKP_Archive, true, team)[name].lifetime_spent
-					CommDKP:GetTable(CommDKP_Archive, true, team)[name].deleted = "Recovered"
-					CommDKP:GetTable(CommDKP_Archive, true, team)[name].edited = curTime
+				if archive[name] and archive[name].deleted then
+					profile.dkp = archive[name].dkp
+					profile.lifetime_gained = archive[name].lifetime_gained
+					profile.lifetime_spent = archive[name].lifetime_spent
+					archive[name].deleted = "Recovered"
+					archive[name].edited = curTime
 					FlagRecovery = true
 				end
 			end
-			tinsert(CommDKP:GetTable(CommDKP_DKPTable, true, team), CopyTable(profile));
+			local inserted = CopyTable(profile)
+			tinsert(rows, inserted);
+			CommDKP:Index_NoteInsert(rows, inserted)
 		end
 	end
 	if addedSelf then CommDKP:QueueTalentSend("added") end		-- AD-26.4.2 P4: BR-18.4(a)
 
 	if numPlayers > 0  then
 		CommDKP:FilterDKPTable(core.currentSort, "reset")
-		if addedUsers then
-			CommDKP:Print("["..CommDKP:GetTeamName(team).."] "..L["ADDED"].." "..numPlayers.." "..L["PLAYERS"]..": "..addedUsers)
+		if #parts > 0 then
+			CommDKP:Print("["..CommDKP:GetTeamName(team).."] "..L["ADDED"].." "..numPlayers.." "..L["PLAYERS"]..": "..table.concat(parts, ", "))
 		end
 		if FlagRecovery then 
 			CommDKP:Print(L["YOUHAVERECOVERED"])
@@ -925,22 +1011,20 @@ function CommDKP:ConfirmRemoveEntries()
 	if #core.SelectedData > 0 then
 		local selected = L["CONFIRMREMOVESELECT"]..": \n\n";
 		local c
+		local rows = CommDKP:GetTable(CommDKP_DKPTable, true)		-- AD-56 §7.6: hoisted, indexed lookup
+		local parts = {}
 
 		for i=1, #core.SelectedData do
-			local classSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.SelectedData[i].player)
+			local row = CommDKP:Index_FindRowCI(rows, "player", core.SelectedData[i].player)
 
-			if classSearch then
-				c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[classSearch[1][1]].class)
+			if row then
+				c = CommDKP:GetCColors(row.class)
 			else
 				c = { hex="ffffffff" }
 			end
-			if i == 1 then
-				selected = selected.."|c"..c.hex..core.SelectedData[i].player.."|r"
-			else
-				selected = selected..", |c"..c.hex..core.SelectedData[i].player.."|r"
-			end
+			parts[#parts + 1] = "|c"..c.hex..core.SelectedData[i].player.."|r"
 		end
-		selected = selected.."?"
+		selected = selected..table.concat(parts, ", ").."?"
 
 		local text = CommDKP:NameTeamInConfirm(selected, nil, true)   -- AD-42 §7.2: names a Community Team
 		if CommDKP.PRM.routing then

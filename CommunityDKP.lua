@@ -134,10 +134,98 @@ function CommDKP:ExplainWindowUnavailable()
 	end
 end
 
+---------------------------------------
+-- AD-62 (62A) §3 (CDKP-053): shared "mark dirty, rebuild only the visible pane" scheduler. Session-only (I-62.7).
+---------------------------------------
+local UIR = { dirty = {} }
+CommDKP.UIRefresh = UIR                                   -- read-only test seam
+core.UIProbe = core.UIProbe or {}                         -- session-only test probes; never read by addon logic
+core.UIBatchDepth = core.UIBatchDepth or 0
+
+-- AD-61 §4.4 semantics: the main window is shown and `pane` is the selected TabMenu pane.
+function CommDKP:PaneSelected(pane)
+	if not pane then return false end
+	local ui = CommDKP.UIConfig
+	if not (ui and ui:IsShown()) then return false end
+	local menu = ui.TabMenu
+	local t = menu and menu.Tabs and menu.selectedTab and menu.Tabs[menu.selectedTab]
+	return t ~= nil and t.content == pane
+end
+
+local function RosterVisible() local ui = CommDKP.UIConfig; return ui ~= nil and ui:IsShown() end
+-- { key, visible(), rebuild(), externalDirty() | nil } in flush order
+local PANES = {
+	{ "roster", RosterVisible, function() CommDKP:FilterDKPTable(core.currentSort, "reset") end },
+	{ "graph", function() return CommDKP:PaneSelected(CommDKP.ConfigTab1) end, function() CommDKP:ClassGraph_Update() end },
+	{ "loot", function() return CommDKP:PaneSelected(CommDKP.ConfigTab5) end, function() CommDKP:LootHistory_Update(L["NOFILTER"]) end,
+		function() return CommDKP.LootHistory_IsDirty ~= nil and CommDKP:LootHistory_IsDirty() end },          -- AD-61 §9
+	{ "dkp", function() return CommDKP:PaneSelected(CommDKP.ConfigTab6) end, function() CommDKP:DKPHistory_Update(true) end,
+		function() return CommDKP.DKPHistory_IsDirty ~= nil and CommDKP:DKPHistory_IsDirty() end },            -- AD-61 §9
+}
+
+function CommDKP:UIRefresh_Mark(key) UIR.dirty[key] = true end
+function CommDKP:UIRefresh_Clear(key) UIR.dirty[key] = nil end
+function CommDKP:UIRefresh_IsDirty(key)
+	for _, p in ipairs(PANES) do
+		if p[1] == key and p[4] then return p[4]() == true or UIR.dirty[key] == true end
+	end
+	return UIR.dirty[key] == true
+end
+
+-- Rebuilds each dirty pane that is visible now, once, in PANES order (only = key | nil). Inside a batch it does nothing.
+function CommDKP:UIRefresh_Flush(only)
+	local done = {}
+	if (core.UIBatchDepth or 0) > 0 then return done end
+	for _, p in ipairs(PANES) do
+		local key = p[1]
+		if (only == nil or only == key) and CommDKP:UIRefresh_IsDirty(key) and p[2]() then
+			UIR.dirty[key] = nil
+			xpcall(p[3], geterrorhandler())
+			done[key] = true
+		end
+	end
+	return done
+end
+
+-- Main window OnShow (§3.3): one pass per dirty visible pane; otherwise one live repaint of the visible roster rows.
+function CommDKP:UIRefresh_OnShow()
+	local p = core.UIProbe; p.onShow = (p.onShow or 0) + 1
+	local done = CommDKP:UIRefresh_Flush()
+	if not done.roster then CommDKP:DKPTable_Update() end
+end
+
+-- AD-62 §3.2: UI batch. BatchEnd runs after the depth drops to 0.
+local function BatchEnd()
+	if core.UIBatchGuildState then                        -- §7.3: officer tabs / notice / ContextBar once
+		core.UIBatchGuildState = nil
+		xpcall(function() CommDKP:UpdateGuildUIState() end, geterrorhandler())
+	end
+	local PRM = CommDKP.PRM
+	if PRM and PRM.FlushDirty then xpcall(function() PRM:FlushDirty() end, geterrorhandler()) end
+	local p = core.UIProbe; p.batchFlush = (p.batchFlush or 0) + 1
+end
+
+-- Runs fn(...) as one coalesced UI change (I-62.4). Re-entrant; the outermost exit flushes. Errors re-raise after.
+function CommDKP:RunUIBatch(fn, ...)
+	core.UIBatchDepth = (core.UIBatchDepth or 0) + 1
+	local args = { n = select("#", ...), ... }
+	local res = { xpcall(function() return fn(unpack(args, 1, args.n)) end,
+		function(e) return (debugstack and (tostring(e) .. "\n" .. debugstack(2))) or e end) }
+	core.UIBatchDepth = core.UIBatchDepth - 1
+	if core.UIBatchDepth == 0 then BatchEnd() end
+	if not res[1] then error(res[2], 0) end
+	return unpack(res, 2, table.maxn(res))
+end
+
 function CommDKP:Toggle()        -- toggles IsShown() state of CommDKP.UIConfig, the entire addon window
 	local ui = CommDKP:GetMainWindow()
 	if not ui then CommDKP:ExplainWindowUnavailable(); return false end
-	ui:SetShown(not ui:IsShown())
+	local opening = not ui:IsShown()
+	-- AD-62 (62A) §3.4: limited views re-resolve group / standby membership on open (was the ViewLimited block below SetScale)
+	if opening and (core.CurSubView ~= "all" or core.CurView == "limited") and CommDKP.UIRefresh_Mark then
+		CommDKP:UIRefresh_Mark("roster")
+	end
+	ui:SetShown(opening)                                  -- OnShow -> UIRefresh_OnShow (one pass, or one repaint)
 	CommDKP.UIConfig:SetFrameLevel(10)
 	if ui:IsShown() then CommDKP:FocusWindow(CommDKP.UIConfig) end   -- UIConfig to the front; floaters -> MEDIUM
 	CommDKP.UIConfig:SetClampedToScreen(true)
@@ -156,27 +244,9 @@ function CommDKP:Toggle()        -- toggles IsShown() state of CommDKP.UIConfig,
 		CommDKP.Sync:SendData("CDKPWhitelist", CommDKP:GetTable(CommDKP_Whitelist))   -- Only officers propagate the whitelist, and it is only accepted by players that are NOT the GM (prevents overwriting new Whitelist set by GM, if any.)
 	end
 
-	if core.CurSubView == "raid" then
-		CommDKP:ViewLimited(true)
-	elseif core.CurSubView == "standby" then
-		CommDKP:ViewLimited(false, true)
-	elseif core.CurSubView == "raid and standby" then
-		CommDKP:ViewLimited(true, true)
-	elseif core.CurSubView == "core" then
-		CommDKP:ViewLimited(false, false, true)
-	elseif core.CurSubView == "all" then
-		CommDKP:ViewLimited()
-	end
-
 	ui:SetScale(core.DB.defaults.CommDKPScaleSize)
-	if CommDKP.ConfigTab6.history and CommDKP.ConfigTab6:IsShown() then
-		CommDKP:DKPHistory_Update(true)
-	elseif CommDKP.ConfigTab5 and CommDKP.ConfigTab5:IsShown() then
-		CommDKP:LootHistory_Update(L["NOFILTER"]);
-	end
-
+	-- AD-62 (62A) §3.4: ViewLimited block, history refresh and trailing DKPTable_Update deleted; the OnShow flush owns them.
 	CommDKP:StatusVerify_Update()
-	CommDKP:DKPTable_Update()
 end
 
 ---------------------------------------
@@ -205,10 +275,15 @@ end
 
 function CommDKP:FilterDKPTable(sort, reset)          -- filters core.WorkingTable based on classes in classFiltered table. core.currentSort should be used in most cases
 	local parentTable;
-
-	if not CommDKP.UIConfig then
+	local ui = CommDKP.UIConfig
+	if not ui then return end
+	if ui.IsShown and not ui:IsShown() then                               -- AD-62 (62A) I-62.2 (BR-53.1): no work while hidden
+		if CommDKP.UIRefresh_Mark then CommDKP:UIRefresh_Mark("roster") end
 		return
 	end
+	if CommDKP.UIRefresh_Clear then CommDKP:UIRefresh_Clear("roster") end
+	local probe = core.UIProbe; if probe then probe.filterPass = (probe.filterPass or 0) + 1 end
+	if CommDKP.Roster_InvalidateDisplay then CommDKP:Roster_InvalidateDisplay() end   -- §5.2 memo: new pass
 
 	if CommDKP.LayoutRosterFilterCard then CommDKP:LayoutRosterFilterCard() end
 
@@ -259,17 +334,22 @@ function CommDKP:FilterDKPTable(sort, reset)          -- filters core.WorkingTab
 	local rankCtx = CommDKP.PRM and CommDKP.PRM.routing and CommDKP.PRM:GetExecContext() or nil   -- AD-52 D-52.5: once per pass
 	if rankCtx and not CommDKP.PRM:IsPRMContext(rankCtx) then rankCtx = nil end
 
+	local raw = ui.search:GetText()                                       -- AD-62 (62A): read + uppercase once per pass
+	local needle = (raw ~= nil and raw ~= L["SEARCH"] and raw ~= "") and string.upper(raw) or nil
+	local up = string.upper
+
 	local showUnknown = CommDKP:AllClassesFiltered()    -- D-38.14 (BR-38.77): once per pass
 
 	for k,v in ipairs(parentTable) do
 		local searchFilter = true
 
-		if CommDKP.UIConfig.search:GetText() ~= L["SEARCH"] and CommDKP.UIConfig.search:GetText() ~= "" then
-			local rankText = v.rankName
-			if rankCtx then local lbl, _, exact = CommDKP:GetDisplayRank(v.player, rankCtx); rankText = (lbl or "").." "..(exact or "") end   -- AD-52
-			if not strfind(string.upper(v.player), string.upper(CommDKP.UIConfig.search:GetText())) and not strfind(string.upper(tostring(v.class or "")), string.upper(CommDKP.UIConfig.search:GetText()))
-			and not strfind(string.upper(v.role), string.upper(CommDKP.UIConfig.search:GetText())) and not strfind(string.upper(rankText or ""), string.upper(CommDKP.UIConfig.search:GetText()))
-			and not strfind(string.upper(v.spec), string.upper(CommDKP.UIConfig.search:GetText())) then
+		if needle then
+			local rankText
+			if rankCtx then local lbl, _, exact = CommDKP:GetDisplayRank(v.player, rankCtx); rankText = (lbl or "").." "..(exact or "")   -- AD-52
+			else rankText = (CommDKP:GetGuildRank(v.player)) end         -- AD-62 D-62.2: live roster cache
+			if not strfind(up(tostring(v.player or "")), needle, 1, true) and not strfind(up(tostring(v.class or "")), needle, 1, true)
+			and not strfind(up(tostring(v.role or "")), needle, 1, true) and not strfind(up(rankText or ""), needle, 1, true)
+			and not strfind(up(tostring(v.spec or "")), needle, 1, true) then
 				searchFilter = false;
 			end
 		end
@@ -298,6 +378,13 @@ function CommDKP:FilterDKPTable(sort, reset)          -- filters core.WorkingTab
 end
 
 function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable based on id passed. Avail IDs are "class", "player" and "dkp"
+	local ui = CommDKP.UIConfig
+	if ui and ui.IsShown and not ui:IsShown() then                       -- AD-62 (62A) I-62.2; nil UI keeps the legacy path
+		if CommDKP.UIRefresh_Mark then CommDKP:UIRefresh_Mark("roster") end
+		return
+	end
+	local probe = core.UIProbe; if probe then probe.sortPass = (probe.sortPass or 0) + 1 end
+	if CommDKP.Roster_InvalidateDisplay then CommDKP:Roster_InvalidateDisplay() end
 	local button;                                 -- passing "reset" forces it to do initial sort (A to Z repeatedly instead of A to Z then Z to A toggled)
 
 	if id == "class" or id == "rank" or id == "role" or id == "spec" or id == "version" then
@@ -333,19 +420,30 @@ function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable
 			end
 		end
 	end
+	local key                                                             -- AD-62 (62A) §4.3: per-sort keys; no SV field the render used to back-fill
+	if id == "rank" and not teamRank then
+		key = {}
+		for _, r in ipairs(core.WorkingTable) do local _, idx = CommDKP:GetGuildRank(r.player); key[r] = idx or 20 end
+	elseif id == "spec" or id == "role" then
+		local fb = core.L and core.L[id == "spec" and "NOSPECREPORTED" or "NOROLEDETECTED"]
+		key = {}
+		for _, r in ipairs(core.WorkingTable) do local v = r[id]; if v == nil then v = fb end; key[r] = v end
+	end
 	table.sort(core.WorkingTable, function(a, b)
 		if teamRank then
 			local va, vb = teamRank[a.player] or 3, teamRank[b.player] or 3
 			if va ~= vb then if button.Ascend then return va < vb end return va > vb end
 			return tostring(a.player) < tostring(b.player)
 		end
+		local va, vb
+		if key then va, vb = key[a], key[b] else va, vb = a[button.Id], b[button.Id] end   -- AD-62 (62A) §4.3
 		-- Validate Data and Fix Discrepencies
-		if a[button.Id] == nil then
+		if va == nil then
 			print("[CommunityDKP] Bad DKP Player Record Found: "..a.player)
 			core.RepairWorking = true;
 			return false;
 		end
-		if b[button.Id] == nil then
+		if vb == nil then
 			print("[CommunityDKP] Bad DKP Player Record Found: "..b.player)
 			core.RepairWorking = true;
 			return false;
@@ -353,36 +451,62 @@ function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable
 
 		if button.Ascend then
 			if id == "dkp" then
-				return a[button.Id] > b[button.Id]
+				return va > vb
 			elseif id == "class" or id == "rank" or id == "role" or id == "spec" or id == "version" then
-				if a[button.Id] < b[button.Id] then
+				if va < vb then
 					return true
-				elseif a[button.Id] > b[button.Id] then
+				elseif va > vb then
 					return false
 				else
 					return a.dkp > b.dkp
 				end
 			else
-				return a[button.Id] < b[button.Id]
+				return va < vb
 			end
 		else
 			if id == "dkp" then
-				return a[button.Id] < b[button.Id]
+				return va < vb
 			elseif id == "class" or id == "rank" or id == "role" or id == "spec" or id == "version" then
-				if a[button.Id] > b[button.Id] then
+				if va > vb then
 					return true
-				elseif a[button.Id] < b[button.Id] then
+				elseif va < vb then
 					return false
 				else
 					return a.dkp > b.dkp
 				end
 			else
-				return a[button.Id] > b[button.Id]
+				return va > vb
 			end
 		end
 	end)
+	if core.RepairWorking and CommDKP.RepairRosterRecords then CommDKP:RepairRosterRecords() end   -- AD-62 §4.4: repair left the render path
 	core.currentSort = id;
 	CommDKP:DKPTable_Update()
+end
+
+-- AD-62 (62A) §4.4 (BR-53.2): the DKPTable_Update repair, moved out of rendering and fixed (D-62.8). Same chat lines.
+function CommDKP:RepairRosterRecords()
+	core.RepairWorking = false
+	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
+	print("[CommunityDKP] DKP Table Repair Started");
+	local bad, badSet = {}, {}
+	for i = 1, #rows do
+		local r = rows[i]
+		if type(r) ~= "table" or r.dkp == nil or r.previous_dkp == nil or r.lifetime_spent == nil or r.lifetime_gained == nil then
+			print("Removing DKP Table Record "..tostring(i));
+			bad[#bad + 1] = i
+			if type(r) == "table" then badSet[r] = true end
+		end
+	end
+	for j = #bad, 1, -1 do tremove(rows, bad[j]) end                   -- backward: no skipped row
+	if #bad > 0 and CommDKP.Index_Touch then CommDKP:Index_Touch(rows) end
+	local wt = core.WorkingTable
+	if type(wt) == "table" and wt ~= rows then
+		for i = #wt, 1, -1 do if badSet[wt[i]] then tremove(wt, i) end end   -- by identity, not by SV index
+	end
+	print("[CommunityDKP] DKP Table Repair Complete");
+	local p = core.UIProbe; if p then p.rosterRepair = (p.rosterRepair or 0) + 1 end
+	return #bad
 end
 
 ---------------------------------------
@@ -495,6 +619,7 @@ end
 local NOTINGUILD_TEXT = "Not in a guild - guild DKP and officer features are disabled."
 function CommDKP:UpdateGuildUIState(force)
 	CommDKP:CheckOfficer(force)
+	if (core.UIBatchDepth or 0) > 0 then core.UIBatchGuildState = true; return end   -- AD-62 (62A) §7.3: frame work once at the batch end
 	local inGuild, officer = IsInGuild() and true or false, core.IsOfficer == true
 	core.LastInGuild = inGuild
 	local f = CommDKP.UIConfig
@@ -892,7 +1017,10 @@ function CommDKP:CreateMenu()
 	---------------------------------------
 	-- UX §11.1.3: /dkp always opens expanded on Tab 1 (Filters)
 	---------------------------------------
-	f:HookScript("OnShow", function() if not f.cdkpReshow then CommDKP:SelectSideTab(1, true) end end)   -- AD-47 §3.8: a cancelled leave does not jump tabs
+	f:HookScript("OnShow", function()
+		if not f.cdkpReshow then CommDKP:SelectSideTab(1, true) end   -- AD-47 §3.8: a cancelled leave does not jump tabs
+		CommDKP:UIRefresh_OnShow()                                    -- AD-62 (62A) §3.3: after the Tab 1 jump, so the graph counts as visible
+	end)
 	-- AD-47 §3.8: main-window close (X, /dkp, Escape) guards pending DKP Options edits
 	f:HookScript("OnHide", function(self)
 		if self:IsShown() then return end   -- parent-only hide

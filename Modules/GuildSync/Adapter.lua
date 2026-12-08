@@ -160,7 +160,11 @@ function A:OnLegacySend(prefix, data, target, targetTeam)
 		x.d = nil
 	end
 	local t = (k == "TEAMS") and "*" or ((k == "ROSTER_ADD") and tt or ct)
-	local op, why = J:Author(k, t, x)
+	if k == "ROSTER_ADD" or k == "ROSTER_DEL" then
+		if type(data) == "table" and self.AuthorRows then self:AuthorRows(k, t, Copy(data), ct, tt) end
+		return
+	end
+	local op, why, text = J:Author(k, t, x)
 	if not op then
 		local L = core.L
 		local fmt = L and rawget(L, "GSYNC_NOTRECORDED") or "Guild Sync: %s was not recorded (%s)."
@@ -169,7 +173,7 @@ function A:OnLegacySend(prefix, data, target, targetTeam)
 	end
 	self:MarkKey(op)
 	local E = GS.Engine
-	if E and E.BroadcastOp then E:BroadcastOp(op) end
+	if E and E.BroadcastOp then E:BroadcastOp(op, text) end
 	if E and E.ScheduleHead then E:ScheduleHead("authored") end
 end
 
@@ -476,6 +480,37 @@ local function RecordedFail(k, why)
 	CommDKP:Print(fmt:format(k, tostring(why)))
 end
 
+-- AD-57 §3.3(a): ROSTER_ADD / ROSTER_DEL rows are chunked by the author; each chunk is its own op (per-row LWW on apply).
+function A:AuthorRows(k, t, rows, ct, tt)
+	local J, E = GS.Journal, GS.Engine
+	local sent = 0
+	local function Go(from, to)
+		local part = rows
+		if from ~= 1 or to ~= #rows then
+			part = {}
+			for i = from, to do part[#part + 1] = rows[i] end
+		end
+		local op, why, text = J:Author(k, t, { d = part, ct = ct, tt = tt })
+		if op then
+			self:MarkKey(op)
+			if E and E.BroadcastOp then E:BroadcastOp(op, text) end
+			sent = sent + 1
+		elseif (why == "size" or why == "nodes") and to > from then
+			local m = from + math.floor((to - from + 1) / 2) - 1
+			Go(from, m)
+			Go(m + 1, to)
+		else
+			RecordedFail(k, why)
+		end
+	end
+	-- Start from <= ROW_CHUNK rows so a 1,000-row roster never hashes / encodes a ~100 KB op just to be refused;
+	-- a chunk that is still too big for MAX_OP / MAX_NODES keeps halving (the spec's split rule).
+	local ROW_CHUNK = 64
+	for from = 1, #rows, ROW_CHUNK do Go(from, math.min(#rows, from + ROW_CHUNK - 1)) end
+	if sent > 0 and E and E.ScheduleHead then E:ScheduleHead("authored") end
+	return sent
+end
+
 local function ValueSize(v)
 	local H = CommDKP.PRM and CommDKP.PRM.Hash
 	local ok, s = pcall(H.CanonicalEncode, v)
@@ -526,12 +561,12 @@ function A:RecordPrices(g, list, ct)
 
 	local function Flush()
 		if d and count > 0 then
-			local op, why = J:Author("PRICES", ct, { g = g, d = d, ct = ct, tt = ct })
+			local op, why, text = J:Author("PRICES", ct, { g = g, d = d, ct = ct, tt = ct })
 			if not op then
 				RecordedFail("PRICES", why)
 			else
 				for _, r in ipairs(meta) do J:SetLWW(r.gid, op, r.v) end
-				if E and E.BroadcastOp then E:BroadcastOp(op) end
+				if E and E.BroadcastOp then E:BroadcastOp(op, text) end
 				n = n + 1
 			end
 		end
@@ -590,13 +625,13 @@ function A:RecordSettingsDiff(ev)
 			local e = st and st.lww and st.lww[g]
 			if not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
 				local k = g == "modes" and "SET_MODES" or (g == "min" and "SET_MIN" or "SET_MAX")
-				local op, why = J:Author(k, "*", { d = cur, ct = ct, tt = ct })
+				local op, why, text = J:Author(k, "*", { d = cur, ct = ct, tt = ct })
 				if not op then
 					RecordedFail(k, why)
 				else
 					J:SetLWW(g, op, cur)           -- same value shape the receiver stores (x.d)
 					self.lastOwn[g] = { L = op.L, at = GetTime() }
-					if E and E.BroadcastOp then E:BroadcastOp(op) end
+					if E and E.BroadcastOp then E:BroadcastOp(op, text) end
 					n = n + 1
 				end
 			end
@@ -638,13 +673,13 @@ local function AuthorImport(kind, d, ct, tt, tl, from)
 		local e = st and st.lww and st.lww[g]
 		local n = 0
 		if not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
-			local op, why = J:Author("IMPORT", "*", { ik = kind, d = cur, ct = ct, tt = tt, from = from })
+			local op, why, text = J:Author("IMPORT", "*", { ik = kind, d = cur, ct = ct, tt = tt, from = from })
 			if not op then
 				RecordedFail("IMPORT", why)
 			else
 				J:SetLWW(g, op, cur)
 				A.lastOwn[g] = { L = op.L, at = GetTime() }
-				if E and E.BroadcastOp then E:BroadcastOp(op) end
+				if E and E.BroadcastOp then E:BroadcastOp(op, text) end
 				n = n + 1
 			end
 		end
@@ -655,10 +690,10 @@ local function AuthorImport(kind, d, ct, tt, tl, from)
 	local x = { ik = kind, d = Copy(d), ct = ct, tt = tt, from = from }
 	if kind == "TEAMS" then x.tl = Copy(tl); x.d = nil end
 	local t = (kind == "TEAMS") and "*" or ((kind == "ROSTER_ADD") and (tt or ct) or ct)
-	local op, why = J:Author("IMPORT", t, x)
+	local op, why, text = J:Author("IMPORT", t, x)
 	if not op then RecordedFail("IMPORT", why); return end
 	A:MarkKey(op)
-	if E and E.BroadcastOp then E:BroadcastOp(op) end
+	if E and E.BroadcastOp then E:BroadcastOp(op, text) end
 	if E and E.ScheduleHead then E:ScheduleHead("authored") end
 end
 
@@ -705,9 +740,9 @@ local function AfterGM(sec, fn) C_Timer.After(sec, GS.GM(fn)) end
 -- Authors BASE{ e }; on "size" retries with the lower half of the chains dropped from the reference.
 local function AuthorBase(e, vv, dg)
 	local J = GS.Journal
-	local op, why
+	local op, why, text
 	for _ = 1, 6 do
-		op, why = J:Author("BASE", "*", { d = { e = e, vv = vv, dg = dg } })
+		op, why, text = J:Author("BASE", "*", { d = { e = e, vv = vv, dg = dg } })
 		if op or why ~= "size" then break end
 		local names = {}
 		for c in pairs(vv) do names[#names + 1] = c end
@@ -715,7 +750,7 @@ local function AuthorBase(e, vv, dg)
 		table.sort(names, function(a, b) return vv[a].s < vv[b].s end)
 		for i = 1, math.ceil(#names / 2) do vv[names[i]] = nil end
 	end
-	return op, why
+	return op, why, text
 end
 
 -- One pending timer; a newer call replaces it.
@@ -736,9 +771,9 @@ function A:FireBase(token, reason, tries)
 		if tries < 20 then AfterGM(15, function() A:FireBase(token, reason, tries + 1) end) end
 		return
 	end
-	local op, why = AuthorBase(st.epoch + 1, J:VV(), dg)
+	local op, why, text = AuthorBase(st.epoch + 1, J:VV(), dg)
 	if not op then RecordedFail("BASE", why); return end
-	if E and E.BroadcastOp then E:BroadcastOp(op) end
+	if E and E.BroadcastOp then E:BroadcastOp(op, text) end
 	if J:AdoptBase(op) then self:CheckBase(op) end
 	if E and E.ScheduleHead then E:ScheduleHead("authored") end
 end
@@ -769,11 +804,11 @@ function A:Bootstrap()
 	self:RecordSettingsDiff{ scope = "guild", source = "bootstrap", tables = { modes = true, min = true, max = true } }
 	local teams = CommDKP:GetTable(CommDKP_DB, false).teams
 	if type(teams) == "table" then
-		local op, why = J:Author("TEAMS", "*", { tl = Copy(teams), ct = ct, tt = ct })
+		local op, why, text = J:Author("TEAMS", "*", { tl = Copy(teams), ct = ct, tt = ct })
 		if op then
 			J:SetLWW("teams", op, op.x.tl)
 			self:MarkKey(op)
-			if E and E.BroadcastOp then E:BroadcastOp(op) end
+			if E and E.BroadcastOp then E:BroadcastOp(op, text) end
 		else
 			RecordedFail("TEAMS", why)
 		end

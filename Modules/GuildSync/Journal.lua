@@ -173,6 +173,14 @@ local MAX_INT = 4503599627370496            -- 2^52
 local MAX_EPOCH = 2147483647                -- 2^31 - 1
 local MAX_OP = 2000
 GS.MAX_OP = MAX_OP
+-- AD-57 §3.3 (G-57.1): AWARD / DECAY are index-keyed and atomic, so they get a bounded large-op allowance.
+local LARGE_KINDS = { AWARD = true, DECAY = true }
+local MAX_ROSTER = 1000                         -- WoW guild cap
+local MAX_PLAYERS_STRING_LARGE = MAX_ROSTER * (MAX_NAME + 1)
+local MAX_DKP_STRING_LARGE = MAX_ROSTER * 16
+local MAX_OP_LARGE = 24000
+GS.MAX_OP_LARGE = MAX_OP_LARGE
+GS.LARGE_KINDS = LARGE_KINDS
 
 -- k -> true. Importable kinds are the legacy-mapped kinds an IMPORT op may wrap (never BASE / IMPORT).
 GS.KINDS = {
@@ -228,7 +236,7 @@ function J.OpHash(gk, op)
 	return H.H64(gk .. "|G|" .. H.CanonicalEncode(J.Canon(op)))
 end
 
-local function CheckTree(v, depth, budget, isRoot)
+local function CheckTree(v, depth, budget, isRoot, allowLarge)
 	if depth > MAX_DEPTH then return "depth" end
 	for k, val in pairs(v) do
 		budget.nodes = budget.nodes + 1
@@ -241,11 +249,15 @@ local function CheckTree(v, depth, budget, isRoot)
 		end
 		local t = type(val)
 		if t == "string" then
-			if #val > MAX_STRING and not (k == "players" and #val <= MAX_PLAYERS_STRING) then return "string" end
+			if #val > MAX_STRING then
+				local okLong = (k == "players" and #val <= (allowLarge and MAX_PLAYERS_STRING_LARGE or MAX_PLAYERS_STRING))
+					or (allowLarge and k == "dkp" and #val <= MAX_DKP_STRING_LARGE)
+				if not okLong then return "string" end
+			end
 		elseif t == "number" then
 			if not IsFinite(val) then return "number" end
 		elseif t == "table" then
-			local why = CheckTree(val, depth + 1, budget, false)
+			local why = CheckTree(val, depth + 1, budget, false, allowLarge)
 			if why then return why end
 		elseif t ~= "boolean" then
 			return "type"
@@ -291,21 +303,23 @@ local function CheckName(v)
 	return IsText(v, MAX_NAME) and v ~= "" and not v:find("\31", 1, true)
 end
 
-local function CheckPlayers(p)
+local function CheckPlayers(p, allowLarge)
 	if p == nil then return true end
+	local maxN = allowLarge and MAX_ROSTER or MAX_PLAYERS
+	local maxS = allowLarge and MAX_PLAYERS_STRING_LARGE or MAX_PLAYERS_STRING
 	if type(p) == "table" then
 		local n = 0
 		for _, name in pairs(p) do
 			n = n + 1
-			if n > MAX_PLAYERS or not IsText(name, MAX_NAME) then return false end
+			if n > maxN or not IsText(name, MAX_NAME) then return false end
 		end
 		return true
 	end
-	if type(p) ~= "string" or #p > MAX_PLAYERS_STRING then return false end
+	if type(p) ~= "string" or #p > maxS then return false end
 	local n = 0
 	for name in p:gmatch("[^,]+") do
 		n = n + 1
-		if n > MAX_PLAYERS or #name > MAX_NAME then return false end
+		if n > maxN or #name > MAX_NAME then return false end
 	end
 	return true
 end
@@ -338,7 +352,8 @@ function J.Validate(op)
 	end
 	local x = op.x
 	if type(x) ~= "table" then return false, "x" end
-	local why = CheckTree(x, 1, { nodes = 0 }, true)
+	local allowLarge = LARGE_KINDS[k] == true
+	local why = CheckTree(x, 1, { nodes = 0 }, true, allowLarge)
 	if why then return false, why end
 	if x.ct ~= nil and not IsText(x.ct, MAX_STRING) then return false, "ct" end
 	if x.tt ~= nil and not IsText(x.tt, MAX_STRING) then return false, "tt" end
@@ -349,7 +364,7 @@ function J.Validate(op)
 	local d = x.d
 	if d ~= nil then
 		if type(d) ~= "table" then return false, "d" end
-		if not CheckPlayers(d.players) then return false, "players" end
+		if not CheckPlayers(d.players, allowLarge) then return false, "players" end
 		why = CheckAmounts(d)
 		if why then return false, why end
 	end
@@ -429,17 +444,21 @@ function J:Author(k, t, x)
 	local ok, why = J.Validate(op)
 	if not ok then return nil, why end
 	local Engine = GS.Engine
+	local text
 	if Engine and Engine.Encode then
 		local env = Engine.BuildEnvelope and Engine:BuildEnvelope("OP", { op = op }) or { v = 1, g = gk, k = "OP", d = { op = op } }
 		local enc = env and Engine:Encode(env)
-		if type(enc) == "string" and #enc > MAX_OP then return nil, "size" end
+		if type(enc) == "string" then
+				if #enc > (LARGE_KINDS[k] and MAX_OP_LARGE or MAX_OP) then return nil, "size" end
+				text = enc
+			end
 	end
 	if type(st.log[c]) ~= "table" then st.log[c] = {} end
 	st.log[c][op.s] = op
 	st.applied.o[c .. SEP .. op.s] = true
 	st.vv[c] = { s = op.s, h = op.h }
 	st.lamport = op.L
-	return op
+	return op, nil, text
 end
 
 -- applied.o + contiguous vv advance while log[c][vv.s+1] is held and not quarantined.

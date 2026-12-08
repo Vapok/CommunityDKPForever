@@ -21,7 +21,7 @@ E.C = {
 	HEAD_LOGIN_DELAY = 8, HEAD_DEBOUNCE = 5, HEAD_INTERVAL_OFFICER = 300,
 	WINDOW = 4, NEED_SPREAD = 3, NEED_RETRIES = 2, PAGE_WAIT = 10,
 	NEED_COOLDOWN = 30, MAX_NEEDS = 80, MAX_HINTS = 64,
-	REFILL_BYTES = 254, MAX_PAGE = 2400, MAX_OP = 2000, MAX_CTL = 254, MAX_INBOUND = 65536,
+	REFILL_BYTES = 254, MAX_PAGE = 2400, MAX_OP = 2000, MAX_OP_LARGE = 24000, MAX_CTL = 254, MAX_INBOUND = 65536,
 	PAGE_BUDGET = 48, PAGE_BUDGET_WINDOW = 300,
 	CP_DELAY = 60, CP_INTERVAL = 600,
 	HEARD_SECONDS = 600, SYNC_SECONDS = 15,
@@ -273,10 +273,13 @@ function E:SendEncoded(k, text, prio)
 	return true
 end
 
-function E:BroadcastOp(op)
+-- AD-57 §3.2: `text` is the encode J:Author already computed for its size check (one encode per sent op).
+function E:BroadcastOp(op, text)
 	if type(op) ~= "table" then return false end
+	if type(text) == "string" then return self:SendEncoded("OP", text, "NORMAL") end
 	return self:Send("OP", { op = op }, "NORMAL")
 end
+E.BroadcastOp = GS.GM(E.BroadcastOp)
 
 ------------------------------------------------
 -- 14.5 HEAD, hints, Behind, NEED
@@ -595,7 +598,12 @@ local function FillPage(stream)
 			gap = stream.n == 0 and stream.gap or nil, to = stream.to })
 		if not text then return nil end
 		if #text > C.MAX_PAGE then
-			if n <= 1 then return nil, "toobig" end
+			if n <= 1 then
+				-- AD-57 §3.3: a single large AWARD/DECAY streams alone instead of leaving a permanent chain gap.
+				local op1 = page[1]
+				if op1 and GS.LARGE_KINDS and GS.LARGE_KINDS[op1.k] and #text <= C.MAX_OP_LARGE + 512 then return text, 1 end
+				return nil, "toobig"
+			end
 			n = math.max(1, math.min(n - 1, floor(n * C.MAX_PAGE / #text)))
 		elseif #text < C.MAX_PAGE * 0.6 and (i + n - 1) < #ops then
 			local grow = math.min(floor(n * C.MAX_PAGE / #text), #ops - i + 1)

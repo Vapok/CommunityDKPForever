@@ -3,199 +3,285 @@ local _G = _G;
 local CommDKP = core.CommDKP;
 local L = core.L;
 
-local ConsolidatedTable = {}
-local DKPTableTemp = {}
 local ValInProgress = false
 
-local function ConsolidateTables(keepDKP)
-	table.sort(ConsolidatedTable, function(a,b)   	-- inverts tables; oldest to newest
-		return a["date"] < b["date"]
-	end)
-
-	local i=1
-	local timer = 0
-	local processing = false
-	local DKPStringTemp = ""	-- stores DKP comparisons to create a new entry if they are different
-	local PlayerStringTemp = "" -- stores player list to create new DKPHistory entry if any values differ from the DKPTable
-	local ValidateTimer = ValidateTimer or CreateFrame("StatusBar", nil, UIParent)
-	ValidateTimer:SetScript("OnUpdate", function(self, elapsed)
-		timer = timer + elapsed
-		if timer > 0.01 and i <= #ConsolidatedTable and not processing then
-			processing = true
-
-			if ConsolidatedTable[i].loot then
-				local search = CommDKP:Table_Search(DKPTableTemp, ConsolidatedTable[i].player, "player")
-
-				if search then
-					DKPTableTemp[search[1][1]].dkp = DKPTableTemp[search[1][1]].dkp + tonumber(ConsolidatedTable[i].cost)
-					DKPTableTemp[search[1][1]].lifetime_spent = DKPTableTemp[search[1][1]].lifetime_spent + tonumber(ConsolidatedTable[i].cost)
-				else
-					table.insert(DKPTableTemp, { player=ConsolidatedTable[i].player, dkp=tonumber(ConsolidatedTable[i].cost), lifetime_spent=tonumber(ConsolidatedTable[i].cost), lifetime_gained=0 })
-				end
-			elseif ConsolidatedTable[i].reason then
-				local players = {strsplit(",", strsub(ConsolidatedTable[i].players, 1, -2))}
-
-				if strfind(ConsolidatedTable[i].dkp, "%-%d*%.?%d+%%") then -- is a decay, calculate new values
-					local f = {strfind(ConsolidatedTable[i].dkp, "%-%d*%.?%d+%%")}
-					local playerString = ""
-					local DKPString = ""
-					local value = tonumber(strsub(ConsolidatedTable[i].dkp, f[1]+1, f[2]-1)) / 100
-
-					for j=1, #players do
-						local search2 = CommDKP:Table_Search(DKPTableTemp, players[j], "player")
-
-						if search2 and DKPTableTemp[search2[1][1]].dkp > 0 then
-							local deduction = DKPTableTemp[search2[1][1]].dkp * -value;
-							deduction = CommDKP_round(deduction, core.DB.modes.rounding)
-
-							DKPTableTemp[search2[1][1]].dkp = DKPTableTemp[search2[1][1]].dkp + deduction
-							playerString = playerString..players[j]..","
-							DKPString = DKPString..deduction..","
-						else
-							playerString = playerString..players[j]..","
-							DKPString = DKPString.."0,"
-
-							if not search2 then
-								table.insert(DKPTableTemp, { player=players[j], dkp=0, lifetime_gained=0, lifetime_spent=0 })
-							end
-						end
-
-					end
-					local perc = value * 100
-					DKPString = DKPString.."-"..perc.."%"
-
-					local EntrySearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true), ConsolidatedTable[i].date, "date")
-
-					if EntrySearch then
-						CommDKP:GetTable(CommDKP_DKPHistory, true)[EntrySearch[1][1]].players = playerString
-						CommDKP:GetTable(CommDKP_DKPHistory, true)[EntrySearch[1][1]].dkp = DKPString
-					end
-				else
-					local dkp = tonumber(ConsolidatedTable[i].dkp)
-
-					for j=1, #players do
-						local search = CommDKP:Table_Search(DKPTableTemp, players[j], "player")
-
-						if search then
-							DKPTableTemp[search[1][1]].dkp = DKPTableTemp[search[1][1]].dkp + dkp
-							DKPTableTemp[search[1][1]].lifetime_gained = DKPTableTemp[search[1][1]].lifetime_gained + dkp
-						else
-							if dkp > 0 then
-								table.insert(DKPTableTemp, { player=players[j], dkp=dkp, lifetime_gained=dkp, lifetime_spent=0 })
-							else
-								table.insert(DKPTableTemp, { player=players[j], dkp=dkp, lifetime_gained=0, lifetime_spent=0 })
-							end
-						end
-					end
-				end
-			end
-			i=i+1
-			processing = false
-			timer = 0
-		elseif i > #ConsolidatedTable then
-			ValidateTimer:SetScript("OnUpdate", nil)
-			timer = 0
-			-- Create new DKPHistory entry compensating for difference between history and DKPTable (if some history was lost due to overwriting)
-			if keepDKP then
-				for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do 
-					local search = CommDKP:Table_Search(DKPTableTemp, CommDKP:GetTable(CommDKP_DKPTable, true)[i].player, "player")
-
-					if search then
-						if CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp ~= DKPTableTemp[search[1][1]].dkp then
-							local val = CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp - DKPTableTemp[search[1][1]].dkp
-							val = CommDKP_round(val, core.DB.modes.rounding)
-							PlayerStringTemp = PlayerStringTemp..CommDKP:GetTable(CommDKP_DKPTable, true)[i].player..","
-							DKPStringTemp = DKPStringTemp..val..","
-						end
-					end
-				end
-
-				if DKPStringTemp ~= "" and PlayerStringTemp ~= "" then
-					local insert = {
-						players = PlayerStringTemp,
-						index 	= CommDKP:GetPlayerName().."-"..(time()-10),
-						dkp 	= DKPStringTemp.."-1%",
-						date 	= time(),
-						reason	= "Migration Correction",
-						hidden	= true,
-					}
-					table.insert(CommDKP:GetTable(CommDKP_DKPHistory, true), insert)
-				end
-			else
-				for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do 
-					local search = CommDKP:Table_Search(DKPTableTemp, CommDKP:GetTable(CommDKP_DKPTable, true)[i].player, "player")
-
-					if search then
-						CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp = DKPTableTemp[search[1][1]].dkp
-						CommDKP:GetTable(CommDKP_DKPTable, true)[i].lifetime_spent = DKPTableTemp[search[1][1]].lifetime_spent
-						CommDKP:GetTable(CommDKP_DKPTable, true)[i].lifetime_gained = DKPTableTemp[search[1][1]].lifetime_gained
-					end
-				end
-			end
-
-			local curTime = time();
-			for i=1, #DKPTableTemp do 	-- finds who had history but was deleted; adds them to archive if so
-				local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), DKPTableTemp[i].player)
-
-				if not search then
-					CommDKP:GetTable(CommDKP_Archive, true)[DKPTableTemp[i].player] = { dkp=0, lifetime_spent=0, lifetime_gained=0, deleted=true, edited=curTime } 
-				end
-			end
-
-			table.sort(CommDKP:GetTable(CommDKP_Loot, true), function(a,b)
-				return a["date"] > b["date"]
-			end)
-			table.sort(CommDKP:GetTable(CommDKP_DKPHistory, true), function(a,b)
-				return a["date"] > b["date"]
-			end)
-			CommDKP:GetTable(CommDKP_DKPHistory, true).seed = CommDKP:GetTable(CommDKP_DKPHistory, true)[1].index;
-			CommDKP:GetTable(CommDKP_Loot, true).seed = CommDKP:GetTable(CommDKP_Loot, true)[1].index
-			CommDKP:FilterDKPTable(core.currentSort, "reset")
-			ValInProgress = false
-			CommDKP:Print(L["REPAIRCOMP"])
-		end
-	end)
+-- AD-56 §10: frame-free, time-sliced Repair job (stages R1..R4 driven by Slice_Run).
+local function dupKey(v)
+	local t = type(v)
+	if t == "string" or t == "number" then return string.lower(tostring(v)) end
+	return nil
 end
 
-local function RepairDKPHistory(keepDKP)
-	local deleted_entries = 0
-	local i=1
-	local timer = 0
-	local processing = false
-	local officer = CommDKP:GetPlayerName()
-	
-	local ValidateTimer = ValidateTimer or CreateFrame("StatusBar", nil, UIParent)
-	ValidateTimer:SetScript("OnUpdate", function(self, elapsed)
-		timer = timer + elapsed
-		if timer > 0.01 and i <= #CommDKP:GetTable(CommDKP_DKPHistory, true) and not processing then
-			processing = true
-			-- delete duplicate entries and correct DKP (DKPHistory table)
-			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true), CommDKP:GetTable(CommDKP_DKPHistory, true)[i].date, "date")
-			
-			if CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes or CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletedby or CommDKP:GetTable(CommDKP_DKPHistory, true)[i].reason == "Migration Correction" then  -- removes deleted entries/Migration Correction
-				table.remove(CommDKP:GetTable(CommDKP_DKPHistory, true), i)
-			elseif #search > 1 then 		-- removes duplicate entries
-				for j=2, #search do
-					table.remove(CommDKP:GetTable(CommDKP_DKPHistory, true), search[j][1])
-					deleted_entries = deleted_entries + 1
+local NILLOOT = {}   -- sentinel key for rows whose `loot` is nil (legacy compared with raw ==)
+local DECAY = "%-%d*%.?%d+%%"
+
+local function compact(rows, keep, n)
+	local w = 0
+	for r = 1, n do
+		if keep[r] then
+			w = w + 1
+			if w ~= r then rows[w] = rows[r] end
+		end
+	end
+	for r = w + 1, n do rows[r] = nil end
+	return w
+end
+
+local function addTemp(st, player, dkp, gained, spent)
+	local t = { player = player, dkp = dkp, lifetime_gained = gained, lifetime_spent = spent }
+	st.temp[#st.temp + 1] = t
+	local k = dupKey(player)
+	if k then st.tempBy[k] = t end
+	return t
+end
+
+-- R1: Loot single pass + one compaction
+local function stageLoot(st, deadline)
+	local rows = st.loot
+	local s = st.r1
+	if not s then
+		s = { i = 1, n = #rows, keep = {}, seen = {} }
+		st.r1 = s
+	end
+	local keep, seen, n, i, cnt = s.keep, s.seen, s.n, s.i, 0
+	local consolidated, officer = st.consolidated, st.officer
+	while i <= n do
+		local row = rows[i]
+		local dk = dupKey(row.date)
+		if row.deletedby or row.deletes then
+			keep[i] = false
+		else
+			local lk = row.loot
+			if lk == nil then lk = NILLOOT end
+			local sd = dk and seen[dk]
+			if sd and sd[lk] then
+				keep[i] = false
+			else
+				row.index = officer.."-"..row.date
+				if tonumber(row.cost) > 0 then
+					row.cost = tonumber(row.cost) * -1
+				end
+				consolidated[#consolidated + 1] = row
+				if dk then
+					if not sd then sd = {}; seen[dk] = sd end
+					sd[lk] = true
+				end
+				keep[i] = true
+			end
+		end
+		i = i + 1
+		cnt = cnt + 1
+		if cnt >= 32 then
+			cnt = 0
+			if i <= n and CommDKP:Slice_Expired(deadline) then s.i = i; return false end
+		end
+	end
+	compact(rows, keep, n)
+	CommDKP:Index_Touch(rows)
+	st.r1 = nil
+	return true
+end
+
+-- R2: History single pass + one compaction
+local function stageHistory(st, deadline)
+	local rows = st.hist
+	local s = st.r2
+	if not s then
+		s = { i = 1, n = #rows, keep = {}, seen = {}, deleted = 0 }
+		st.r2 = s
+	end
+	local keep, seen, n, i, cnt = s.keep, s.seen, s.n, s.i, 0
+	local consolidated, officer = st.consolidated, st.officer
+	while i <= n do
+		local row = rows[i]
+		local dk = dupKey(row.date)
+		if dk and seen[dk] then
+			keep[i] = false
+			s.deleted = s.deleted + 1
+		elseif row.deletes or row.deletedby or row.reason == "Migration Correction" then
+			keep[i] = false
+		else
+			row.index = officer.."-"..row.date
+			if not strfind(row.dkp, DECAY) then
+				row.dkp = tonumber(row.dkp)
+			end
+			consolidated[#consolidated + 1] = row
+			if dk then seen[dk] = true end
+			keep[i] = true
+		end
+		i = i + 1
+		cnt = cnt + 1
+		if cnt >= 32 then
+			cnt = 0
+			if i <= n and CommDKP:Slice_Expired(deadline) then s.i = i; return false end
+		end
+	end
+	compact(rows, keep, n)
+	CommDKP:Index_Touch(rows)
+	st.r2 = nil
+	return true
+end
+
+-- R3: Consolidate (sorted oldest -> newest) into the temp table
+local function stageConsolidate(st, deadline)
+	local consolidated = st.consolidated
+	local s = st.r3
+	if not s then
+		table.sort(consolidated, function(a, b) return a["date"] < b["date"] end)
+		local byDate = {}
+		local hist = st.hist
+		for x = 1, #hist do
+			local k = dupKey(hist[x].date)
+			if k and byDate[k] == nil then byDate[k] = hist[x] end
+		end
+		s = { i = 1, byDate = byDate }
+		st.r3 = s
+	end
+	local byDate, i, cnt = s.byDate, s.i, 0
+	local n = #consolidated
+	local tempBy = st.tempBy
+	local rounding = core.DB.modes.rounding
+	while i <= n do
+		local row = consolidated[i]
+		if row.loot then
+			local k = dupKey(row.player)
+			local t = k and tempBy[k]
+			local cost = tonumber(row.cost)
+			if t then
+				t.dkp = t.dkp + cost
+				t.lifetime_spent = t.lifetime_spent + cost
+			else
+				addTemp(st, row.player, cost, 0, cost)
+			end
+		elseif row.reason then
+			local players = { strsplit(",", strsub(row.players, 1, -2)) }
+			local f1, f2 = strfind(row.dkp, DECAY)
+			if f1 then -- is a decay, calculate new values
+				local pb, db = {}, {}
+				local value = tonumber(strsub(row.dkp, f1 + 1, f2 - 1)) / 100
+				for j = 1, #players do
+					local t = tempBy[dupKey(players[j])]
+					if t and t.dkp > 0 then
+						local deduction = t.dkp * -value
+						deduction = CommDKP_round(deduction, rounding)
+						t.dkp = t.dkp + deduction
+						pb[#pb + 1] = players[j]..","
+						db[#db + 1] = deduction..","
+					else
+						pb[#pb + 1] = players[j]..","
+						db[#db + 1] = "0,"
+						if not t then addTemp(st, players[j], 0, 0, 0) end
+					end
+				end
+				local perc = value * 100
+				local entry = byDate[dupKey(row.date)]
+				if entry then
+					entry.players = table.concat(pb)
+					entry.dkp = table.concat(db).."-"..perc.."%"
 				end
 			else
-				local curTime = CommDKP:GetTable(CommDKP_DKPHistory, true)[i].date
-				CommDKP:GetTable(CommDKP_DKPHistory, true)[i].index = officer.."-"..curTime
-				if not strfind(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].dkp, "%-%d*%.?%d+%%") then
-					CommDKP:GetTable(CommDKP_DKPHistory, true)[i].dkp = tonumber(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].dkp)
+				local dkp = tonumber(row.dkp)
+				for j = 1, #players do
+					local t = tempBy[dupKey(players[j])]
+					if t then
+						t.dkp = t.dkp + dkp
+						t.lifetime_gained = t.lifetime_gained + dkp
+					elseif dkp > 0 then
+						addTemp(st, players[j], dkp, dkp, 0)
+					else
+						addTemp(st, players[j], dkp, 0, 0)
+					end
 				end
-				table.insert(ConsolidatedTable, CommDKP:GetTable(CommDKP_DKPHistory, true)[i])
-				i=i+1
 			end
-			processing = false
-			timer = 0
-		elseif i > #CommDKP:GetTable(CommDKP_DKPHistory, true) then
-			ValidateTimer:SetScript("OnUpdate", nil)
-			timer = 0
-			ConsolidateTables(keepDKP)
 		end
-	end)
+		i = i + 1
+		cnt = cnt + 1
+		if cnt >= 32 then
+			cnt = 0
+			if i <= n and CommDKP:Slice_Expired(deadline) then s.i = i; return false end
+		end
+	end
+	st.r3 = nil
+	return true
+end
+
+-- R4: Finalize (one frame)
+local function stageFinalize(st)
+	local dkpt, hist, loot, archive = st.dkpt, st.hist, st.loot, st.archive
+	local temp, tempBy = st.temp, st.tempBy
+	local rounding = core.DB.modes.rounding
+	if st.keepDKP then
+		-- Create new DKPHistory entry compensating for difference between history and DKPTable
+		local pb, db = {}, {}
+		for i = 1, #dkpt do
+			local row = dkpt[i]
+			local t = tempBy[dupKey(row.player)]
+			if t and row.dkp ~= t.dkp then
+				local val = row.dkp - t.dkp
+				val = CommDKP_round(val, rounding)
+				pb[#pb + 1] = row.player..","
+				db[#db + 1] = val..","
+			end
+		end
+		if #db > 0 and #pb > 0 then
+			local insert = {
+				players = table.concat(pb),
+				index 	= CommDKP:GetPlayerName().."-"..(time()-10),
+				dkp 	= table.concat(db).."-1%",
+				date 	= time(),
+				reason	= "Migration Correction",
+				hidden	= true,
+			}
+			table.insert(hist, insert)
+		end
+	else
+		for i = 1, #dkpt do
+			local row = dkpt[i]
+			local t = tempBy[dupKey(row.player)]
+			if t then
+				row.dkp = t.dkp
+				row.lifetime_spent = t.lifetime_spent
+				row.lifetime_gained = t.lifetime_gained
+			end
+		end
+	end
+
+	local curTime = time();
+	for i = 1, #temp do 	-- finds who had history but was deleted; adds them to archive if so
+		local p = temp[i].player
+		if not CommDKP:Index_FindRowCI(dkpt, "player", p) then
+			archive[p] = { dkp=0, lifetime_spent=0, lifetime_gained=0, deleted=true, edited=curTime }
+		end
+	end
+
+	table.sort(loot, function(a,b) return a["date"] > b["date"] end)
+	table.sort(hist, function(a,b) return a["date"] > b["date"] end)
+	if hist[1] then hist.seed = hist[1].index end
+	if loot[1] then loot.seed = loot[1].index end
+	CommDKP:Index_Touch(hist)
+	CommDKP:Index_Touch(loot)
+	CommDKP:FilterDKPTable(core.currentSort, "reset")
+	ValInProgress = false
+	CommDKP:Print(L["REPAIRCOMP"])
+	return true
+end
+
+local function repairStep(job, deadline)
+	local st = job.state
+	st.stage = st.stage or 1
+	while st.stage <= 4 do
+		local done
+		if st.stage == 1 then done = stageLoot(st, deadline)
+		elseif st.stage == 2 then done = stageHistory(st, deadline)
+		elseif st.stage == 3 then done = stageConsolidate(st, deadline)
+		else done = stageFinalize(st) end
+		if done then
+			st.stage = st.stage + 1
+		elseif CommDKP:Slice_Expired(deadline) then
+			return false
+		end
+	end
+	return true
 end
 
 function CommDKP:RepairTables(keepDKP)  -- Repair starts
@@ -204,12 +290,8 @@ function CommDKP:RepairTables(keepDKP)  -- Repair starts
 		return
 	end
 
-	local officer = CommDKP:GetPlayerName()
-	local i=1
-	local timer = 0
-	local processing = false
 	ValInProgress = true
-	
+
 	CommDKP:Print(L["REPAIRSTART"])
 
 	if keepDKP then
@@ -218,36 +300,21 @@ function CommDKP:RepairTables(keepDKP)  -- Repair starts
 		CommDKP:Print("Keep DKP: false")
 	end
 
-	local ValidateTimer = ValidateTimer or CreateFrame("StatusBar", nil, UIParent)
-	ValidateTimer:SetScript("OnUpdate", function(self, elapsed)
-		timer = timer + elapsed
-		if timer > 0.01 and i <= #CommDKP:GetTable(CommDKP_Loot, true) and not processing then
-			processing = true
-			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), CommDKP:GetTable(CommDKP_Loot, true)[i].date, "date")
-			
-			if CommDKP:GetTable(CommDKP_Loot, true)[i].deletedby or CommDKP:GetTable(CommDKP_Loot, true)[i].deletes then
-				table.remove(CommDKP:GetTable(CommDKP_Loot, true), i)
-			elseif search and #search > 1 then
-				for j=2, #search do
-					if CommDKP:GetTable(CommDKP_Loot, true)[search[j][1]].loot == CommDKP:GetTable(CommDKP_Loot, true)[i].loot then
-						table.remove(CommDKP:GetTable(CommDKP_Loot, true), search[j][1])
-					end
-				end
-			else
-				local curTime = CommDKP:GetTable(CommDKP_Loot, true)[i].date
-				CommDKP:GetTable(CommDKP_Loot, true)[i].index = officer.."-"..curTime
-				if tonumber(CommDKP:GetTable(CommDKP_Loot, true)[i].cost) > 0 then
-					CommDKP:GetTable(CommDKP_Loot, true)[i].cost = tonumber(CommDKP:GetTable(CommDKP_Loot, true)[i].cost) * -1
-				end
-				table.insert(ConsolidatedTable, CommDKP:GetTable(CommDKP_Loot, true)[i])
-				i=i+1
-			end
-			processing = false
-			timer = 0
-		elseif i > #CommDKP:GetTable(CommDKP_Loot, true) then
-			ValidateTimer:SetScript("OnUpdate", nil)
-			timer = 0
-			RepairDKPHistory(keepDKP)
-		end
-	end)
+	-- R-56.13: fresh job state per run; R-56.11: buckets captured once at start
+	local state = {
+		keepDKP = keepDKP and true or false,
+		officer = CommDKP:GetPlayerName(),
+		loot = CommDKP:GetTable(CommDKP_Loot, true),
+		hist = CommDKP:GetTable(CommDKP_DKPHistory, true),
+		dkpt = CommDKP:GetTable(CommDKP_DKPTable, true),
+		archive = CommDKP:GetTable(CommDKP_Archive, true),
+		consolidated = {},
+		temp = {},
+		tempBy = {},
+	}
+	CommDKP:Slice_Run("repair", repairStep, {
+		immediate = false,
+		state = state,
+		onError = function() ValInProgress = false end,
+	})
 end

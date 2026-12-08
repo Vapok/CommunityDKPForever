@@ -3,21 +3,20 @@ local _G = _G;
 local CommDKP = core.CommDKP;
 local L = core.L;
 
-local DKPTableTemp = {}
 local ValInProgress = false
 
 function CommDKP_TableCompare(t1,t2) 		-- compares two tables. returns true if all keys and values match
 	local ty1 = type(t1)
 	local ty2 = type(t2)
-	
+
 	if ty1 ~= ty2 then
 		return false
 	end
-	
+
 	if ty1 ~= 'table' and ty2 ~= 'table' then
 		return t1 == t2
 	end
-	
+
 	for k1,v1 in pairs(t1) do
 		local v2 = t2[k1]
 		if v2 == nil or not TableCompare(v1,v2) then
@@ -33,206 +32,296 @@ function CommDKP_TableCompare(t1,t2) 		-- compares two tables. returns true if a
 	return true
 end
 
-function CommDKP:ValidateDKPTable_Loot()
-	DKPTableTemp = {}
-	local i=1
-	local timer = 0
-	local processing = false
-	local total = #CommDKP:GetTable(CommDKP_Loot, true);
-	CommDKP:Print("Building Validation Temp Table...");
-	local ValidateTimer = ValidateTimer or CreateFrame("StatusBar", nil, UIParent)
-	ValidateTimer:SetScript("OnUpdate", function(self, elapsed)
-		timer = timer + elapsed
-		if timer > 0.01 and i <= total and not processing then
-			processing = true
-			local search = CommDKP:Table_Search(DKPTableTemp, CommDKP:GetTable(CommDKP_Loot, true)[i].player, "player")
-
-			if search then
-				DKPTableTemp[search[1][1]].dkp = DKPTableTemp[search[1][1]].dkp + tonumber(CommDKP:GetTable(CommDKP_Loot, true)[i].cost)
-				DKPTableTemp[search[1][1]].lifetime_spent = DKPTableTemp[search[1][1]].lifetime_spent + tonumber(CommDKP:GetTable(CommDKP_Loot, true)[i].cost)
-			else
-				table.insert(DKPTableTemp, { player=CommDKP:GetTable(CommDKP_Loot, true)[i].player, dkp=tonumber(CommDKP:GetTable(CommDKP_Loot, true)[i].cost), lifetime_gained=0, lifetime_spent=tonumber(CommDKP:GetTable(CommDKP_Loot, true)[i].cost) })
-			end
-			processing = false
-			i=i+1
-			timer = 0
-		elseif i > #CommDKP:GetTable(CommDKP_Loot, true) then
-			ValidateTimer:SetScript("OnUpdate", nil)
-			timer = 0
-			CommDKP:ValidateDKPTable_DKP()
-		end
-	end)
+-- AD-56 §9: frame-free, time-sliced Validate job (stages S1..S5 driven by Slice_Run).
+local function dupKey(v)
+	local t = type(v)
+	if t == "string" or t == "number" then return string.lower(tostring(v)) end
+	return nil
 end
 
-function CommDKP:ValidateDKPTable_DKP()
-	local i=1
-	local j=1
-	local timer = 0
-	local timer2 = 0
-	local processing = false
-	local pause = false
-	local proc2 = false
-	local total = #CommDKP:GetTable(CommDKP_DKPHistory, true)
-	
-	local ValidateTimer = ValidateTimer or CreateFrame("StatusBar", nil, UIParent)
-	ValidateTimer:SetScript("OnUpdate", function(self, elapsed)
-		timer = timer + elapsed
-		if timer > 0.0001 and i <= total and not processing and not pause then
-			processing = true
-			pause = true
+-- Ensures the job state holds the buckets captured once at job start (R-56.11).
+local function vstate(job)
+	local st = job.state
+	if not st.loot then
+		st.loot = CommDKP:GetTable(CommDKP_Loot, true)
+		st.hist = CommDKP:GetTable(CommDKP_DKPHistory, true)
+		st.dkpt = CommDKP:GetTable(CommDKP_DKPTable, true)
+		st.archive = CommDKP:GetTable(CommDKP_Archive, true)
+		st.rectified = 0
+	end
+	return st
+end
 
-			local players = {strsplit(",", strsub(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].players, 1, -2))}
-			local dkp = {strsplit(",", CommDKP:GetTable(CommDKP_DKPHistory, true)[i].dkp)}
+-- Returns the per-stage cursor table, restarting it when the bucket changed between slices.
+local function stageState(st, name, rows, init)
+	local s = st[name]
+	if s and (s.n ~= #rows or s.first ~= rows[1]) then s = nil end
+	if not s then
+		s = { n = #rows, first = rows[1], i = 1 }
+		if init then init(s) end
+		st[name] = s
+	end
+	return s
+end
 
+local function compact(rows, keep, n)
+	local w = 0
+	for r = 1, n do
+		if keep[r] then
+			w = w + 1
+			if w ~= r then rows[w] = rows[r] end
+		end
+	end
+	for r = w + 1, n do rows[r] = nil end
+	return w
+end
+
+-- S1: Loot dedupe by index (single scan + one compaction)
+function CommDKP:ValidateLootDedupe(job, deadline)
+	local st = vstate(job)
+	local rows = st.loot
+	local s = stageState(st, "s1", rows, function(s) s.seen = {}; s.keep = {} end)
+	local seen, keep, n, i, cnt = s.seen, s.keep, s.n, s.i, 0
+	while i <= n do
+		local k = dupKey(rows[i].index)
+		if k == nil then keep[i] = true
+		elseif seen[k] then keep[i] = false
+		else seen[k] = true; keep[i] = true end
+		i = i + 1
+		cnt = cnt + 1
+		if cnt >= 32 then
+			cnt = 0
+			if i <= n and CommDKP:Slice_Expired(deadline) then s.i = i; return false end
+		end
+	end
+	local w = compact(rows, keep, n)
+	CommDKP:Index_Touch(rows)
+	CommDKP:Print("Loot Table Validated. "..(n - w).." entries deleted.")
+	st.s1 = nil
+	return true
+end
+
+-- S2: History dedupe + deletedby (pass A first-wins map, pass B drop + deletedby, one compaction)
+function CommDKP:ValidateDKPHistory(job, deadline)
+	local st = vstate(job)
+	local rows = st.hist
+	local s = stageState(st, "s2", rows, function(s) s.firstBy = {}; s.keep = {}; s.phase = "A"; s.deleted = 0 end)
+	local firstBy, keep, n, i, cnt = s.firstBy, s.keep, s.n, s.i, 0
+	if s.phase == "A" then
+		while i <= n do
+			local row = rows[i]
+			local k = dupKey(row.index)
+			if k ~= nil and firstBy[k] == nil then firstBy[k] = row end
+			i = i + 1
+			cnt = cnt + 1
+			if cnt >= 32 then
+				cnt = 0
+				if i <= n and CommDKP:Slice_Expired(deadline) then s.i = i; return false end
+			end
+		end
+		s.phase = "B"; i = 1; s.i = 1
+	end
+	while i <= n do
+		local row = rows[i]
+		local k = dupKey(row.index)
+		if k ~= nil and firstBy[k] ~= row then
+			keep[i] = false
+			s.deleted = s.deleted + 1
+		else
+			keep[i] = true
+			if row.deletes then
+				local dk = dupKey(row.deletes)
+				local t = dk and firstBy[dk]
+				if t and not t.deletedby then t.deletedby = row.index end
+			end
+		end
+		i = i + 1
+		cnt = cnt + 1
+		if cnt >= 32 then
+			cnt = 0
+			if i <= n and CommDKP:Slice_Expired(deadline) then s.i = i; return false end
+		end
+	end
+	compact(rows, keep, n)
+	CommDKP:Index_Touch(rows)
+	CommDKP:Print("History Table Validated. "..s.deleted.." entries deleted.")
+	st.s2 = nil
+	return true
+end
+
+-- S3: temp table from loot
+function CommDKP:ValidateDKPTable_Loot(job, deadline)
+	local st = vstate(job)
+	local rows = st.loot
+	if not st.printed3 then
+		st.printed3 = true
+		CommDKP:Print("Building Validation Temp Table...")
+	end
+	local s = stageState(st, "s3", rows, function() st.temp, st.tempBy = {}, {} end)
+	local temp, tempBy, n, i, cnt = st.temp, st.tempBy, s.n, s.i, 0
+	while i <= n do
+		local row = rows[i]
+		local k = dupKey(row.player)
+		local t = k and tempBy[k]
+		local cost = tonumber(row.cost)
+		if t then
+			t.dkp = t.dkp + cost
+			t.lifetime_spent = t.lifetime_spent + cost
+		else
+			t = { player = row.player, dkp = cost, lifetime_gained = 0, lifetime_spent = cost }
+			temp[#temp + 1] = t
+			if k then tempBy[k] = t end
+		end
+		i = i + 1
+		cnt = cnt + 1
+		if cnt >= 32 then
+			cnt = 0
+			if i <= n and CommDKP:Slice_Expired(deadline) then s.i = i; return false end
+		end
+	end
+	st.s3 = nil
+	return true
+end
+
+-- S4: temp table from history; (i, j) cursor spans slices
+function CommDKP:ValidateDKPTable_DKP(job, deadline)
+	local st = vstate(job)
+	local rows = st.hist
+	local s = st.s4
+	if s and (s.n ~= #rows or s.first ~= rows[1]) then
+		-- history changed under us: rebuild the temp table from loot, then redo this stage
+		st.s4, st.s3, st.temp, st.tempBy = nil, nil, nil, nil
+		st.stage = 3
+		return false
+	end
+	if not s then s = { n = #rows, first = rows[1], i = 1, j = 1 }; st.s4 = s end
+	local temp, tempBy, n, i, j, cnt = st.temp, st.tempBy, s.n, s.i, s.j, 0
+	while i <= n do
+		local row = rows[i]
+		if not s.players then
+			local players = { strsplit(",", strsub(row.players, 1, -2)) }
+			local dkp = { strsplit(",", row.dkp) }
 			if #dkp == 1 then
-				for i=1, #players do
-					dkp[i] = tonumber(dkp[1])
-				end
+				for x = 1, #players do dkp[x] = tonumber(dkp[1]) end
 			else
-				for i=1, #dkp do
-					dkp[i] = tonumber(dkp[i])
-				end
+				for x = 1, #dkp do dkp[x] = tonumber(dkp[x]) end
 			end
-			
-			local ValidateTimer2 = ValidateTimer2 or CreateFrame("StatusBar", nil, UIParent)
-			ValidateTimer2:SetScript("OnUpdate", function(self, elapsed)
-				timer2 = timer2 + elapsed
-				if timer2 > 0.0001 and j <= #players and not proc2 then
-					proc2 = true
-
-					local search = CommDKP:Table_Search(DKPTableTemp, players[j], "player")
-
-					if search then
-						DKPTableTemp[search[1][1]].dkp = DKPTableTemp[search[1][1]].dkp + tonumber(dkp[j])
-						if ((tonumber(dkp[j]) > 0 and not CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes) or (tonumber(dkp[j]) < 0 and CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes)) and not strfind(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].dkp, "%-%d*%.?%d+%%") then
-							DKPTableTemp[search[1][1]].lifetime_gained = DKPTableTemp[search[1][1]].lifetime_gained + tonumber(dkp[j])
-						end
-					else
-						if ((tonumber(dkp[j]) > 0 and not CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes) or (tonumber(dkp[j]) < 0 and CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes)) and not strfind(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].dkp, "%-%d*%.?%d+%%") then
-							table.insert(DKPTableTemp, { player=players[j], dkp=tonumber(dkp[j]), lifetime_gained=tonumber(dkp[j]), lifetime_spent=0 })
-						else
-							table.insert(DKPTableTemp, { player=players[j], dkp=tonumber(dkp[j]), lifetime_gained=0, lifetime_spent=0 })
-						end
-					end
-					j=j+1
-					proc2 = false
-				elseif j > #players then
-					ValidateTimer2:SetScript("OnUpdate", nil)
-					j=1
-					timer2 = 0
-					pause = false					
-					i=i+1
-					processing = false
-					timer = 0
-				end
-			end)
-		elseif i > #CommDKP:GetTable(CommDKP_DKPHistory, true) and not processing and not proc2 and not pause then
-			ValidateTimer:SetScript("OnUpdate", nil)
-			timer = 0
-			CommDKP:Print("Validation Temp Table built.");
-			CommDKP:ValidateDKPTable_Final()
+			s.players, s.dkp = players, dkp
+			s.isDecay = strfind(row.dkp, "%-%d*%.?%d+%%") ~= nil
 		end
-	end)
+		local players, dkp, isDecay = s.players, s.dkp, s.isDecay
+		local deletes = row.deletes
+		while j <= #players do
+			local name = players[j]
+			local d = tonumber(dkp[j])
+			local k = dupKey(name)
+			local t = k and tempBy[k]
+			local gained = ((d > 0 and not deletes) or (d < 0 and deletes)) and not isDecay
+			if t then
+				t.dkp = t.dkp + d
+				if gained then t.lifetime_gained = t.lifetime_gained + d end
+			else
+				t = { player = name, dkp = d, lifetime_gained = gained and d or 0, lifetime_spent = 0 }
+				temp[#temp + 1] = t
+				if k then tempBy[k] = t end
+			end
+			j = j + 1
+			cnt = cnt + 1
+			if cnt >= 32 then
+				cnt = 0
+				if CommDKP:Slice_Expired(deadline) then s.i, s.j = i, j; return false end
+			end
+		end
+		s.players, s.dkp, s.isDecay = nil, nil, nil
+		i = i + 1
+		j = 1
+		cnt = cnt + 1
+		if cnt >= 32 then
+			cnt = 0
+			if i <= n and CommDKP:Slice_Expired(deadline) then s.i, s.j = i, 1; return false end
+		end
+	end
+	st.s4 = nil
+	CommDKP:Print("Validation Temp Table built.")
+	return true
 end
 
-function CommDKP:ValidateDKPTable_Final()
-	-- validates all profile DKP values against saved values created above
-	local i=1
-	local timer = 0
-	local processing = false
-	local rectified = 0
-	
-	CommDKP:Print("Validating Profiles...");
-
-	local ValidateTimer = ValidateTimer or CreateFrame("StatusBar", nil, UIParent)
-	ValidateTimer:SetScript("OnUpdate", function(self, elapsed)
-		timer = timer + elapsed
-		if timer > 0.1 and i <= #DKPTableTemp and not processing then
-			processing = true
-			local flag = false
-			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), DKPTableTemp[i].player, "player")
-
-			if search then
-				if CommDKP:GetTable(CommDKP_Archive, true)[DKPTableTemp[i].player] then
-					DKPTableTemp[i].dkp = DKPTableTemp[i].dkp + tonumber(CommDKP:GetTable(CommDKP_Archive, true)[DKPTableTemp[i].player].dkp)
-					DKPTableTemp[i].lifetime_gained = DKPTableTemp[i].lifetime_gained + tonumber(CommDKP:GetTable(CommDKP_Archive, true)[DKPTableTemp[i].player].lifetime_gained)
-					DKPTableTemp[i].lifetime_spent = DKPTableTemp[i].lifetime_spent + tonumber(CommDKP:GetTable(CommDKP_Archive, true)[DKPTableTemp[i].player].lifetime_spent)
-				end
-				if CommDKP_round(tonumber(DKPTableTemp[i].dkp), core.DB.modes.rounding) ~= CommDKP_round(tonumber(CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp), core.DB.modes.rounding) then
-					CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp = tonumber(DKPTableTemp[i].dkp)
-					flag = true
-				end
-				if CommDKP_round(tonumber(DKPTableTemp[i].lifetime_gained), core.DB.modes.rounding) ~= CommDKP_round(tonumber(CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].lifetime_gained), core.DB.modes.rounding) then
-					CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].lifetime_gained = tonumber(DKPTableTemp[i].lifetime_gained)
-					flag = true
-				end
-				if CommDKP_round(tonumber(DKPTableTemp[i].lifetime_spent), core.DB.modes.rounding) ~= CommDKP_round(tonumber(CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].lifetime_spent), core.DB.modes.rounding) then
-					CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].lifetime_spent = tonumber(DKPTableTemp[i].lifetime_spent)
-					flag = true
-				end
+-- S5: compare temp totals against the profiles and fix mismatches
+function CommDKP:ValidateDKPTable_Final(job, deadline)
+	local st = vstate(job)
+	local temp, dkpt, archive = st.temp, st.dkpt, st.archive
+	local s = st.s5
+	if not s then
+		s = { i = 1 }
+		st.s5 = s
+		CommDKP:Print("Validating Profiles...")
+	end
+	local n, i, cnt = #temp, s.i, 0
+	local rounding = core.DB.modes.rounding
+	while i <= n do
+		local t = temp[i]
+		local flag = false
+		local row = CommDKP:Index_FindRowCI(dkpt, "player", t.player)
+		if row then
+			local a = archive[t.player]
+			if a then
+				t.dkp = t.dkp + tonumber(a.dkp)
+				t.lifetime_gained = t.lifetime_gained + tonumber(a.lifetime_gained)
+				t.lifetime_spent = t.lifetime_spent + tonumber(a.lifetime_spent)
 			end
-			if flag then 
-				rectified = rectified + 1 
-				CommDKP:Print("DKP Profile for "..DKPTableTemp[i].player.." adjusted.");
+			if CommDKP_round(tonumber(t.dkp), rounding) ~= CommDKP_round(tonumber(row.dkp), rounding) then
+				row.dkp = tonumber(t.dkp)
+				flag = true
 			end
-			i=i+1
-			processing = false
-			timer = 0
-		elseif i > #DKPTableTemp then
-			ValidateTimer:SetScript("OnUpdate", nil)
-			timer = 0
-			if rectified == 0 then
-				CommDKP:Print(L["VALIDATIONCOMPLETE1"])
-			else
-				CommDKP:Print(string.format(L["VALIDATIONCOMPLETE2"], rectified))
+			if CommDKP_round(tonumber(t.lifetime_gained), rounding) ~= CommDKP_round(tonumber(row.lifetime_gained), rounding) then
+				row.lifetime_gained = tonumber(t.lifetime_gained)
+				flag = true
 			end
-			ValInProgress = false
-			table.wipe(DKPTableTemp)
-			CommDKP:FilterDKPTable(core.currentSort, "reset")
+			if CommDKP_round(tonumber(t.lifetime_spent), rounding) ~= CommDKP_round(tonumber(row.lifetime_spent), rounding) then
+				row.lifetime_spent = tonumber(t.lifetime_spent)
+				flag = true
+			end
 		end
-	end)
+		if flag then
+			st.rectified = st.rectified + 1
+			CommDKP:Print("DKP Profile for "..t.player.." adjusted.")
+		end
+		i = i + 1
+		cnt = cnt + 1
+		if cnt >= 32 then
+			cnt = 0
+			if i <= n and CommDKP:Slice_Expired(deadline) then s.i = i; return false end
+		end
+	end
+	if st.rectified == 0 then
+		CommDKP:Print(L["VALIDATIONCOMPLETE1"])
+	else
+		CommDKP:Print(string.format(L["VALIDATIONCOMPLETE2"], st.rectified))
+	end
+	ValInProgress = false
+	table.wipe(temp)
+	CommDKP:FilterDKPTable(core.currentSort, "reset")
+	st.s5 = nil
+	return true
 end
 
-function CommDKP:ValidateDKPHistory()
-	local deleted_entries = 0
-	local i=1
-	local timer = 0
-	local processing = false
-	
-	local ValidateTimer = ValidateTimer or CreateFrame("StatusBar", nil, UIParent)
-	ValidateTimer:SetScript("OnUpdate", function(self, elapsed)
-		timer = timer + elapsed
-		if timer > 0.01 and i <= #CommDKP:GetTable(CommDKP_DKPHistory, true) and not processing then
-			processing = true
-			-- delete duplicate entries and correct DKP (DKPHistory table)
-			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true), CommDKP:GetTable(CommDKP_DKPHistory, true)[i].index, "index")
-			
-			if CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes then  -- adds deltedby index to field if it was received after a delete entry was received but was sent by someone that did not have the delete entry
-				local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true), CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes, "index")
+local STAGES = {
+	"ValidateLootDedupe", "ValidateDKPHistory", "ValidateDKPTable_Loot",
+	"ValidateDKPTable_DKP", "ValidateDKPTable_Final",
+}
 
-				if search and not CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].deletedby then
-					CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]].deletedby = CommDKP:GetTable(CommDKP_DKPHistory, true)[i].index
-				end
-			end
-
-			if #search > 1 then
-				for j=2, #search do
-					table.remove(CommDKP:GetTable(CommDKP_DKPHistory, true), search[j][1])
-					deleted_entries = deleted_entries + 1
-				end
-			else
-				i=i+1
-			end
-
-			processing = false
-			timer = 0
-		elseif i > #CommDKP:GetTable(CommDKP_DKPHistory, true) then
-			ValidateTimer:SetScript("OnUpdate", nil)
-			CommDKP:Print("History Table Validated. "..deleted_entries.." entries deleted.");
-			timer = 0
-			CommDKP:ValidateDKPTable_Loot()
+local function validateStep(job, deadline)
+	local st = vstate(job)
+	st.stage = st.stage or 1
+	while st.stage <= #STAGES do
+		local done = CommDKP[STAGES[st.stage]](CommDKP, job, deadline)
+		if done then
+			st.stage = st.stage + 1
+		elseif CommDKP:Slice_Expired(deadline) then
+			return false
 		end
-	end)
+	end
+	return true
 end
 
 function CommDKP:ValidateLootTable()  -- validation starts here
@@ -240,36 +329,11 @@ function CommDKP:ValidateLootTable()  -- validation starts here
 		CommDKP:Print(L["VALIDATEINPROG"])
 		return
 	end
-	local deleted_entries = 0
-	-- delete duplicate entries and correct DKP (loot table)
-	local i=1
-	local timer = 0
-	local processing = false
 	ValInProgress = true
-	
 	CommDKP:Print(L["VALIDATINGTABLES"])
-	local ValidateTimer = ValidateTimer or CreateFrame("StatusBar", nil, UIParent)
-	ValidateTimer:SetScript("OnUpdate", function(self, elapsed)
-		timer = timer + elapsed
-		if timer > 0.01 and i <= #CommDKP:GetTable(CommDKP_Loot, true) and not processing then
-			processing = true
-			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), CommDKP:GetTable(CommDKP_Loot, true)[i].index, "index")
-			
-			if search and #search > 1 then
-				for j=2, #search do
-					table.remove(CommDKP:GetTable(CommDKP_Loot, true), search[j][1])
-					deleted_entries = deleted_entries + 1
-				end
-			else
-				i=i+1
-			end
-			processing = false
-			timer = 0
-		elseif i > #CommDKP:GetTable(CommDKP_Loot, true) then
-			ValidateTimer:SetScript("OnUpdate", nil)
-			CommDKP:Print("Loot Table Validated. "..deleted_entries.." entries deleted.");
-			timer = 0
-			CommDKP:ValidateDKPHistory()
-		end
-	end)
+	CommDKP:Slice_Run("validate", validateStep, {
+		immediate = false,
+		state = {},
+		onError = function() ValInProgress = false end,
+	})
 end

@@ -1802,6 +1802,13 @@ function CommDKP:SendTalentsAndRole(opts)
 			core.TalentSend = core.TalentSend or {}
 			core.TalentSend.lastSentAt = now
 		end
+
+		-- AD-53 D-53.7(a): Community Teams own-row write + debounced RAID/PARTY announce (PRM.Meta). Never sends inline.
+		if CommDKP.PRM and CommDKP.PRM.Meta and CommDKP.PRM.Meta.OnSelfMeta then
+			local _, cls = UnitClass("player")
+			pcall(CommDKP.PRM.Meta.OnSelfMeta, CommDKP.PRM.Meta, { name = me, version = core.SemVer, class = cls,
+				spec = talBuild or core.LastTalBuildSent, roleData = talRole or core.LastTalRoleSent })
+		end
 	end, function(e) geterrorhandler()(e); return e end)
 end
 
@@ -2222,7 +2229,7 @@ end
 -- AD-30.1.7 (BR-22.1): session-only comm trace. core.CommTrace is never read from or written to SavedVariables.
 function CommDKP:ToggleCommTrace()
 	core.CommTrace = not core.CommTrace
-	CommDKP:PrintAlways("Comm trace " .. (core.CommTrace and "ON" or "OFF") .. " (this session only): CDKProfileSend, CommDKPTalents, CommDKPRoles, CommDKPSeed.")
+	CommDKP:PrintAlways("Comm trace " .. (core.CommTrace and "ON" or "OFF") .. " (this session only): CDKProfileSend, CommDKPTalents, CommDKPRoles, CommDKPSeed, CDKPF-Raid META.")
 end
 
 function CommDKP:CommTrace(fmt, ...)

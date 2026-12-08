@@ -1358,7 +1358,7 @@ core.L = {
   GSYNC_GRP_MIN = "Min Bids",
   GSYNC_GRP_MAX = "Max Bids",
   GSYNC_GRP_TEAMS = "Raid Teams",
-  GSYNC_NOTRECORDED = "Guild Sync: this change was sent to online players but could not be journaled (%s: %s).",
+  GSYNC_NOTRECORDED = "Guild Sync: this change was saved on your client but could not be shared with the guild (%s: %s). Run /dkp test.",
   GSYNC_READONLY = "Guild Sync is paused: your saved data was written by a newer version. Update CommunityDKP Forever.",
   GSYNC_PREFIX_FAIL = "Guild Sync: could not register %s (code %s). Run /dkp test.",
 

@@ -58,7 +58,22 @@ end
 
 -- AD-37.7.2 (B-10): Guild Mode traffic that is still sent while a PRM context executes. It is built and sent under GM.
 CommDKP.Sync.GM_ONLY_SEND = { CommDKPTalents = true, CommDKPRoles = true, CDKProfileSend = true,
-  CommDKPBuild = true, CommDKPSeed = true, CommDKPQuery = true }
+  CommDKPBuild = true, CommDKPSeed = true, CommDKPQuery = true }   -- AD-57: becomes {} in chunk 57D
+
+-- AD-57 §2. Keep in sync with Harness tests/qa_rules.py LEG_* sets (LEG-004 enforces).
+CommDKP.Sync.JOURNALED = {            -- officer data: authored once into Guild Sync, never sent on the legacy wire
+  CommDKPDKPDist = true, CommDKPDecay = true, CommDKPLootDist = true, CommDKPDelSync = true, CommDKPDelLoot = true,
+  CommDKPAddUsers = true, CommDKPDelUsers = true, CommDKPSetPrice = true, CommDKPTeams = true,
+  CommDKPDKPModes = true, CommDKPMinBid = true, CommDKPMaxBid = true,
+}
+CommDKP.Sync.RETIRED_META = {         -- storm / handshake prefixes: never sent, never decoded
+  CommDKPSeed = true, CommDKPBuild = true, CommDKPQuery = true, CommDKPTalents = true, CommDKPRoles = true,
+  CDKProfileSend = true, CommDKPCurTeam = true,
+}
+CommDKP.Sync.RETIRED_PREFIXES = {}    -- JOURNALED ∪ RETIRED_META (19 entries)
+for p in pairs(CommDKP.Sync.JOURNALED) do CommDKP.Sync.RETIRED_PREFIXES[p] = true end
+for p in pairs(CommDKP.Sync.RETIRED_META) do CommDKP.Sync.RETIRED_PREFIXES[p] = true end
+CommDKP.Sync.LEGACY_WIRE_MIN = "1.2.1-beta.3"
 
 -- AD-38 §7.1: PRM send adapter map. op = logged op kind; live = CDKPF-Raid live code; nil entry = never sent in PRM.
 CommDKP.Sync.PRM_SEND_MAP = {
@@ -340,6 +355,22 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
     return
   end
 
+  -- AD-57 §3.1: Guild Mode officer data is authored ONCE into Guild Sync; the legacy wire never carries it.
+  if CommDKP.Sync.RETIRED_META[prefix] then CommDKP:CommTrace("SEND %s retired (AD-57)", prefix); return end
+  if CommDKP.Sync.JOURNALED[prefix] then
+    if target ~= nil then CommDKP:CommTrace("SEND %s to %s refused: journaled prefix (AD-57)", prefix, tostring(target)); return end
+    local A = CommDKP.GuildSync and CommDKP.GuildSync.Adapter
+    if A and A.AuthorOnce then
+      local ok, err = pcall(A.AuthorOnce, A, prefix, data, targetTeam)
+      if not ok then geterrorhandler()(err) end
+    end
+    return
+  end
+  if prefix == "CommDKPAllTabs" and target == nil then   -- AD-46 §11.8 BASE after a full broadcast. Deleted by CDKP-056.
+    local A = CommDKP.GuildSync and CommDKP.GuildSync.Adapter
+    if A and A.OnFullBroadcast then pcall(A.OnFullBroadcast, A) end
+  end
+
   -- 2.3.0 object being sent with almost everything?
   -- the idea is to envelope the old message into another object and then decode it on receiving end
   -- that way we won't have to do too much diging in the old code
@@ -349,12 +380,13 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
   targetTeam = targetTeam or CommDKP:GetCurrentTeamIndex();
 
   local _objToSend = {
-    Teams = CommDKP:GetTable(CommDKP_DB, false)["teams"],
     CurrentTeam = CommDKP:GetCurrentTeamIndex(),
     TargetTeam = targetTeam,
     Data = nil,
     Prefix = prefix
   };
+  -- AD-57 §3.4: Teams only rides the AllTabs bulk envelope (read by AllTabsReceived); deleted with CDKP-056.
+  if prefix == "CommDKPAllTabs" then _objToSend.Teams = CommDKP:GetTable(CommDKP_DB, false)["teams"] end
 
   -- everything else but CommDKPBuild is getting compressed
   _objToSend.Data = data; -- if we send table everytime we have to serialize / deserialize anyway
@@ -517,7 +549,8 @@ function CommDKP.Sync:SerializeTableToString(data)
     serialized = LibAceSerializer:Serialize(data); -- serializes tables to a string
   end
   
-  local compressed = LibDeflate:CompressDeflate(serialized, {level = 9})
+  local level = (serialized and #serialized < 2048) and 6 or 9   -- AD-57 §3.4
+  local compressed = LibDeflate:CompressDeflate(serialized, {level = level})
     if compressed then
       packet = LibDeflate:EncodeForWoWAddonChannel(compressed)
     end

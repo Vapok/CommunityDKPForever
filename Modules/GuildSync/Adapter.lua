@@ -131,19 +131,21 @@ function A:MarkKey(op)
 end
 
 ------------------------------------------------
--- §13.2 author side (dual-write)
+-- §13.2 author side (AD-57: author once)
 ------------------------------------------------
-function A:OnLegacySend(prefix, data, target, targetTeam)
+local RecordedFail   -- forward declaration; defined with the other authoring helpers below
+
+-- AD-57 §3.1: Guild Mode officer data is authored once into the journal. SendData routes JOURNALED prefixes here.
+function A:AuthorOnce(prefix, data, targetTeam)
 	local PRM = CommDKP.PRM
 	if PRM and PRM.routing then return end
+	if not (IsInGuild and IsInGuild() and core.IsOfficer == true) then return end
 	local J = GS.Journal
-	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and J:Ready() and target == nil) then return end
+	local k = self.MAP[prefix]
+	if not (k or self.SETTINGS_PREFIX[prefix]) then return end
+	if not J:Ready() then RecordedFail(k or "SETTINGS", "notready"); return end
 	local ct = tostring(CommDKP:GetCurrentTeamIndex())
 	local tt = tostring(targetTeam or ct)
-	if prefix == "CommDKPAllTabs" then
-		if self.ScheduleBase then self:ScheduleBase("fullbroadcast", 30) end
-		return
-	end
 	if self.SETTINGS_PREFIX[prefix] then
 		if self.RecordSettingsDiff then
 			self:RecordSettingsDiff{ scope = "guild", source = "broadcast",
@@ -152,8 +154,6 @@ function A:OnLegacySend(prefix, data, target, targetTeam)
 		end
 		return
 	end
-	local k = self.MAP[prefix]
-	if not k then return end
 	local x = { d = Copy(data), ct = ct, tt = tt }
 	if k == "TEAMS" then
 		x.tl = Copy(CommDKP:GetTable(CommDKP_DB, false).teams)
@@ -165,16 +165,19 @@ function A:OnLegacySend(prefix, data, target, targetTeam)
 		return
 	end
 	local op, why, text = J:Author(k, t, x)
-	if not op then
-		local L = core.L
-		local fmt = L and rawget(L, "GSYNC_NOTRECORDED") or "Guild Sync: %s was not recorded (%s)."
-		CommDKP:Print(fmt:format(k, tostring(why)))     -- the legacy push already went out
-		return
-	end
+	if not op then RecordedFail(k, why); return end
 	self:MarkKey(op)
 	local E = GS.Engine
 	if E and E.BroadcastOp then E:BroadcastOp(op, text) end
 	if E and E.ScheduleHead then E:ScheduleHead("authored") end
+end
+
+-- AD-46 §11.8: BASE after a full broadcast (called from SendData for CommDKPAllTabs; deleted by CDKP-056).
+function A:OnFullBroadcast()
+	local PRM = CommDKP.PRM
+	if PRM and PRM.routing then return end
+	if not (IsInGuild and IsInGuild() and core.IsOfficer == true and GS.Journal:Ready()) then return end
+	if self.ScheduleBase then self:ScheduleBase("fullbroadcast", 30) end
 end
 
 local function CanonName(name)
@@ -199,16 +202,6 @@ local function InstallWrappers()
 	if A.installed then return end
 	A.installed = true
 	local Sync = CommDKP.Sync
-
-	if type(Sync.SendData) == "function" then
-		local orig = Sync.SendData
-		Sync.SendData = function(self, prefix, data, target, targetTeam, prio)
-			local r = orig(self, prefix, data, target, targetTeam, prio)
-			local ok, err = pcall(A.OnLegacySend, A, prefix, data, target, targetTeam)
-			if not ok then geterrorhandler()(err) end
-			return r
-		end
-	end
 
 	if type(Sync.OnCommReceived) == "function" then
 		local orig = Sync.OnCommReceived
@@ -474,9 +467,9 @@ local function StripModes(m)
 	return out
 end
 
-local function RecordedFail(k, why)
+function RecordedFail(k, why)
 	local L = core.L
-	local fmt = L and rawget(L, "GSYNC_NOTRECORDED") or "Guild Sync: %s was not recorded (%s)."
+	local fmt = L and rawget(L, "GSYNC_NOTRECORDED") or "Guild Sync: this change was saved on your client but could not be shared with the guild (%s: %s). Run /dkp test."
 	CommDKP:Print(fmt:format(k, tostring(why)))
 end
 

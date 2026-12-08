@@ -796,9 +796,18 @@ local function Build()
 	more.Text:SetPoint("CENTER")
 	f.More = more
 
-	f:SetScript("OnUpdate", function(self)
+	f:SetScript("OnUpdate", function(self, elapsed)
 		local o = Toasts.current
 		if not o then return end
+		-- AD-62 §9.2: ~20 Hz bar paint; a new toast paints on its first frame.
+		if self.cdkpBarOf ~= o then
+			self.cdkpBarOf = o
+			self.cdkpAcc = 0
+		else
+			self.cdkpAcc = (self.cdkpAcc or 0) + (elapsed or 0)
+			if self.cdkpAcc < 0.05 then return end	-- TICK
+			self.cdkpAcc = 0
+		end
 		local frac = math.min(1, Remaining(o) / (o.kind == "undo" and UNDO_SECONDS or TIMEOUT))
 		self.Bar:SetWidth(math.max(1, WIDTH * frac))
 	end)

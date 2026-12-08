@@ -198,6 +198,10 @@ function Win.OnOpenBidding(row, sec)
 	elseif not IsOfficer() or LD.Busy() then return end
 	local T, s = LD.Tracker, LD.session                      -- R-48.11 D-1: stamp the DE baseline before the Bidding window opens
 	if T and T.DEBase and s then pcall(Model.MarkOpened, s, row, T.DEBase(sec, row.itemKey)) end
+	if sec and not sec.localTest then                        -- AD-51: label the auction with this row's source (context already switched)
+		local n = sec.src or sec.name
+		if type(n) == "string" and n ~= "" then CommDKP:SetLootSource(n) end
+	end
 	CommDKP:ToggleBidWindow(row.link, row.icon or LD.FALLBACK_ICON, ItemName(row))
 end
 

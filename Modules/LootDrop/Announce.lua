@@ -265,26 +265,6 @@ local function ParseLinkInfo(link)
 	return parsedLink, icon, id, key
 end
 
-local function ReadMobName()
-	local name
-	pcall(function()
-		if UnitExists and UnitExists("target") then
-			local dead, friend = UnitIsDead("target"), UnitIsFriend("player", "target")
-			if not IsSecret(dead) and not IsSecret(friend) and dead and not friend then
-				local n = UnitName("target")
-				if type(n) == "string" and not IsSecret(n) and n ~= "" then name = n end
-			end
-		end
-	end)
-	if not name and type(core.LastKilledBoss) == "string" and not IsSecret(core.LastKilledBoss) and core.LastKilledBoss ~= "" then
-		name = core.LastKilledBoss
-	end
-	name = name or L.LOOTWIN_UNKNOWN_SOURCE or "Unknown"
-	name = StripEsc(name)
-	if #name > LD.MAX_NAME then name = name:sub(1, LD.MAX_NAME) end
-	return name
-end
-
 -- Synchronous: loot slots are only readable while the loot frame is open.
 function Announce.ReadSlots(quality)
 	local items, anyGuid = {}, false
@@ -310,7 +290,11 @@ function Announce.ReadSlots(quality)
 			end
 		end
 	end
-	return { items = items, name = ReadMobName(), mode = anyGuid and "guid" or "fallback" }
+	local LS = CommDKP.LootSource                              -- AD-51: shared resolver (same result as the legacy BossLoot path)
+	local res = LS and LS.ForOpenLoot and LS:ForOpenLoot() or nil
+	local unknown = L.LOOT_SOURCE_UNKNOWN or "Unknown source"
+	return { items = items, name = res and res.name or unknown, src = res and res.primary or unknown,
+		more = res and res.more or 0, mode = anyGuid and "guid" or "fallback" }
 end
 
 function Announce.OnSent(key, sent, total)
@@ -336,7 +320,7 @@ end
 function Announce.Produce(snap, kind, me)
 	local session = LD.session
 	if not session then return nil end
-	local src = { name = snap.name, announcer = me, kind = kind, items = snap.items, cid = snap.cid }
+	local src = { name = snap.name, src = snap.src, announcer = me, kind = kind, items = snap.items, cid = snap.cid }
 	local section = Model.AddSection(session, src, Now())
 	if not section then return nil end                       -- dedup
 	RequestShow()
@@ -348,6 +332,7 @@ function Announce.Produce(snap, kind, me)
 	Filter.Expect(me, lines)                                  -- the ML sees no echo (AC-44.11)
 	local payload = { v = LD.WIRE_VERSION, k = section.key, n = section.name, h = header, i = links, a = kind }
 	if snap.cid ~= nil then payload.x = snap.cid end          -- additive optional field: absent when no raid claim
+	if (snap.more or 0) > 0 and type(snap.src) == "string" then payload.s = snap.src end   -- AD-51 W-1: multi-corpse only
 	Announce.SendWire(payload, section.key)
 	Chat:Queue(section.key, lines)
 	return section
@@ -364,6 +349,7 @@ function Announce.OnLootOpened()
 	snap.cid = Ctx.IdOf(ctx)                                 -- captured NOW, stable across the After(0) hop
 	LD.lastKeyMode = snap.mode
 	if #snap.items == 0 then return end
+	if CommDKP.SetLootSource then CommDKP:SetLootSource(snap.src) end   -- AD-51: session loot source, never the boss cursor
 	After(0, function() Announce.Produce(snap, kind, me or CommDKP:GetPlayerName()) end)   -- binding #3
 end
 
@@ -437,7 +423,7 @@ local function Handle(prefix, msg, dist, sender)
 		local _, pIcon, _, key = ParseLinkInfo(link)
 		items[i] = { link = link, itemKey = key or link:match("|Hitem:(%d+)"), icon = pIcon or LD.FALLBACK_ICON, quality = QualityFromLink(link) }
 	end
-	local section = Model.AddSection(session, { key = t.k, name = t.n, announcer = sender, kind = t.a, items = items, cid = t.x }, Now())
+	local section = Model.AddSection(session, { key = t.k, name = t.n, announcer = sender, kind = t.a, items = items, cid = t.x, src = t.s }, Now())
 	if not section then return end
 	Filter.Expect(sender, Model.BuildChatLines(t.h, t.i))
 	RequestShow()

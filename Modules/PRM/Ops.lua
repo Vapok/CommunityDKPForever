@@ -1104,6 +1104,7 @@ local function Run(teamId, tick)
 		TopL(team, PRM.Store.CanonicalName(CommDKP:GetPlayerName())),
 		base and IsInt(base.L) and base.L or 0)
 	Commit(team, state, rows, quarantine, vv, repair, waiting)              -- 5
+	if PRM.Meta and PRM.Meta.HydrateTeam then pcall(PRM.Meta.HydrateTeam, PRM.Meta, team) end   -- AD-53 D-53.5: fill-only, local display data
 	if PRM.RefreshTeamUI then PRM:RefreshTeamUI(team.meta.id) end
 end
 

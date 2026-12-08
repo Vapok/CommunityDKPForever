@@ -53,12 +53,13 @@ local function UpdateBidWindow()
 end
 
 -- AD-19.2 (012b) / BR-12.10.2: open, new item and Clear Window all reset the Boss dropdown to the last kill.
--- Read-only: never writes bossargs / core.LastKilledBoss (PM-12.5). bossargs is the persisted source, core.* the fallback.
+-- Read-only: never writes bossargs / core.LastKilledBoss (PM-12.5).
+-- AD-51: loot source first (session), then the boss cursor (bossargs persisted, core.* fallback); never writes either.
 local function ResetBiddingBoss()
   local b = core.BiddingWindow and core.BiddingWindow.boss
   if not b then return end
   local args = core.DB and core.DB.bossargs or {}
-  local boss = (args.LastKilledBoss and args.LastKilledBoss ~= "") and args.LastKilledBoss or core.LastKilledBoss
+  local boss = CommDKP:GetLootSourceName() or ((args.LastKilledBoss and args.LastKilledBoss ~= "") and args.LastKilledBoss) or core.LastKilledBoss
   local zone = (args.CurrentRaidZone and args.CurrentRaidZone ~= "") and args.CurrentRaidZone or core.CurrentRaidZone
   b.cdkpZone = zone or ""
   b:SetText(boss or "")

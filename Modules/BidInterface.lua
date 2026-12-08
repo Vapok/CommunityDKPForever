@@ -220,7 +220,7 @@ local function UpdateBidderWindow()
 
 	core.BidInterface.item:SetText(CurrItemForBid)
 	core.BidInterface.itemIcon:SetTexture(icon)              -- §12.4.2 row 2 item icon (display only)
-	core.BidInterface.Boss:SetText(core.DB.bossargs.LastKilledBoss)
+	core.BidInterface.Boss:SetText(CommDKP:GetLootSourceName() or core.DB.bossargs.LastKilledBoss)  -- AD-51 §4.7: loot source first, cursor fallback
 end
 
 function CommDKP_BidInterface_Update()

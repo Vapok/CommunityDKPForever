@@ -256,14 +256,19 @@ function CommDKP:FilterDKPTable(sort, reset)          -- filters core.WorkingTab
 
 	local rosterAllows = CommDKP.PRM and CommDKP.PRM.routing and RosterRowFilter() or nil
 
+	local rankCtx = CommDKP.PRM and CommDKP.PRM.routing and CommDKP.PRM:GetExecContext() or nil   -- AD-52 D-52.5: once per pass
+	if rankCtx and not CommDKP.PRM:IsPRMContext(rankCtx) then rankCtx = nil end
+
 	local showUnknown = CommDKP:AllClassesFiltered()    -- D-38.14 (BR-38.77): once per pass
 
 	for k,v in ipairs(parentTable) do
 		local searchFilter = true
 
 		if CommDKP.UIConfig.search:GetText() ~= L["SEARCH"] and CommDKP.UIConfig.search:GetText() ~= "" then
+			local rankText = v.rankName
+			if rankCtx then local lbl, _, exact = CommDKP:GetDisplayRank(v.player, rankCtx); rankText = (lbl or "").." "..(exact or "") end   -- AD-52
 			if not strfind(string.upper(v.player), string.upper(CommDKP.UIConfig.search:GetText())) and not strfind(string.upper(tostring(v.class or "")), string.upper(CommDKP.UIConfig.search:GetText()))
-			and not strfind(string.upper(v.role), string.upper(CommDKP.UIConfig.search:GetText())) and not strfind(string.upper(v.rankName), string.upper(CommDKP.UIConfig.search:GetText())) 
+			and not strfind(string.upper(v.role), string.upper(CommDKP.UIConfig.search:GetText())) and not strfind(string.upper(rankText or ""), string.upper(CommDKP.UIConfig.search:GetText()))
 			and not strfind(string.upper(v.spec), string.upper(CommDKP.UIConfig.search:GetText())) then
 				searchFilter = false;
 			end
@@ -318,7 +323,22 @@ function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable
 			v.Ascend = nil
 		end
 	end
+	local teamRank                                                   -- AD-52 D-52.5: player -> 1|2|3, built once per sort
+	if id == "rank" and CommDKP.PRM and CommDKP.PRM.routing then
+		local ctx = CommDKP.PRM:GetExecContext()
+		if ctx and CommDKP.PRM:IsPRMContext(ctx) then
+			teamRank = {}
+			for _, r in ipairs(core.WorkingTable) do
+				local _, idx = CommDKP:GetDisplayRank(r.player, ctx); teamRank[r.player] = idx or 3
+			end
+		end
+	end
 	table.sort(core.WorkingTable, function(a, b)
+		if teamRank then
+			local va, vb = teamRank[a.player] or 3, teamRank[b.player] or 3
+			if va ~= vb then if button.Ascend then return va < vb end return va > vb end
+			return tostring(a.player) < tostring(b.player)
+		end
 		-- Validate Data and Fix Discrepencies
 		if a[button.Id] == nil then
 			print("[CommunityDKP] Bad DKP Player Record Found: "..a.player)

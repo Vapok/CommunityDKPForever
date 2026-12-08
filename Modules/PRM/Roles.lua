@@ -72,6 +72,15 @@ function Roles.Allows(role, action)
 	return row ~= nil and row[role] == true
 end
 
+-- AD-52 D-52.2: display rank of a team role. idx: 1 Leader, 2 Officer, 3 Member.
+Roles.RANK = { CREATOR = 1, CO_LEADER = 2, MASTER_LOOTER = 2, RAIDER = 3 }
+
+-- Pure: idx, role ("CREATOR" | "CO_LEADER" | "MASTER_LOOTER" | "RAIDER"). Never errors (RoleOf fails closed).
+function Roles.RankOf(team, name)
+	local role = Roles.RoleOf(team, name)
+	return Roles.RANK[role] or 3, role
+end
+
 ------------------------------------------------
 -- AD-37.6.3: glue
 ------------------------------------------------
@@ -107,4 +116,24 @@ end
 -- Guard for call sites that have no Guild Mode permission check: always false in Guild Mode.
 function CommDKP:PRMDenies(action)
 	return PRM.routing == true and not CommDKP:CanManage(action)
+end
+
+-- AD-52: the Rank text for player in ctx (nil: the execution context).
+-- Community Team: label, idx, exactLabel   (derived live from roles; never stored)
+-- Guild Mode:     CommDKP:GetGuildRank(player) verbatim (unchanged v1.0.0 behaviour)
+function CommDKP:GetDisplayRank(player, ctx)
+	ctx = ctx or PRM:GetExecContext()
+	if not (ctx and PRM:IsPRMContext(ctx) and type(ctx.teamId) == "string") then
+		return CommDKP:GetGuildRank(player)
+	end
+	local L = core.L or {}
+	local idx, role = Roles.RankOf(PRM:ResolveTeam(ctx.teamId), player)
+	local label = (idx == 1 and (L["CTEAM_ROLE_LEADER"] or "Leader"))
+		or (idx == 2 and (L["CTEAM_RANK_OFFICER"] or "Officer"))
+		or (L["CTEAM_RANK_MEMBER"] or "Member")
+	local exact = (role == "CREATOR" and (L["CTEAM_ROLE_LEADER"] or "Leader"))
+		or (role == "CO_LEADER" and (L["CTEAM_ROLE_COLEADER"] or "Co-Leader"))
+		or (role == "MASTER_LOOTER" and (L["CTEAM_ROLE_ML"] or "Master Looter"))
+		or (L["CTEAM_RANK_MEMBER"] or "Member")
+	return label, idx, exact
 end

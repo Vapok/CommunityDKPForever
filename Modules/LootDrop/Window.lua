@@ -83,6 +83,7 @@ local function IsOfficer() return core.IsOfficer == true end
 
 -- R-48.9 c.5: officer rights are per section (the section's attached context), fail closed on an unusable team.
 local function SecOfficer(sec)
+	if sec and sec.retired then return false end                -- R-48.10.5: read-only history, never any officer button
 	local C = LD.Ctx
 	if not (C and sec) then return IsOfficer() end
 	local ctx, usable = C.Resolve(sec)
@@ -90,6 +91,39 @@ local function SecOfficer(sec)
 	local PRM = CommDKP.PRM
 	if not (PRM and ctx) or PRM:SameContext(ctx, PRM:GetExecContext()) then return IsOfficer() end
 	return CommDKP:CanManage("any.officer", nil, ctx) == true
+end
+
+------------------------------------------------
+-- R-48.10.6: the window renders ONE per-context bucket (Win.viewedCid); everything painted derives from it.
+------------------------------------------------
+local function ActiveKey() local C = LD.Ctx; return C and C.Key(C.Active()) or (LD.LEGACY_CID or "~") end
+
+function Win:ViewKey()
+	local s = LD.session
+	local v = Win.viewedCid
+	if s and v and Model.CountFor(s, v) > 0 then return v end
+	local newest = s and s.sections[#s.sections]
+	if newest then return Model.SecKey(newest) end
+	return ActiveKey()
+end
+
+-- Theme / pill context of the view: the newest section of the viewed bucket, else the active context.
+function Win:ViewCtx()
+	local C = LD.Ctx
+	if not C then local PRM = CommDKP.PRM; return PRM and PRM:GetActiveContext() or nil end
+	local s = LD.session
+	if s then
+		local secs = Model.View(s, Win:ViewKey()).sections
+		local sec = secs[#secs]
+		if sec then return (C.Resolve(sec)) end
+	end
+	return C.Active()
+end
+
+local function View()
+	local s = LD.session
+	if not s then return { sections = {} } end
+	return Model.View(s, Win:ViewKey())
 end
 
 local function ItemName(row)
@@ -291,11 +325,7 @@ local function Build()
 		Win:Tick()                                                  -- an auto-close that waited for the drag fires now
 	end)
 	if W.BindWindowTeam then                                -- G2-8 / G2-9: team tint + context pill (before hooks; CloseButton is the kit X)
-		W.BindWindowTeam(frame, function()
-			local C = LD.Ctx
-			if C then return C.WindowCtx() end
-			local PRM = CommDKP.PRM; return PRM and PRM:GetActiveContext() or nil
-		end,
+		W.BindWindowTeam(frame, function() return Win:ViewCtx() end,
 			{ onPaint = function() Win:ApplyTheme() end })
 	end
 
@@ -343,9 +373,7 @@ local function Build()
 		self.closeAt = nil
 		self.isDragging = false
 		self:SetScript("OnUpdate", nil)
-		if self:IsShown() then return end                           -- hidden parent (Alt-Z): not a user close, keep the session
-		local s = LD.session
-		if s then Model.ClearResolved(s) end                        -- fully resolved -> cleared; any unresolved row keeps it (G1-b)
+		-- R-48.10.3: closing only hides; the last boss's loot stays reviewable until the next drop of its context.
 	end)
 
 	local info = CreateFrame("Frame")                               -- GET_ITEM_INFO_RECEIVED: one repaint while any row lacks data
@@ -457,8 +485,8 @@ local function PaintSection(sf, sec)
 	sf:Show()
 end
 
-local function SubtitleText(s)
-	local sec = s.sections[#s.sections]
+local function SubtitleText(v)
+	local sec = v.sections[#v.sections]
 	if not sec then return "" end
 	local who = CommDKP:StripRealm(sec.announcer) or sec.announcer or "?"
 	local key = (sec.kind == "RL" and "LOOTWIN_RL") or (sec.kind == "PL" and "LOOTWIN_PL") or "LOOTWIN_ML"
@@ -490,8 +518,8 @@ end
 ------------------------------------------------
 -- Footer & auto-close (D-44.2, U-4, §7.6)
 ------------------------------------------------
-local function PaintFooter(s)
-	local done, total = Model.Counts(s)
+local function PaintFooter(v)
+	local done, total = Model.Counts(v)
 	local foot = f.Footer
 	local armed = f.closeAt ~= nil
 	if armed then
@@ -512,11 +540,11 @@ local function PaintFooter(s)
 end
 
 -- Arms only when every row of every corpse section is WINNER/DISENCHANTED/SKIPPED (so no Open Bidding / Skip can be on screen).
-local function UpdateAutoClose(s)
-	if Model.AllResolved(s) then
-		if f.closeAt == nil and s.resolvedRev ~= f.armedRev then
+local function UpdateAutoClose(v)
+	if Model.AllResolved(v) then
+		if f.closeAt == nil and v.resolvedRev ~= f.armedRev then
 			f.closeAt = Now() + LD.AUTO_CLOSE_SECONDS
-			f.armedRev = s.resolvedRev
+			f.armedRev = v.resolvedRev
 		end
 	else
 		f.closeAt = nil                                             -- re-bid, new corpse, any unresolved row
@@ -535,10 +563,10 @@ function Win:Tick()
 	if not f or not f.closeAt then return end
 	local left = f.closeAt - Now()
 	if left <= 0 then
-		if not Model.AllResolved(LD.session) then f.closeAt = nil; PaintFooter(LD.session); return end
+		if not Model.AllResolved(View()) then f.closeAt = nil; PaintFooter(View()); return end
 		if f.isDragging then left = 0 else Win:Hide(); return end    -- waits for OnDragStop while dragging
 	end
-	PaintFooter(LD.session)
+	PaintFooter(View())
 end
 
 ------------------------------------------------
@@ -549,15 +577,23 @@ function Win:Refresh()
 	if not f or not s then return end
 	if not f:IsShown() then f.dirty = true; return end
 	f.dirty = false
-	local C = LD.Ctx                                                -- R-48.9: theme/pill follow the newest section's context, now
-	local sig = C and C.Key(C.WindowCtx()) or "~"
+	local key = Win:ViewKey()
+	local v = Model.View(s, key)
+	if f.viewKey ~= key then                                        -- R-48.10.6: bucket change
+		f.viewKey = key
+		f.lastSections = #v.sections
+		f.Body:SetVerticalScroll(0)
+		if Model.AllResolved(v) then f.armedRev = s.resolvedRev; f.closeAt = nil end   -- switching to a finished bucket never auto-closes
+	end
+	local C = LD.Ctx                                                -- R-48.9: theme/pill follow the view's context
+	local sig = C and C.Key(Win:ViewCtx()) or "~"
 	if sig ~= f.ctxSig then
 		f.ctxSig = sig
 		if CommDKP.Widgets and CommDKP.Widgets.RepaintWindowTeam then CommDKP.Widgets.RepaintWindowTeam(f) end
 	end
 	local busy = LD.Busy()
-	local nSec, contentH = #s.sections, 0
-	for _, sec in ipairs(s.sections) do contentH = contentH + SEC_PITCH + #sec.rows * ROW_PITCH + SEC_GAP end
+	local nSec, contentH = #v.sections, 0
+	for _, sec in ipairs(v.sections) do contentH = contentH + SEC_PITCH + #sec.rows * ROW_PITCH + SEC_GAP end
 	local bodyH = min(contentH, MAX_BODY_H)
 	local scrolls = contentH > MAX_BODY_H
 	rowW = (LD.ROW_W or 434) - (scrolls and 10 or 0)
@@ -569,7 +605,7 @@ function Win:Refresh()
 
 	secUsed, rowUsed = 0, 0
 	local y, activeY = 0, nil
-	for _, sec in ipairs(s.sections) do
+	for _, sec in ipairs(v.sections) do
 		local sf = AcquireSection()
 		local secOfficer = SecOfficer(sec)                          -- re-read on every paint (F-1), per section
 		sf:ClearAllPoints(); sf:SetPoint("TOPLEFT", f.Child, "TOPLEFT", 0, -y)
@@ -590,8 +626,8 @@ function Win:Refresh()
 	f.Body:SetHeight(max(1, bodyH))
 	f:SetHeight(HEADER_H + bodyH + 4 + FOOTER_H + SIDE + 6)
 	f.Body:SetWidth(LD.ROW_W or 434)
-	f.Subtitle:SetText(SubtitleText(s))
-	local first = s.sections[1] and s.sections[1].id
+	f.Subtitle:SetText(SubtitleText(v))
+	local first = v.sections[1] and v.sections[1].id
 	if first ~= f.firstSecId then f.firstSecId = first; f.Body:SetVerticalScroll(0) end
 	if f.Body.UpdateRail then f.Body:UpdateRail() end
 
@@ -605,8 +641,8 @@ function Win:Refresh()
 		Win.waitingInfo = true
 		pcall(Win.infoFrame.RegisterEvent, Win.infoFrame, "GET_ITEM_INFO_RECEIVED")
 	end
-	UpdateAutoClose(s)
-	PaintFooter(s)
+	UpdateAutoClose(v)
+	PaintFooter(v)
 end
 
 -- Timer text + progress rule for the ACTIVE open row (Tracker calls this every 0.2 s; also from the paint).
@@ -648,8 +684,11 @@ function Win:Hide() if f then f:Hide() end end
 function Win:IsShown() return f ~= nil and f:IsShown() == true end
 
 -- §7.2 / F-8: show without stealing focus from the previously focused floater (BidInterface, Bidding window).
-function Win:ShowPassive()
+function Win:ShowPassive(cid)
 	Build()
+	local s = LD.session
+	local newest = s and s.sections[#s.sections]
+	Win.viewedCid = cid or (newest and Model.SecKey(newest)) or ActiveKey()   -- live path: the drop that triggered the show
 	local prev = CommDKP.FocusedWindow
 	f.dirty = true
 	f:Show()
@@ -661,4 +700,29 @@ function Win:RequestShow()
 	local After = C_Timer and C_Timer.After
 	local function go() Win:ShowPassive(); Win:Refresh() end
 	if After then After(0, go) else go() end
+end
+
+-- R-48.10.7: explicit reopen of the ACTIVE context's bucket (menu row / slash).
+function Win:CountActive() local s = LD.session; return s and Model.CountFor(s, ActiveKey()) or 0 end
+
+function Win:OpenActive()
+	local s, key = LD.session, ActiveKey()
+	if not s or Model.CountFor(s, key) == 0 then return false end
+	Build()
+	Win.viewedCid = key; f.closeAt = nil; f.armedRev = s.resolvedRev; f.dirty = true   -- reviewing a resolved bucket never re-arms the countdown
+	f:Show(); Win:Refresh(); CommDKP:FocusWindow(f)
+	return true
+end
+
+function Win:ToggleActive()
+	local s, key = LD.session, ActiveKey()
+	if not s or Model.CountFor(s, key) == 0 then return "empty" end
+	if Win:IsShown() and Win:ViewKey() == key then Win:Hide(); return "closed" end
+	Win:OpenActive(); return "opened"
+end
+
+function Win:SlashToggle()
+	local r = Win:ToggleActive()
+	if r == "empty" then CommDKP:Print(Str("LOOTDROPS_EMPTY", "No loot drops recorded yet.")) end
+	return r
 end

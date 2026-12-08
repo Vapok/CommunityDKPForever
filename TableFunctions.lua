@@ -250,6 +250,8 @@ end
 local function AddRosterTooltipLines(player, record)
 	local teamId = PRMTeam()
 	if not teamId then return end
+	local _, _, exact = CommDKP:GetDisplayRank(player)                      -- AD-52 D-52.7
+	if exact then GameTooltip:AddLine((L["CTEAM_RANK_TT"] or "Team role: %s"):format(exact), 1.0, 0.82, 0) end
 	local Roster = CommDKP.PRM.Roster
 	if Roster.Flag(record) == "bid" then
 		GameTooltip:AddLine(L["ROSTER_FLAG_BID"] or "!bid only", 1.0, 0.82, 0)
@@ -1052,7 +1054,7 @@ function CommDKP:DKPTable_Update()
 	--[[for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do
 		if CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp < 0 then CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp = 0 end  -- cleans negative numbers from SavedVariables
 	end--]]
-	local teamId = PRMTeam()                               -- AD-43 §5.2: one standby set per pass
+	local teamId, teamCtx = PRMTeam()                      -- AD-43 §5.2: one standby set per pass
 	local standbySet = teamId and StandbySet() or nil
 
 	for i=1, core.TableNumRows do     -- show rows if they have values
@@ -1067,10 +1069,14 @@ function CommDKP:DKPTable_Update()
 			local CurPlayer = core.WorkingTable[index].player;
 
 			if core.CenterSort == "rank" then
-				local SetRank = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.WorkingTable[index].player, "player")
-				rank, rankIndex = CommDKP:GetGuildRank(core.WorkingTable[index].player)
-				CommDKP:GetTable(CommDKP_DKPTable, true)[SetRank[1][1]].rank = rankIndex or 20;
-				CommDKP:GetTable(CommDKP_DKPTable, true)[SetRank[1][1]].rankName = rank or "None";
+				if teamId then
+					rank = CommDKP:GetDisplayRank(core.WorkingTable[index].player, teamCtx)   -- AD-52 D-52.4: display only, no write-back
+				else
+					local SetRank = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), core.WorkingTable[index].player, "player")
+					rank, rankIndex = CommDKP:GetGuildRank(core.WorkingTable[index].player)
+					CommDKP:GetTable(CommDKP_DKPTable, true)[SetRank[1][1]].rank = rankIndex or 20;
+					CommDKP:GetTable(CommDKP_DKPTable, true)[SetRank[1][1]].rankName = rank or "None";
+				end
 			end
 			row.DKPInfo[1]:SetText(core.WorkingTable[index].player)
 			row.DKPInfo[1].rowCounter:SetText(index)

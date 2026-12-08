@@ -207,46 +207,63 @@ SetReason = function(sel)                                   -- the only writer o
 end
 
 
-function CommDKP:SortDKPHistoryTable()             -- sorts the DKP History Table by date/time
-  table.sort(CommDKP:GetTable(CommDKP_DKPHistory, true), function(a, b)
+function CommDKP:SortDKPHistoryTable()             -- sorts the DKP History Table by date/time (bulk callers only; AD-61 R-5)
+  local rows = CommDKP:GetTable(CommDKP_DKPHistory, true)
+  table.sort(rows, function(a, b)
     return a["date"] > b["date"]
   end)
+  CommDKP:Index_Touch(rows)                        -- I-61.5
 end
 
-local function GetSortOptions()
-	local PlayerList = {}
-	for i=1, #CommDKP:GetTable(CommDKP_DKPTable, true) do
-		local playerSearch = CommDKP:Table_Search(PlayerList, CommDKP:GetTable(CommDKP_DKPTable, true)[i].player)
-		if not playerSearch then
-			tinsert(PlayerList, CommDKP:GetTable(CommDKP_DKPTable, true)[i].player)
+-- AD-61 §5.1: lazy DKP player list, keyed by Index_Stamp(dkpRows) (D-61.6). Nothing is built at Initialize.
+local plist = { ver = nil }
+local curSelected = 0                              -- file-local so the initializer and FilterSetValue share it
+local initializing = false                         -- true while DD:UIDropDownMenu_Initialize runs its level-1 probe call
+local function PlayerList()
+	local dkpRows = CommDKP:GetTable(CommDKP_DKPTable, true)
+	local ver = CommDKP:Index_Stamp(dkpRows)
+	if plist.ver == ver and plist.rows == dkpRows then return plist end
+	local list, seen = {}, {}
+	for i = 1, #dkpRows do
+		local name = dkpRows[i].player
+		if type(name) == "string" then
+			local k = name:lower()
+			if not seen[k] then seen[k] = true; list[#list + 1] = name end
 		end
 	end
-	table.sort(PlayerList, function(a, b)
-		return a < b
-	end)
-	return PlayerList;
+	table.sort(list, function(a, b) return a < b end)
+	local pos = {}
+	for i = 1, #list do
+		local k = list[i]:lower()
+		if not pos[k] then pos[k] = i end
+	end
+	plist.ver, plist.rows, plist.list, plist.pos = ver, dkpRows, list, pos
+	core.HistProbe.listBuild = (core.HistProbe.listBuild or 0) + 1
+	return plist
 end
 
 function CommDKP:DKPHistoryFilterBox_Create()
-	local PlayerList = GetSortOptions();
-	local curSelected = 0;
-
 	-- Create the dropdown, and configure its appearance
 	if not filterDropdown then
 		filterDropdown = DD:Create_UIDropDownMenu("CommDKPDKPHistoryFilterNameDropDown", CommDKP.ConfigTab6.FilterCard.Body);
 	end
 
 	-- Create and bind the initialization function to the dropdown menu
-		DD:UIDropDownMenu_Initialize(filterDropdown, function(self, level, menuList)
+	initializing = true                                     -- AD-61 §5.1: reset on every path
+	local okInit, errInit = pcall(DD.UIDropDownMenu_Initialize, DD, filterDropdown, function(self, level, menuList)
+		if initializing then return end                     -- build nothing at Initialize
 
+		local P = PlayerList()
+		local names = P.list
 		local filterName = DD:UIDropDownMenu_CreateInfo()
 		local ranges = {1}
-		while ranges[#ranges] < #PlayerList do
+		while ranges[#ranges] < #names do
 			table.insert(ranges, ranges[#ranges]+20)
 		end
 
 		if (level or 1) == 1 then
-			local numSubs = ceil(#PlayerList/20)
+			curSelected = (curfilterName and P.pos[curfilterName:lower()]) or 0   -- D-61.6: recomputed at open
+			local numSubs = ceil(#names/20)
 			filterName.func = self.FilterSetValue
 			filterName.text, filterName.arg1, filterName.arg2, filterName.checked, filterName.isNotRadio = L["NOFILTER"], L["NOFILTER"], L["NOFILTER"], L["NOFILTER"] == curfilterName, true
 			DD:UIDropDownMenu_AddButton(filterName)
@@ -255,29 +272,25 @@ function CommDKP:DKPHistoryFilterBox_Create()
 
 			for i=1, numSubs do
 				local max = i*20;
-				if max > #PlayerList then max = #PlayerList end
-				filterName.text, filterName.checked, filterName.menuList, filterName.hasArrow = strsub(PlayerList[((i*20)-19)], 1, 1).."-"..strsub(PlayerList[max], 1, 1), curSelected >= (i*20)-19 and curSelected <= i*20, i, true
+				if max > #names then max = #names end
+				filterName.text, filterName.checked, filterName.menuList, filterName.hasArrow = strsub(names[((i*20)-19)], 1, 1).."-"..strsub(names[max], 1, 1), curSelected >= (i*20)-19 and curSelected <= i*20, i, true
 				DD:UIDropDownMenu_AddButton(filterName)
 			end
 
 		else
 			filterName.func = self.FilterSetValue
+			local dkpRows = CommDKP:GetTable(CommDKP_DKPTable, true)
 			for i=ranges[menuList], ranges[menuList]+19 do
-				if PlayerList[i] then
-					local classSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), PlayerList[i])
-				    local c;
-
-				    if classSearch then
-				     	c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[classSearch[1][1]].class)
-				    else
-				     	c = { hex="ff444444" }
-				    end
-					filterName.text, filterName.arg1, filterName.arg2, filterName.checked, filterName.isNotRadio = "|c"..c.hex..PlayerList[i].."|r", PlayerList[i], "|c"..c.hex..PlayerList[i].."|r", PlayerList[i] == curfilterName, true
+				if names[i] then
+					local hex = CommDKP:ClassHexFor(names[i], dkpRows)          -- D-61.1
+					filterName.text, filterName.arg1, filterName.arg2, filterName.checked, filterName.isNotRadio = "|c"..hex..names[i].."|r", names[i], "|c"..hex..names[i].."|r", names[i] == curfilterName, true
 					DD:UIDropDownMenu_AddButton(filterName, level)
 				end
 			end
 		end
 	end)
+	initializing = false
+	if not okInit then error(errInit, 0) end
 
 	filterDropdown:ClearAllPoints()
 	filterDropdown:SetPoint("LEFT", CommDKP.ConfigTab6.FilterCard.Body, "LEFT", W.PAD, 0)   -- §12.3.6 Filter card
@@ -310,8 +323,7 @@ function CommDKP:DKPHistoryFilterBox_Create()
     	curSelected = 0
     else
 	    filter = newValue;
-	    local search = CommDKP:Table_Search(PlayerList, newValue)
-	    curSelected = search and search[1] or 0
+		    curSelected = PlayerList().pos[newValue:lower()] or 0
     end
 
     CommDKP:DKPHistory_Update(true)
@@ -457,12 +469,7 @@ local function C(role)
 end
 
 local function ClassHex(player)
-	local s = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), player, "player")
-	if s then
-		local c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[s[1][1]].class)
-		if c and c.hex then return c.hex end
-	end
-	return "ff444444"
+	return CommDKP:ClassHexFor(player)
 end
 
 -- AD-22.3.5 (CDKP-015b): reason filter predicate (excluded reasons never match an active filter)
@@ -479,8 +486,8 @@ end
 
 -- AD-19.2 (f) data parity: the shipped :281-297 predicates, verbatim, as one pure builder.
 -- AD-22.3.5: each table.insert guard gains `and RM(<entry>)` (the reason filter, ANDed after the existing predicates).
-local function BuildDKPRows(filter, sel)
-	local hist = CommDKP:GetTable(CommDKP_DKPHistory, true)
+local function BuildDKPRows(hist, filter, sel)
+	core.HistProbe.dkpRows = (core.HistProbe.dkpRows or 0) + 1
 	local byIndex
 	if sel and filter == L["DELETEDENTRY"] then                         -- one pass, not a Table_Search per row
 		byIndex = {}
@@ -494,21 +501,29 @@ local function BuildDKPRows(filter, sel)
 	end
 	local DKPHistory = {}
 	if filter and filter ~= L["DELETEDENTRY"] then
-		for i=1, #CommDKP:GetTable(CommDKP_DKPHistory, true) do
-			if not CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes and not CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletedby and CommDKP:GetTable(CommDKP_DKPHistory, true)[i].reason ~= "Migration Correction" and (strfind(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].players, ","..filter..",") or strfind(CommDKP:GetTable(CommDKP_DKPHistory, true)[i].players, filter..",") == 1) and RM(CommDKP:GetTable(CommDKP_DKPHistory, true)[i]) then
-				table.insert(DKPHistory, CommDKP:GetTable(CommDKP_DKPHistory, true)[i])
+		local mid, head = ","..filter..",", filter..","                  -- D-61.3: plain find / prefix compare
+		local hn = #head
+		for i=1, #hist do
+			local e = hist[i]
+			if not e.deletes and not e.deletedby and e.reason ~= "Migration Correction" then
+				local p = e.players
+				if type(p) == "string" and (strfind(p, mid, 1, true) or strsub(p, 1, hn) == head) and RM(e) then
+					table.insert(DKPHistory, e)
+				end
 			end
 		end
 	elseif filter and filter == L["DELETEDENTRY"] then
-		for i=1, #CommDKP:GetTable(CommDKP_DKPHistory, true) do
-			if CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes and RM(CommDKP:GetTable(CommDKP_DKPHistory, true)[i]) then
-				table.insert(DKPHistory, CommDKP:GetTable(CommDKP_DKPHistory, true)[i])
+		for i=1, #hist do
+			local e = hist[i]
+			if e.deletes and RM(e) then
+				table.insert(DKPHistory, e)
 			end
 		end
 	elseif not filter then
-		for i=1, #CommDKP:GetTable(CommDKP_DKPHistory, true) do
-			if not CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletes and not CommDKP:GetTable(CommDKP_DKPHistory, true)[i].hidden and not CommDKP:GetTable(CommDKP_DKPHistory, true)[i].deletedby and RM(CommDKP:GetTable(CommDKP_DKPHistory, true)[i]) then
-				table.insert(DKPHistory, CommDKP:GetTable(CommDKP_DKPHistory, true)[i])
+		for i=1, #hist do
+			local e = hist[i]
+			if not e.deletes and not e.hidden and not e.deletedby and RM(e) then
+				table.insert(DKPHistory, e)
 			end
 		end
 	end
@@ -530,9 +545,8 @@ local function Describe(entry)
 	info = {}
 	local src = entry
 	if activeFilter == L["DELETEDENTRY"] and entry.deletes then
-		local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true), entry.deletes, "index")
-		if search then
-			local orig = CommDKP:GetTable(CommDKP_DKPHistory, true)[search[1][1]]
+		local orig = CommDKP:Index_FindByIndex(CommDKP:GetTable(CommDKP_DKPHistory, true), entry.deletes)   -- D-61.2
+		if orig then
 			src = orig
 			if orig.deletedby then
 				info.delOfficer = strsplit("-", orig.deletedby)
@@ -565,7 +579,7 @@ local function Describe(entry)
 		if strfind(dkp, "%-%d*%.?%d+%%") then info.decayList = decay end    -- mass decay: per-player amounts + the %
 		if activeFilter and activeFilter ~= L["DELETEDENTRY"] and strfind(reason, L["WEEKLYDECAY"]) then
 			-- get substring till player name and split to get correct player index for decay list
-			local playerIndex = { strsplit(",", string.sub(players, 1, strfind(players, activeFilter..","))) }
+			local playerIndex = { strsplit(",", string.sub(players, 1, strfind(players, activeFilter..",", 1, true))) }
 			info.dkp = tostring(decay[#playerIndex] or decay[#decay])
 		elseif strfind(reason, L["WEEKLYDECAY"]) or strfind(reason, "Migration Correction") then
 			info.dkp = tostring(decay[#decay])
@@ -820,13 +834,25 @@ function CommDKP:DKPHistory_Reset()
 	ResetOffset(tab.LogTable)
 end
 
-function CommDKP:DKPHistory_Update(reset)
-	CommDKP:SortDKPHistoryTable()
-
+-- AD-61 R-1: the guard keys on the SELECTED main-window tab, not tab.content:IsShown() (ShowTabPane calls the update
+-- before :Show()). DKP History is a side tab whose content == ConfigTab6.
+local function PaneSelected(pane)
 	local ui = CommDKP.UIConfig
-	if not (ui and ui:IsShown()) then return end                 -- D-38.12 (BR-38.66): no main window yet; update runs when opened
+	if not (ui and ui:IsShown()) then return false end
+	local menu = ui.TabMenu
+	local t = menu and menu.Tabs and menu.selectedTab and menu.Tabs[menu.selectedTab]
+	return t ~= nil and t.content == pane
+end
+
+local dkpDirty = true
+function CommDKP:DKPHistory_IsDirty() return dkpDirty end     -- AD-62 hook (§9)
+
+function CommDKP:DKPHistory_Update(reset)
 	local tab = CommDKP.ConfigTab6
-	if not tab then return end
+	if not (tab and PaneSelected(tab)) then dkpDirty = true; return end   -- I-61.3 / R-1: before any sort, list or row work
+
+	local hist = CommDKP:GetTable(CommDKP_DKPHistory, true)
+	CommDKP:History_EnsureSorted(hist)                           -- R-5 (was an unconditional sort)
 
 	if reset then
 		CommDKP:DKPHistory_Reset()
@@ -834,7 +860,8 @@ function CommDKP:DKPHistory_Update(reset)
 
 	activeFilter = filter
 	infoCache = {}
-	tab.rows = BuildDKPRows(filter, reasonSel)                -- AD-22.3.5: reasonSel is file-local, persists across refreshes
+	tab.rows = BuildDKPRows(hist, filter, reasonSel)          -- AD-22.3.5: reasonSel is file-local, persists across refreshes
+	dkpDirty = false
 
 	-- R5: keep the officer right-click instruction in the Filter card caption.
 	if tab.inst then
@@ -846,3 +873,9 @@ function CommDKP:DKPHistory_Update(reset)
 	if not BuildDKPLogTable(tab) then return end
 	Refresh()
 end
+
+-- AD-61 test seams (session-only)
+CommDKP.HistorySeams = CommDKP.HistorySeams or {}
+CommDKP.HistorySeams.dkpPlayerList = PlayerList
+CommDKP.HistorySeams.dkpRowOnEnter = Row_OnEnter
+CommDKP.HistorySeams.dkpDescribe = Describe

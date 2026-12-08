@@ -1659,7 +1659,7 @@ function CommDKP:SetCurrentTeam(index, opts)
 	core.WorkingTable = CommDKP:GetTable(CommDKP_DKPTable, true);
 
 	if ui then
-		CommDKP:DKPTable_Update();
+		CommDKP:FilterDKPTable(core.currentSort, "reset");   -- AD-62 (62B) §7.4 / D-62.7: one filter -> sort -> render pass (self-guards while hidden)
 		-- reset dkp history table and update it
 		CommDKP:DKPHistory_Update(true);
 		-- reset loot history
@@ -2068,15 +2068,18 @@ function CommDKP:RestoreKnownPlayerMeta(team, index)
 end
 
 -- AD-26.2.5 (BR-18.9): leading-edge 1 s batched roster redraw; refreshes WorkingTable + DKPTable_Update.
+-- AD-62 (62B) §4.6: hidden -> dirty mark only (no timer); visible -> one trailing 1 s filter pass (which renders).
 function CommDKP:QueueRosterRedraw()
+	local ui = CommDKP.UIConfig
+	if not (ui and ui:IsShown()) then
+		if ui and CommDKP.UIRefresh_Mark then CommDKP:UIRefresh_Mark("roster") end
+		return
+	end
 	if core.RosterRedrawPending then return end
 	core.RosterRedrawPending = true
 	C_Timer.After(1, function()
 		core.RosterRedrawPending = false
-		if CommDKP.UIConfig then
-			if CommDKP.FilterDKPTable then CommDKP:FilterDKPTable(core.currentSort, "reset") end
-			if CommDKP.UIConfig:IsShown() and CommDKP.DKPTable_Update then CommDKP:DKPTable_Update() end
-		end
+		if CommDKP.UIConfig and CommDKP.FilterDKPTable then CommDKP:FilterDKPTable(core.currentSort, "reset") end   -- self-guards (hidden -> mark)
 	end)
 end
 

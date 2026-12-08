@@ -993,7 +993,7 @@ function CommDKP:CreateMenu()
 			if tonumber(CommDKP:GetCurrentTeamIndex()) ~= arg2 then
 				if core.RaidInProgress == false and core.RaidInPause == false then
 					CommDKP:SetCurrentTeam(arg2)
-					CommDKP:SortDKPTable(core.currentSort, "reset")
+					-- AD-62 (62B) §7.5: SetCurrentTeam's filter pass sorts the new working table (no SV in-place sort, D-62.7)
 					DD:UIDropDownMenu_SetText(CommDKP.UIConfig.TeamViewChangerDropDown, arg1)
 				else
 					StaticPopupDialogs["RAID_IN_PROGRESS"] = {

@@ -2464,17 +2464,17 @@ function CommDKP:ResolveOrRegisterEncounter(encounterID, encounterName)
 	zone, boss = CustomByID(nid)
 	if zone then return zone, boss, "custom", false end
 
-	-- 5. new discovery (unchanged from AD-11.3)
+	-- 5. new discovery (AD-11.3; AD-51 adds party instances)
 	if not hasName or not nid or not core.DB then return nil end
 	local _, instanceType = IsInInstance()
-	if instanceType == "raid" then
+	if instanceType == "raid" or instanceType == "party" then		-- AD-51 D-51.9: 5-man dungeons too
 		zone = GetRealZoneText()
-		if not zone or zone == "" then zone = (GetInstanceInfo()) end
-		if not zone or zone == "" then zone = "Forever Raid" end
+		if IsSecretValue(zone) or not zone or zone == "" then zone = (GetInstanceInfo()) end
+		if IsSecretValue(zone) or not zone or zone == "" then zone = (instanceType == "raid") and "Forever Raid" or "Forever Dungeon" end
 	elseif instanceType == nil or instanceType == "none" then
 		zone = core.ZoneList[core.RaidZoneIndex.WORLD]				-- new outdoor (world) boss
 	else
-		return nil													-- party, scenario, pvp, arena: no DKP
+		return nil													-- scenario, pvp, arena: no DKP
 	end
 	core.DB.CustomEncounters = core.DB.CustomEncounters or {}
 	core.DB.CustomEncounters[zone] = core.DB.CustomEncounters[zone] or {}

@@ -27,7 +27,7 @@ S.C = {
 	SACK_JITTER = 3, SREQ_MIN_GAP = 60, SERVE_COOLDOWN = 60, MAX_ROUNDS_HOUR = 6, CAPTURE_RETRIES = 2,
 	HDR_BUILD_MAX = 60, CHUNK_RAW = 4096, ROW_MAX = 24000, ENC_LEVEL = 5, MAX_CHAINS = 256, HDR_MAX = 16000,
 	OUT_MAX = 8388608, STAGE_MAX_BYTES = 16777216, STAGE_MAX_ROWS = 80000, PAGE_RESERVE = 8,
-	TSUM_GROUPS = 512, ROWS_PER_CHECK = 32,
+	TSUM_GROUPS = 512, ROWS_PER_CHECK = 32, SEND_FAILS = 5, SEND_WATCHDOG = 120,
 }
 local C = S.C
 
@@ -447,5 +447,219 @@ function S.ValidateHeader(h, minEpoch, sid)
 		if kind == "G" then g = g + 1 elseif kind == "W" then w = w + 1 end
 	end
 	if g ~= 1 or w ~= 1 then return false, "sec" end
+	return true
+end
+
+-------------------------------------------------
+-- 7.2 Staging (receive side). Session memory only; nothing here touches SavedVariables (I-60.1).
+-------------------------------------------------
+local SEP = "\31"
+local function IsPosInt(v) return IsInt(v) and v >= 1 and v <= 4503599627370496 end
+
+-- header = validated SHDR payload; want = set { [sectionIndex] = true }
+function S.NewStage(header, want, officer, sid)
+	local stage = {
+		sid = sid, officer = officer, header = header, want = want, secs = {}, nwant = 0, ncomplete = 0,
+		bytes = 0, rows = 0, rxQ = {}, rxHead = 1, rxTail = 0, seen = {}, nrecv = 0,
+	}
+	for i = 1, #header.sec do
+		if want[i] then
+			local s = header.sec[i]
+			local kind, team = S.ParseId(s.id)
+			stage.secs[i] = {
+				idx = i, id = s.id, kind = kind, team = team, n = s.n, c = s.c, rows = {}, acc = S.NewSecAcc(),
+				dacc = kind == "R" and GS.Digest.NewAcc() or nil, recvK = 0, closed = false, complete = false,
+			}
+			stage.nwant = stage.nwant + 1
+		end
+	end
+	return stage
+end
+
+-- Synchronous SCHK admission (called from the E.H handler). maxZ = receive cap (MAX_OP_LARGE + 512, ruled 60B-1 #3).
+-- -> "queued" | "dup" | "skip" (section not wanted) | nil, why ("check" | "size")
+function S.Accept(stage, d, maxZ)
+	if type(d) ~= "table" then return nil, "check" end
+	local T, i, x, k = d.T, d.i, d.x, d.k
+	if not (IsPosInt(T) and T <= C.STAGE_MAX_ROWS + 256 and IsPosInt(i) and i <= T and IsPosInt(x) and IsPosInt(k)) then return nil, "check" end
+	if type(d.last) ~= "boolean" then return nil, "check" end
+	if stage.T and stage.T ~= T then return nil, "check" end
+	if stage.seen[i] then return "dup" end
+	if type(d.ck) ~= "string" or #d.ck ~= 16 or not d.ck:match("^t1[0-9a-f]+$") then return nil, "check" end
+	local z = d.z
+	if type(z) ~= "string" or IsSecret(z) or #z > (maxZ or 24512) then return nil, "check" end
+	stage.T = T
+	local sx = stage.secs[x]
+	stage.seen[i] = true
+	stage.nrecv = stage.nrecv + 1
+	if not sx then return "skip" end
+	if sx.closed or k ~= sx.recvK + 1 then return nil, "check" end
+	stage.bytes = stage.bytes + #z
+	if stage.bytes > C.STAGE_MAX_BYTES then return nil, "size" end
+	sx.recvK = k
+	if d.last then sx.closed = true end
+	stage.rxTail = stage.rxTail + 1
+	stage.rxQ[stage.rxTail] = { x = x, k = k, last = d.last, ck = d.ck, z = z }
+	return "queued"
+end
+
+-- One slice of the receive job. -> true (queue drained), false (more work / out of budget), nil, why (failure).
+function S.RxStep(stage, deadline)
+	local expired = CommDKP.Slice_Expired
+	while true do
+		local cur = stage.cur
+		if not cur then
+			if stage.rxHead > stage.rxTail then return true end
+			local p = stage.rxQ[stage.rxHead]
+			stage.rxQ[stage.rxHead] = nil
+			stage.rxHead = stage.rxHead + 1
+			cur = { p = p, phase = "tsum", ts = S.TSumNew(p.z) }
+			stage.cur = cur
+		end
+		if cur.phase == "tsum" then
+			if S.TSumStep(cur.ts, C.TSUM_GROUPS) then
+				if S.TSumFinish(cur.ts) ~= cur.p.ck then return nil, "check" end
+				cur.phase, cur.iter = "rows", S.SplitRows(cur.p.z)
+			elseif expired(CommDKP, deadline) then
+				return false
+			end
+		end
+		if cur.phase == "rows" then
+			local sx = stage.secs[cur.p.x]
+			while true do
+				local s = cur.iter()
+				if not s then
+					if cur.p.last then
+						if #sx.rows ~= sx.n then return nil, "check" end
+						sx.complete = true
+						stage.ncomplete = stage.ncomplete + 1
+					end
+					stage.cur = nil
+					break
+				end
+				stage.rows = stage.rows + 1
+				if stage.rows > C.STAGE_MAX_ROWS then return nil, "size" end
+				local nrows = #sx.rows
+				if nrows >= sx.n then return nil, "check" end
+				local ok, row = S.DecodeRow(s)                       -- D-60.8 (c): one row per step
+				if not ok or not S.CheckRow(sx.kind, row) then return nil, "check" end
+				sx.rows[nrows + 1] = row
+				S.SecAdd(sx.acc, row)
+				if sx.dacc then GS.Digest.AddRow(sx.dacc, row) end
+				if expired(CommDKP, deadline) then return false end
+			end
+		end
+	end
+end
+
+-------------------------------------------------
+-- 7.3 Verification (verify-then-swap; any failure leaves live data and journal untouched)
+-------------------------------------------------
+local function VVEqual(a, b)
+	if type(a) ~= "table" or type(b) ~= "table" then return false end
+	for c, e in pairs(a) do
+		local o = b[c]
+		if type(o) ~= "table" or o.s ~= e.s or o.h ~= e.h then return false end
+	end
+	for c in pairs(b) do if a[c] == nil then return false end end
+	return true
+end
+
+local function CheckPhase(stage)
+	local h, D, J = stage.header, GS.Digest, GS.Journal
+	for i = 1, #h.sec do
+		local sx = stage.secs[i]
+		if sx then
+			if not sx.complete or #sx.rows ~= sx.n then return "check" end             -- 1
+			if S.SecFinish(sx.acc) ~= sx.c then return "check" end                     -- 2
+			if sx.kind == "R" then                                                      -- 3
+				local want = h.dg[sx.team]
+				if not D.IsDigest(want) or D.Finish(sx.dacc) ~= want then return "check" end
+			end
+		end
+	end
+	if not GS.Trust:IsOfficer(stage.officer) then return "sender" end                  -- 4
+	local st = J:Get()
+	if not st or J.readOnly then return "check" end
+	if not IsInt(h.e) or h.e < (st.epoch or 0) then return "check" end                 -- 5
+	local b = st.base                                                                   -- 6
+	if type(b) == "table" and b.e == h.e and VVEqual(b.vv, h.vv) and type(b.dg) == "table" then
+		for t, d in pairs(h.dg) do
+			if b.dg[t] ~= nil and b.dg[t] ~= d then return "check" end
+		end
+	end
+	local PRM = CommDKP.PRM                                                             -- 7
+	local me = PRM and PRM.Store and PRM.Store.CanonicalName(CommDKP:GetPlayerName())
+	local cme = me and type(st.me) == "table" and st.me[me]
+	if type(cme) == "string" and type(h.vv[cme]) == "table" then
+		local op = type(st.log[cme]) == "table" and st.log[cme][h.vv[cme].s]
+		if type(op) == "table" and op.h ~= h.vv[cme].h then return "chain" end
+	end
+	return nil
+end
+
+local function IsPlaceholder(field, v)
+	if CommDKP.IsPlaceholderMeta and CommDKP:IsPlaceholderMeta(field, v) then return true end
+	if field == "class" then return v == nil or v == "NONE" or v == "None" end
+	return v == nil
+end
+
+local META_FIELDS = { "class", "spec", "role", "version" }
+
+-- -> true (ready to commit), false (come back next tick), nil, why (failure)
+function S.VerifyStep(stage, deadline)
+	local v = stage.v
+	if not v then
+		local why = CheckPhase(stage)
+		if why then return nil, why end
+		v = { phase = "meta", si = 1, ri = 1, cnt = 0, warm = {}, wi = 1, rlist = {} }
+		stage.v = v
+		for i = 1, #stage.header.sec do
+			local sx = stage.secs[i]
+			if sx and (sx.kind == "R" or sx.kind == "H" or sx.kind == "L") then v.warm[#v.warm + 1] = sx end
+			if sx and sx.kind == "R" then v.rlist[#v.rlist + 1] = sx end
+		end
+		return false
+	end
+	if v.phase == "meta" then                                                           -- 8 (D-60.7, fill-only)
+		while v.si <= #v.rlist do
+			local sx = v.rlist[v.si]
+			local live = CommDKP:GetGMTeamBucket(CommDKP_DKPTable, sx.team)
+			while v.ri <= #sx.rows do
+				local row = sx.rows[v.ri]
+				v.ri = v.ri + 1
+				local old = live and CommDKP:Index_FindPlayer(live, row.player)
+				if type(old) == "table" then
+					for f = 1, #META_FIELDS do
+						local fld = META_FIELDS[f]
+						if IsPlaceholder(fld, row[fld]) and not IsPlaceholder(fld, old[fld]) then row[fld] = old[fld] end
+					end
+				end
+				v.cnt = v.cnt + 1
+				if v.cnt >= C.ROWS_PER_CHECK then
+					v.cnt = 0
+					if CommDKP:Slice_Expired(deadline) then return false end
+				end
+			end
+			v.si, v.ri = v.si + 1, 1
+		end
+		v.phase = "warm"
+		return false
+	end
+	if v.phase == "warm" then                                                           -- 9 (D-60.8 d): one bucket per tick
+		local sx = v.warm[v.wi]
+		if sx then
+			if sx.kind == "R" then CommDKP:Index_FindRow(sx.rows, "player", SEP)
+			else CommDKP:Index_FindRow(sx.rows, "index", SEP) end
+			v.wi = v.wi + 1
+			return false
+		end
+		v.phase = "wait"
+	end
+	local A, E = GS.Adapter, GS.Engine                                                  -- 10
+	if A and (A.applyPending or 0) > 0 then return false end
+	if E and (E.ingestPending or 0) > 0 then return false end
+	if InCombatLockdown and InCombatLockdown() then return false end
+	if CommDKP:IsMessagingRestricted() then return false end
 	return true
 end

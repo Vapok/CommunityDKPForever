@@ -124,7 +124,17 @@ end
 local function Live(round) return W.round == round and round.state ~= "done" end
 
 -- Section source -> kind, team, row cursor (§3.2). Reads GM buckets only.
-local SV = { R = "CommDKP_DKPTable", H = "CommDKP_DKPHistory", L = "CommDKP_Loot", A = "CommDKP_Archive", M = "CommDKP_MinBids", X = "CommDKP_MaxBids" }
+-- 60B-1 ruling #7: direct global references (resolved at call time, like Digest / Apply / Adapter), no string-keyed lookup.
+local function SourceTable(kind)
+	if kind == "R" then return CommDKP_DKPTable
+	elseif kind == "H" then return CommDKP_DKPHistory
+	elseif kind == "L" then return CommDKP_Loot
+	elseif kind == "A" then return CommDKP_Archive
+	elseif kind == "M" then return CommDKP_MinBids
+	elseif kind == "X" then return CommDKP_MaxBids
+	end
+	return nil
+end
 local function OpenSection(id)
 	local kind, team = S.ParseId(id)
 	if not kind then return nil end
@@ -135,7 +145,7 @@ local function OpenSection(id)
 		local st = GS.Journal:Get()
 		src = st and st.lww or {}
 	else
-		src = CommDKP:GetGMTeamBucket(_G[SV[kind]], team) or {}
+		src = CommDKP:GetGMTeamBucket(SourceTable(kind), team) or {}
 	end
 	return kind, team, S.Cursor(kind, src)
 end
@@ -397,14 +407,15 @@ function W:Pump(round)
 	if not ok then
 		round.inflight = nil
 		round.failSends = round.failSends + 1
-		if round.failSends > 12 then Finish(round, "sendfail"); return end
+		if round.failSends >= C.SEND_FAILS then Finish(round, "sendfail"); return end      -- 60B-1 ruling #6
 		After(5, function() W:Pump(round) end)
 		return
 	end
+	round.failSends = 0                          -- consecutive failures only
 	E:NotePage()
 	round.nextSend = now + gap
 	round.i = i + 1
-	After(120 + gap, function()      -- watchdog: a completion callback that never fires
+	After(C.SEND_WATCHDOG + gap, function()      -- watchdog: a completion callback that never fires
 		if Live(round) and round.inflight == i then round.inflight = nil; W:Pump(round) end
 	end)
 end
@@ -477,21 +488,425 @@ local function OnSACK(d, canon)
 	round.want = S.MaskOr(round.want, set)
 end
 
--- Dispatch entry for SREQ / SOFF / SHDR / SACK / SCHK. Officer side here; the requester side (SHDR/SCHK) arrives in 60C.
+------------------------------------------------
+-- §5 requester (CDKP-061 60C-1)
+-- idle -> armed -> requested | joined -> offered -> comparing -> acked -> staging -> verifying -> committing -> idle
+-- Session memory only. Nothing here writes SavedVariables or the journal before S.Commit (I-60.1).
+------------------------------------------------
+W.nextAt = W.nextAt or 0
+W.lastSreq = W.lastSreq or 0
+local min = math.min
+
+local function L_(key, fallback)
+	local L = core.L
+	return (L and L[key]) or fallback
+end
+
+local function Say(key, fallback, ...)
+	local fmt = L_(key, fallback)
+	if select("#", ...) > 0 then fmt = fmt:format(...) end
+	CommDKP:Print(fmt)
+end
+
+local WHY = {
+	timeout = { "GSYNC_REPAIR_WHY_TIMEOUT", "timed out" },
+	check = { "GSYNC_REPAIR_WHY_CHECK", "the data check failed" },
+	sender = { "GSYNC_REPAIR_WHY_SENDER", "the sender is no longer an officer" },
+	size = { "GSYNC_REPAIR_WHY_SIZE", "too much data" },
+	chain = { "GSYNC_REPAIR_WHY_CHAIN", "your journal did not line up" },
+}
+local SNAP_JOBS = { "gsync.snap.cmp", "gsync.snap.rx", "gsync.snap.verify" }
+
+-- Back to idle. Drops the stage and every snapshot job; live tables and the journal are not touched (§8.4).
+local function Drop(r)
+	for i = 1, #SNAP_JOBS do CommDKP:Slice_Cancel(SNAP_JOBS[i]) end
+	r.gen = (r.gen or 0) + 1
+	r.state, r.rid, r.sid, r.officer, r.header, r.want, r.stage, r.reason, r.heard, r.cmp, r.recvPrinted = "idle"
+end
+
+-- Timer bound to the current generation: any Drop / transition that bumps r.gen cancels it.
+local function Later(sec, fn)
+	local r = W.req
+	local gen = r.gen
+	After(sec, function() if W.req == r and r.gen == gen then fn() end end)
+end
+
+local function Bump(r) r.gen = (r.gen or 0) + 1 end
+
+-- Failure path (§8.4, §5.3, §9.2). why: nooff | timeout | check | sender | size | chain | late | send
+function W:Fail(why)
+	local r = self.req
+	if r.state == "idle" then return end
+	local officer, reason = r.officer, r.reason
+	Drop(r)
+	local now = GetTime()
+	if why == "late" then self.nextAt = now + 60; return end              -- silent, short retry, no backoff step
+	r.fails = (r.fails or 0) + 1
+	self.nextAt = now + min(C.REQ_COOLDOWN * 2 ^ (r.fails - 1), C.REQ_BACKOFF_MAX)
+	r.lastFail = why
+	local info = WHY[why]
+	if officer and info then
+		Say("GSYNC_REPAIR_FAIL",
+			"Guild Sync: the repair from %s did not finish (%s). Your data was not changed. It will retry automatically when an officer is online.",
+			CommDKP:StripRealm(officer) or officer, L_(info[1], info[2]))
+	elseif why == "nooff" then
+		r.nooffs = (r.nooffs or 0) + 1
+		if reason == "div" and r.nooffs >= 2 and not self.waitPrinted then
+			self.waitPrinted = true
+			Say("GSYNC_REPAIR_WAIT",
+				"Guild Sync: no officer is online to repair your DKP data. It will be repaired automatically when an officer is online.")
+		end
+	end
+	Trace("snap: attempt failed (%s)", tostring(why))
+end
+
+-- Successful swap (called after S.Commit returned true).
+function W:CommitDone()
+	local r = self.req
+	Drop(r)
+	r.fails, r.nooffs, r.lastFail = 0, 0, nil
+	self.nextAt = GetTime() + C.REQ_COOLDOWN
+	self.hadDiv, self.startPrinted = false, false
+end
+
+-- The headers agree: nothing to fetch (§5.2 step 5).
+local function Equal(r)
+	local reason = r.reason
+	Drop(r)
+	r.fails, r.nooffs, r.lastFail = 0, 0, nil
+	W.nextAt = GetTime() + C.REQ_COOLDOWN
+	if reason == "empty" then W.emptyDone = true end
+end
+
+------------------------------------------------
+-- §5.1 triggers
+------------------------------------------------
+local function CurrentTablesEmpty()
+	local db = core.DB
+	local team = tostring(db and db.defaults and db.defaults.CurrentTeam or "0")
+	local h = CommDKP:GetGMTeamBucket(CommDKP_DKPHistory, team)
+	local l = CommDKP:GetGMTeamBucket(CommDKP_Loot, team)
+	return #(h or {}) == 0 and #(l or {}) == 0
+end
+
+local function OfficerEpochHeard(st)
+	if type(st.attest) == "table" then
+		for _, a in pairs(st.attest) do
+			if type(a) == "table" and type(a.e) == "number" and a.e >= 1 then return true end
+		end
+	end
+	local E = GS.Engine
+	if E and type(E.hints) == "table" then
+		for _, h in pairs(E.hints) do
+			if type(h) == "table" and h.officer and type(h.e) == "number" and h.e >= 1 then return true end
+		end
+	end
+	return false
+end
+
+local function SendReq(r)
+	local J, E = GS.Journal, GS.Engine
+	local PRM = CommDKP.PRM
+	local st = J:Get()
+	if not st or J.readOnly or (PRM and PRM.routing) then Drop(r); return end
+	local d = { q = r.rid, r = r.reason, e = st.epoch }
+	if st.div and type(st.div.by) == "string" and GS.Trust:IsOfficer(st.div.by) then d.to = Canon(st.div.by) end
+	local env = E:BuildEnvelope("SREQ", d)
+	local text = env and E:Encode(env)
+	if not text or #text > E.C.MAX_CTL or not E:SendEncoded("SREQ", text, "NORMAL") then W:Fail("send"); return end
+	W.lastSreq = GetTime()
+	r.state = "requested"
+	Bump(r)
+	Later(C.OFFER_WAIT, function() if r.state == "requested" then W:Fail("nooff") end end)
+end
+
+function W:Arm(reason)
+	local r = self.req
+	r.state, r.reason, r.rid = "armed", reason, NewId()
+	Bump(r)
+	Later(Spread(Me() .. r.rid) * C.REQ_JITTER, function() if r.state == "armed" then SendReq(r) end end)
+end
+
+local function Join(r)
+	r.state = "joined"
+	Bump(r)
+	Later(C.OFFER_WAIT, function() if r.state == "joined" then W:Fail("nooff") end end)
+end
+
+function W:CheckTrigger(src)
+	local r = self.req
+	if r.state ~= "idle" then return end
+	if not (IsInGuild and IsInGuild()) or not core.Initialized then return end
+	local J = GS.Journal
+	if not J:Ready() then return end
+	local PRM = CommDKP.PRM
+	if PRM and PRM.routing then return end
+	local st = J:Get()
+	if not st then return end
+	if st.div == nil then self.hadDiv = false end
+	local now = GetTime()
+	if now < self.nextAt or now < self.lastSreq + C.REQ_COOLDOWN then return end
+	local reason
+	if st.div ~= nil then
+		reason = "div"
+	elseif not self.emptyDone and self.officerHeard and CurrentTablesEmpty() and OfficerEpochHeard(st) then
+		reason = "empty"
+	end
+	if reason then self:Arm(reason) end
+end
+
+-- J:SetDiverged hook (deferred one frame by Journal).
+function W:OnDiverged(why, by)
+	local r = self.req
+	if not self.hadDiv then                                   -- a new episode: backoff and per-episode prints restart
+		self.hadDiv, self.startPrinted = true, false
+		r.fails, r.nooffs = 0, 0
+		self.nextAt = min(self.nextAt, self.lastSreq + C.REQ_COOLDOWN)
+	end
+	self:CheckTrigger("div")
+end
+
+-- Arms the 60 s watcher and runs the first trigger check (§5.1).
+function W:Start()
+	if self.started then return end
+	self.started = true
+	self:CheckTrigger("login")
+	local function watch()
+		if not W.started then return end
+		W:CheckTrigger("watch")
+		After(C.WATCH, watch)
+	end
+	After(C.WATCH, watch)
+end
+
+-- An officer HEAD was heard (§5.3): the first one after a `nooff` shortens the wait, never below the cooldown.
+function W:OnOfficerHeard()
+	self.officerHeard = true
+	local r = self.req
+	if r.state == "idle" and r.lastFail == "nooff" then
+		r.lastFail = nil
+		local delay = Spread(Me() .. "|hd") * C.REQ_JITTER
+		local t = max(GetTime() + delay, self.lastSreq + C.REQ_COOLDOWN)
+		if t < self.nextAt then
+			self.nextAt = t
+			After(max(0, t - GetTime()) + 0.1, function() W:CheckTrigger("officer") end)
+		end
+	end
+end
+
+-- True while a repair owns the NEED path (§5.4).
+function W:HoldNeed()
+	if self.req.state ~= "idle" then return true end
+	local ok, st = pcall(GS.Journal.Get, GS.Journal)        -- never lets a store lookup break the NEED path
+	return ok and st ~= nil and st.div ~= nil and st.div.why == "gap" or false
+end
+
+------------------------------------------------
+-- §5.2 offer / header / compare / ack
+------------------------------------------------
+local function OnOffer(r, d, canon)
+	if r.state ~= "armed" and r.state ~= "requested" and r.state ~= "joined" then return end
+	if type(d) ~= "table" or type(d.sid) ~= "string" or #d.sid > 16 or not d.sid:match("^%x+$") then return end
+	if not GS.Trust:IsOfficer(canon) then return end
+	r.officer, r.sid, r.state = canon, d.sid, "offered"
+	Bump(r)
+	Later(C.HDR_WAIT, function() if r.state == "offered" then W:Fail("timeout") end end)
+end
+
+local function CmpStep(job, deadline)
+	local r = job.state.r
+	if W.req ~= r or r.state ~= "comparing" then return true end
+	local c, h = r.cmp, r.header
+	if c.phase == "digest" then
+		if not c.asked then
+			if GS.Digest.Request(function(dg) if r.cmp == c then c.dg = dg end end, { fresh = true }) then c.asked = true end
+			return false
+		end
+		if not c.dg then return false end
+		c.phase, c.i, c.want, c.cnt = "sections", 1, {}, 0
+	end
+	while c.i <= #h.sec do
+		local sec = h.sec[c.i]
+		if not c.cur then
+			local kind, team = S.ParseId(sec.id)
+			c.kind, c.team = kind, team
+			if kind ~= "R" then
+				local _
+				_, _, c.cur = OpenSection(sec.id)
+				if not c.cur then W:Fail("check"); return true end
+				c.acc = S.NewSecAcc()
+			end
+		end
+		if c.kind == "R" then
+			if c.dg[c.team] ~= h.dg[c.team] then c.want[c.i] = true end
+		else
+			while true do
+				local row = c.cur()
+				if row == nil then break end
+				S.SecAdd(c.acc, row)
+				c.cnt = c.cnt + 1
+				if c.cnt >= C.ROWS_PER_CHECK then
+					c.cnt = 0
+					if CommDKP:Slice_Expired(deadline) then return false end
+				end
+			end
+			if S.SecFinish(c.acc) ~= sec.c then c.want[c.i] = true end
+		end
+		c.cur = nil
+		c.i = c.i + 1
+		if c.i <= #h.sec and CommDKP:Slice_Expired(deadline) then return false end
+	end
+	W:Compared(c.want)
+	return true
+end
+
+local function SendAck(r)
+	if r.state ~= "acked" then return end
+	local E = GS.Engine
+	local n = #r.header.sec
+	local skip = false
+	for i = 1, #(r.heard or {}) do                                 -- superset suppression (§5.2 step 5)
+		local set = S.MaskDecode(r.heard[i], n)
+		if set and S.MaskSuperset(set, r.want) then skip = true; break end
+	end
+	if not skip then
+		local env = E:BuildEnvelope("SACK", { sid = r.sid, w = S.MaskEncode(r.want, n) })
+		local text = env and E:Encode(env)
+		if not text or #text > E.C.MAX_CTL or not E:SendEncoded("SACK", text, "NORMAL") then W:Fail("send"); return end
+	end
+	r.state = "staging"
+	Bump(r)
+	r.stage = S.NewStage(r.header, r.want, r.officer, r.sid)
+	r.lastActive = GetTime()
+	if not W.startPrinted then
+		W.startPrinted = true
+		Say("GSYNC_REPAIR_START",
+			"Guild Sync: your DKP data is missing or does not match the guild's. It is being repaired automatically from an online officer.")
+	end
+	local function idle()                                           -- IDLE clock, paused while restricted (AC-61.7)
+		if r.state ~= "staging" then return end
+		local now = GetTime()
+		if CommDKP:IsMessagingRestricted() or (InCombatLockdown and InCombatLockdown()) then
+			r.lastActive = now
+		elseif now - r.lastActive >= C.IDLE then
+			W:Fail("timeout"); return
+		end
+		Later(10, idle)
+	end
+	Later(10, idle)
+end
+
+function W:Compared(want)
+	local r = self.req
+	if r.state ~= "comparing" then return end
+	if next(want) == nil then Equal(r); return end
+	r.want, r.state = want, "acked"
+	Bump(r)
+	Later(Spread(Me() .. r.sid) * C.SACK_JITTER, function() SendAck(r) end)
+end
+
+local function OnHeader(r, d, canon)
+	if r.state ~= "offered" or canon ~= r.officer or type(d) ~= "table" or d.sid ~= r.sid then return end
+	local st = GS.Journal:Get()
+	if not st or not S.ValidateHeader(d, st.epoch, r.sid) then W:Fail("check"); return end
+	r.header, r.state, r.cmp = d, "comparing", { phase = "digest" }
+	Bump(r)
+	CommDKP:Slice_Run("gsync.snap.cmp", GS.GM(CmpStep), { state = { r = r }, onError = function() W:Fail("check") end })
+end
+
+local function OnAck(r, d, canon)
+	if not r.sid or type(d) ~= "table" or d.sid ~= r.sid or type(d.w) ~= "string" or #d.w > 64 then return end
+	if r.state ~= "offered" and r.state ~= "comparing" and r.state ~= "acked" then return end
+	if CommDKP:IsSelf(canon) then return end
+	r.heard = r.heard or {}
+	if #r.heard < 64 then r.heard[#r.heard + 1] = d.w end
+end
+
+------------------------------------------------
+-- §7.2 / §7.3 receive, verify (drivers; the data work is in Snapshot.lua)
+------------------------------------------------
+local function Commit(r)
+	if W.req ~= r or r.state ~= "verifying" then return end
+	r.state = "committing"
+	if type(S.Commit) ~= "function" then                            -- 60D implements S.Commit(stage, header) -> true | false, why
+		Trace("snap: no commit hook; stage dropped")
+		Drop(r)
+		W.nextAt = GetTime() + C.REQ_COOLDOWN
+		return
+	end
+	local ok, res, why = pcall(S.Commit, r.stage, r.header)
+	if not ok then Trace("snap: commit error %s", tostring(res)); W:Fail("check")
+	elseif res == true then W:CommitDone()
+	else W:Fail(why or "check") end
+end
+
+local function VerifyJob(job, deadline)
+	local r = job.state.r
+	if W.req ~= r or r.state ~= "verifying" then job.state.abort = true; return true end
+	local ok, why = S.VerifyStep(r.stage, deadline)
+	if ok == nil then job.state.abort = true; W:Fail(why); return true end
+	return ok
+end
+
+local function StartVerify(r)
+	r.state = "verifying"
+	Bump(r)
+	CommDKP:Slice_Run("gsync.snap.verify", GS.GM(VerifyJob), {
+		state = { r = r },
+		onDone = function(job) if not job.state.abort then Commit(r) end end,
+		onError = function() W:Fail("check") end,
+	})
+end
+
+local function AfterRx(r)
+	if W.req ~= r or r.state ~= "staging" then return end
+	local st = r.stage
+	if st.ncomplete == st.nwant then StartVerify(r); return end
+	if st.T and st.nrecv >= st.T and st.rxHead > st.rxTail and not st.cur then W:Fail("late") end    -- my SACK was late
+end
+
+local function RxJob(job, deadline)
+	local r = job.state.r
+	if W.req ~= r or r.state ~= "staging" then return true end
+	local res, why = S.RxStep(r.stage, deadline)
+	if res == nil then W:Fail(why); return true end
+	return res
+end
+
+local function OnChunk(r, d, canon)
+	if r.state ~= "staging" or canon ~= r.officer or type(d) ~= "table" or d.sid ~= r.sid then return end
+	local res, why = S.Accept(r.stage, d, GS.Engine.C.MAX_OP_LARGE + 512)
+	if not res then W:Fail(why); return end
+	if res == "dup" then return end
+	r.lastActive = GetTime()
+	if not r.recvPrinted then
+		r.recvPrinted = true
+		local mins = max(1, ceil((r.stage.T or 1) * 2400 / 254 / 60))
+		Say("GSYNC_REPAIR_RECV", "Guild Sync: receiving repair data from %s (about %d min). You can keep playing.",
+			CommDKP:StripRealm(r.officer) or r.officer, mins)
+	end
+	if res == "queued" then
+		CommDKP:Slice_Run("gsync.snap.rx", GS.GM(RxJob), {
+			state = { r = r }, onDone = function() AfterRx(r) end, onError = function() W:Fail("check") end,
+		})
+	else
+		AfterRx(r)
+	end
+end
+
+-- Dispatch entry for SREQ / SOFF / SHDR / SACK / SCHK: officer side first, then the requester side.
 function W:On(kind, d, canon)
 	if type(canon) ~= "string" then return end
 	if kind == "SREQ" then OnSREQ(d, canon)
 	elseif kind == "SOFF" then OnSOFF(d, canon)
 	elseif kind == "SACK" then OnSACK(d, canon)
 	end
-	if self.RequesterOn then self:RequesterOn(kind, d, canon) end
-end
-
--- True while a snapshot repair owns the NEED path (§5.4). Stub: never holds (60C).
-function W:HoldNeed()
-	return false
-end
-
--- Arms the watcher and the first trigger check (§5.1). Stub: no-op (60C).
-function W:Start()
+	local r = self.req
+	if kind == "SREQ" then
+		if r.state == "armed" and not CommDKP:IsSelf(canon) and type(d) == "table" then Join(r) end
+	elseif kind == "SOFF" then OnOffer(r, d, canon)
+	elseif kind == "SHDR" then OnHeader(r, d, canon)
+	elseif kind == "SACK" then OnAck(r, d, canon)
+	elseif kind == "SCHK" then OnChunk(r, d, canon)
+	end
 end

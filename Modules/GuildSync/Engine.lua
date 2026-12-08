@@ -332,7 +332,13 @@ function E:AnnounceHead(reason)
 	local d = self:BuildHead()
 	if not d then return false end
 	Trace("gsync: HEAD (%s)", tostring(reason))
-	return self:Send("HEAD", d, "NORMAL")
+	local ok, why = self:Send("HEAD", d, "NORMAL")
+	-- AD-59 §5.3 (D-59.3): the login NEED rides the first successful login/reannounce HEAD, once per session
+	if ok and E.loginNeed and (reason == "login" or reason == "reannounce") then
+		E.loginNeed = nil
+		self:Send("NEED", { vv = HeldVV(), e = J():Get().epoch }, "NORMAL")
+	end
+	return ok, why
 end
 
 function E:ScheduleHead(reason)
@@ -507,11 +513,11 @@ end
 -- 14.6 responder election and paging
 ------------------------------------------------
 -- plan{c = their start s}, gap{c = floor}|nil, any
-local function BuildPlan(theirVV)
+local function BuildPlan(theirVV, mineVV)
 	local j = J()
 	local st = j:Get()
 	local plan, gap, any = {}, nil, false
-	for c, e in pairs(j:VV()) do
+	for c, e in pairs(mineVV or j:VV()) do
 		local from = theirVV[c] and theirVV[c].s or 0
 		if e.s > from then
 			plan[c] = from
@@ -821,20 +827,54 @@ E.H.HEAD = function(self, d, sender)
 		self.officerHeads[sender] = { at = GetTime(), vv = vv }
 	end
 	AddHint(sender, vv, d.e, officer)
-	local plan, _, any = BuildPlan(vv)
-	if any then
-		self:ConsiderServe(sender, vv)
-		if IsMeOfficer() and not self.replyTimer then          -- officer reply-HEAD, cancelled by an overheard cover
+	self.headPend[sender] = { vv = vv, officer = officer }
+	self:ScheduleHeadPass()
+end
+
+-- AD-59 §5.2: per-message bookkeeping above is synchronous; serving/reply/CheckBehind run in one coalesced pass (<= 1/s).
+E.headPend = E.headPend or {}
+
+function E:ScheduleHeadPass()
+	if self.headPassTimer then return end
+	self.headPassTimer = true
+	local wait = math.max(0, C.HEAD_PASS - (GetTime() - (self.lastHeadPass or -1000)))
+	After(wait, function() E.headPassTimer = nil; E:RunHeadPass() end)
+end
+
+function E:RunHeadPass()
+	self.lastHeadPass = GetTime()
+	local pend = self.headPend
+	self.headPend = {}
+	local j = J()
+	if j:Ready() and IsMeOfficer() then      -- members never serve on HEAD (they serve on NEED only)
+		local mine = j:VV()
+		local senders = {}
+		for who in pairs(pend) do senders[#senders + 1] = who end
+		table.sort(senders)
+		local plan, anyPlan = {}, false
+		for _, who in ipairs(senders) do
+			local h = pend[who]
+			local p, _, any = BuildPlan(h.vv, mine)
+			if any then
+				self:ConsiderServe(who, h.vv)
+				for c, from in pairs(p) do
+					if plan[c] == nil or from < plan[c] then plan[c] = from end
+				end
+				anyPlan = true
+			end
+		end
+		if anyPlan and not self.replyTimer then          -- officer reply-HEAD, cancelled by an overheard cover
 			self.replyTimer = true
 			local since = GetTime()
 			After(1 + random() * 2, function()
 				E.replyTimer = nil
-				local mine = J():VV()
+				if CommDKP:IsMessagingRestricted() then E.reannounce = true; return end
+				local mine2 = J():VV()
 				for _, h in pairs(E.officerHeads) do
 					if h.at >= since then
 						local covers = true
 						for c in pairs(plan) do
-							if (h.vv[c] and h.vv[c].s or 0) < (mine[c] and mine[c].s or 0) then covers = false; break end
+							if (h.vv[c] and h.vv[c].s or 0) < (mine2[c] and mine2[c].s or 0) then covers = false; break end
 						end
 						if covers then return end
 					end
@@ -974,6 +1014,7 @@ if CreateFrame and not E.frame then
 		if event == "PLAYER_ENTERING_WORLD" then
 			if E.started then return end
 			E.started = true
+			E.loginNeed = true
 			After(C.HEAD_LOGIN_DELAY, function() E:AnnounceHead("login") end)
 			After(C.HEAD_INTERVAL_OFFICER, OfficerTick)
 			After(60, function() if J():Ready() then J():Prune() end end)

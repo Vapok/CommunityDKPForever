@@ -796,14 +796,13 @@ function CommDKP:GetThemeColor()
 	return c;
 end
 
-function CommDKP:GetPlayerDKP(player)
-	local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), player)
-
-	if search then
-		return CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]].dkp
-	else
-		return false;
+function CommDKP:GetPlayerDKP(player)   -- AD-63 §3.2 (BR-54.1): indexed `player` lookup (D-63.1); no Table_Search
+	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
+	local row = type(player) == "string" and (CommDKP:Index_FindRow(rows, "player", player) or CommDKP:Index_FindRowCI(rows, "player", player))
+	if row then
+		return row.dkp
 	end
+	return false;
 end
 
 function CommDKP:PurgeNewState(rows, archive, limit, kind)   -- AD-56 §4.1: kind = "loot" | "dkp"

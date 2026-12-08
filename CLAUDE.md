@@ -21,7 +21,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 
 | Area | Files |
 |---|---|
-| Bootstrap | `Core.lua` (defaults, helpers, palettes/backdrops), `Modules/CoreIndex.lua` (session-only indexes/caches: guild roster cache, `ValidateSender` memo, `GetTable` realm/guild key cache, per-bucket hash indexes; `AD-55`, loads right after `Core.lua`), `init.lua` (events, slash commands, DB setup), `CommunityDKP.lua` + `.xml` (main window), `Data/TableUpgrades.lua` (SV upgrades) |
+| Bootstrap | `Core.lua` (defaults, helpers, palettes/backdrops), `Modules/CoreIndex.lua` (session-only indexes/caches: guild roster cache, `ValidateSender` memo, `GetTable` realm/guild key cache, per-bucket hash indexes; `AD-55`, loads right after `Core.lua`; also hosts the frame-free time-slice runner `Slice_*` and `GetGMTeamBucket`, `AD-56`), `init.lua` (events, slash commands, DB setup), `CommunityDKP.lua` + `.xml` (main window), `Data/TableUpgrades.lua` (SV upgrades) |
 | Shared UI | `ConfigMenuTabs.lua`, `TableFunctions.lua`, `Modules/UI/{Theme,Widgets,MinimapButton}.lua`, `Modules/{Options,SettingsPanel}.lua` |
 | Guild comms | `Modules/comm.lua` (legacy GM wire), `Modules/CommGate.lua` (defers sends in encounter lockdown), `Modules/Sync.lua` (Guild broadcast windows) |
 | DKP features | `Modules/{Bidding,BidInterface,Award,AutoAward,AdjustDKP,DKPHistory,LootHistory,LootPriceTab,ManageEntries,Standby,RaidTimer,ZeroSumBank,DKPModes,exportDKP,Validate,Repair,ClassGraph}.lua`, `Modules/Modes/` |

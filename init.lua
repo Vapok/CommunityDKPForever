@@ -2,8 +2,6 @@ local addonName, core = ...;
 local _G = _G;
 local CommDKP = core.CommDKP;
 local L = core.L;
-local waitTable = {};
-local waitFrame = nil;
 local lockouts = CreateFrame("Frame", "LockoutsFrame");
 local eventDelay = {};
 
@@ -234,40 +232,56 @@ local function HandleSlashCommands(str)
   end
 end
 
+-- AD-56 §5.3: locale strings read by the whisper filters, built once on first use (after core.DB exists).
+local WF
+local function GetWF()
+	if not WF then
+		WF = {
+			YOURBIDOF = L["YOURBIDOF"], BIDDENIEDFILTER = L["BIDDENIEDFILTER"], BIDACCEPTEDFILTER = L["BIDACCEPTEDFILTER"],
+			NOTSUBMITTEDBID = L["NOTSUBMITTEDBID"], ONLYONEROLLWARN = L["ONLYONEROLLWARN"], ROLLNOTACCEPTED = L["ROLLNOTACCEPTED"],
+			CANTCANCELROLL = L["CANTCANCELROLL"], DKPAVAILABLE = L["DKPAVAILABLE"], NOBIDINPROGRESS = L["NOBIDINPROGRESS"],
+			BIDCANCELLED = L["BIDCANCELLED"],
+			manualDenied = L["YOURBID"].." "..L["MANUALLYDENIED"],
+		}
+	end
+	return WF
+end
+
 ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER_INFORM", function(self, event, msg, ...)      -- suppresses outgoing whisper responses to limit spam
-	
+
 	if core.DB == nil then
 		return false;
 	end
 
 	if core.DB.defaults.SuppressTells then
+		local wf = GetWF()
 		if core.BidInProgress then
-			if strfind(msg, L["YOURBIDOF"]) == 1 then
+			if strfind(msg, wf.YOURBIDOF) == 1 then
 			  return true
-			elseif strfind(msg, L["BIDDENIEDFILTER"]) == 1 then
+			elseif strfind(msg, wf.BIDDENIEDFILTER) == 1 then
 			  return true
-			elseif strfind(msg, L["BIDACCEPTEDFILTER"]) == 1 then
+			elseif strfind(msg, wf.BIDACCEPTEDFILTER) == 1 then
 			  return true;
-			elseif strfind(msg, L["NOTSUBMITTEDBID"]) == 1 then
+			elseif strfind(msg, wf.NOTSUBMITTEDBID) == 1 then
 			  return true;
-			elseif strfind(msg, L["ONLYONEROLLWARN"]) == 1 then
+			elseif strfind(msg, wf.ONLYONEROLLWARN) == 1 then
 			  return true;
-			elseif strfind(msg, L["ROLLNOTACCEPTED"]) == 1 then
+			elseif strfind(msg, wf.ROLLNOTACCEPTED) == 1 then
 			  return true;
-			elseif strfind(msg, L["YOURBID"].." "..L["MANUALLYDENIED"]) == 1 then
+			elseif strfind(msg, wf.manualDenied) == 1 then
 			  return true;
-			elseif strfind(msg, L["CANTCANCELROLL"]) == 1 then
+			elseif strfind(msg, wf.CANTCANCELROLL) == 1 then
 			  return true;
 			end
 		end
-	  
+
 		if strfind(msg, "CommunityDKP: ") == 1 then
 			return true
-		elseif strfind(msg, L["DKPAVAILABLE"]) ~= nil and strfind(msg, '%[') ~= nil and strfind(msg, '%]') ~= nil then
+		elseif strfind(msg, wf.DKPAVAILABLE) ~= nil and strfind(msg, '%[') ~= nil and strfind(msg, '%]') ~= nil then
 			return true
-		elseif strfind(msg, L["NOBIDINPROGRESS"]) == 1 then
+		elseif strfind(msg, wf.NOBIDINPROGRESS) == 1 then
 			return true
-		elseif strfind(msg, L["BIDCANCELLED"]) == 1 then
+		elseif strfind(msg, wf.BIDCANCELLED) == 1 then
 			return true
 		end
 	end
@@ -292,34 +306,6 @@ ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER", function(self, event, msg, .
 	end
 end)
 
-
-function CommDKP_wait(delay, func, ...)
-	if(type(delay)~="number" or type(func)~="function") then
-		return false;
-	end
-	if(waitFrame == nil) then
-		waitFrame = CreateFrame("Frame","WaitFrame", UIParent);
-		waitFrame:SetScript("onUpdate",function (self,elapse)
-		local count = #waitTable;
-		local i = 1;
-		while(i<=count) do
-			local waitRecord = tremove(waitTable,i);
-			local d = tremove(waitRecord,1);
-			local f = tremove(waitRecord,1);
-			local p = tremove(waitRecord,1);
-			if(d>elapse) then
-			tinsert(waitTable,i,{d-elapse,f,p});
-			i = i + 1;
-			else
-			count = count - 1;
-			f(unpack(p));
-			end
-		end
-		end);
-  end
-  tinsert(waitTable,{delay,func,{...}});
-  return true;
-end
 
 local function DoInit(event, arg1)
 	-- AD-9.4: runs before anything (MonolithMigration, OnInitialize:803) can create an empty real bucket.
@@ -941,14 +927,14 @@ function CommDKP:OnInitialize(event, name)		-- This is the FIRST function to run
 		core.WorkingTable 		= CommDKP:GetTable(CommDKP_DKPTable, true); -- imports full DKP table to WorkingTable for list manipulation
 		CommDKP:RefreshPriceTable(); -- AD-25 (S1): builds + sorts; redraw skipped until the menu exists
 
+		local profilesT = CommDKP:GetTable(CommDKP_Profiles, true)   -- AD-56 §5.1: hoisted; no Table_Search
 		for i=1, #core.WorkingTable do
 			local CurPlayer = core.WorkingTable[i].player;
-			local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), CurPlayer);
 
-			if search then
+			if CurPlayer ~= nil then
 				--Set Version Info on Legacy Record First
 				-- AD-26.4.4 (BR-18.13): a real row version is never replaced by a placeholder.
-				local profile = CommDKP:GetTable(CommDKP_Profiles, true)[CurPlayer]
+				local profile = profilesT[CurPlayer]
 				local v = profile and profile.version
 				if not CommDKP:IsPlaceholderMeta("version", v) then core.WorkingTable[i].version = v
 				elseif core.WorkingTable[i].version == nil then core.WorkingTable[i].version = "Unknown" end
@@ -973,12 +959,7 @@ function CommDKP:OnInitialize(event, name)		-- This is the FIRST function to run
 
 		if CommDKP.BidTimer then CommDKP.BidTimer:SetScript("OnUpdate", nil) end
 
-		if #CommDKP:GetTable(CommDKP_Loot, true) > core.DB.defaults.HistoryLimit then
-			CommDKP:PurgeLootHistory()									-- purges Loot History entries that exceed the "HistoryLimit" option variable (oldest entries) and populates CommDKP_Archive with deleted values
-		end
-		if #CommDKP:GetTable(CommDKP_DKPHistory, true) > core.DB.defaults.DKPHistoryLimit then
-			CommDKP:PurgeDKPHistory()									-- purges DKP History entries that exceed the "DKPHistoryLimit" option variable (oldest entries) and populates CommDKP_Archive with deleted values
-		end
+		CommDKP:StartHistoryPurge()   -- AD-56 §4.2: all GM teams, time-sliced after login
 		core.DB.pendingLoot = {}
 	end
 end

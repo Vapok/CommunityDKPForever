@@ -46,6 +46,7 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp048_loot_source.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp046_spec_role_sync.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp049_bid_ack.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp050_core_indexes.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp050_core_indexes.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp051_startup_purge_validate.lua"
   ]
 }

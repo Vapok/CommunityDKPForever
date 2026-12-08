@@ -806,72 +806,175 @@ function CommDKP:GetPlayerDKP(player)
 	end
 end
 
-function CommDKP:PurgeLootHistory()     -- cleans old loot history beyond history limit to reduce native system load
-	local limit = core.DB.defaults.HistoryLimit
-
-	if #CommDKP:GetTable(CommDKP_Loot, true) > limit then
-		while #CommDKP:GetTable(CommDKP_Loot, true) > limit do
-			CommDKP:SortLootTable()
-			local path = CommDKP:GetTable(CommDKP_Loot, true)[#CommDKP:GetTable(CommDKP_Loot, true)]
-
-			if not CommDKP:GetTable(CommDKP_Archive, true)[path.player] then
-				CommDKP:GetTable(CommDKP_Archive, true)[path.player] = { dkp=path.cost, lifetime_spent=path.cost, lifetime_gained=0 }
-			else
-				CommDKP:GetTable(CommDKP_Archive, true)[path.player].dkp = CommDKP:GetTable(CommDKP_Archive, true)[path.player].dkp + path.cost
-				CommDKP:GetTable(CommDKP_Archive, true)[path.player].lifetime_spent = CommDKP:GetTable(CommDKP_Archive, true)[path.player].lifetime_spent + path.cost
-			end
-			if not CommDKP:GetTable(CommDKP_Archive, true).LootMeta or CommDKP:GetTable(CommDKP_Archive, true).LootMeta < path.date then
-				CommDKP:GetTable(CommDKP_Archive, true).LootMeta = path.date
-			end
-
-			tremove(CommDKP:GetTable(CommDKP_Loot, true), #CommDKP:GetTable(CommDKP_Loot, true))
-		end
-	end
+function CommDKP:PurgeNewState(rows, archive, limit, kind)   -- AD-56 §4.1: kind = "loot" | "dkp"
+	return { rows = rows, archive = archive, limit = limit, kind = kind, phase = "check", ci = 2,
+	         n = #rows, sorts = 0, removed = 0 }
 end
 
-function CommDKP:PurgeDKPHistory()     -- purges old entries and stores relevant data in each users CommDKP:GetTable(CommDKP_Archive, true) entry (dkp, lifetime spent, and lifetime gained) 
-	local limit = core.DB.defaults.DKPHistoryLimit
-
-	if #CommDKP:GetTable(CommDKP_DKPHistory, true) > limit then
-		while #CommDKP:GetTable(CommDKP_DKPHistory, true) > limit do
-			CommDKP:SortDKPHistoryTable()
-			local path = CommDKP:GetTable(CommDKP_DKPHistory, true)[#CommDKP:GetTable(CommDKP_DKPHistory, true)]
-
-			local players = {strsplit(",", strsub(path.players, 1, -2))}
-			local dkp = {strsplit(",", path.dkp)}
-
-			if #dkp == 1 then
-				for i=1, #players do
-					dkp[i] = tonumber(dkp[1])
-				end
-			else
-				for i=1, #dkp do
-					dkp[i] = tonumber(dkp[i])
-				end
-			end
-
-			for i=1, #players do
-				if not CommDKP:GetTable(CommDKP_Archive, true)[players[i]] then
-					if ((dkp[i] > 0 and not path.deletes) or (dkp[i] < 0 and path.deletes)) and not strfind(path.dkp, "%-%d*%.?%d+%%") then
-						CommDKP:GetTable(CommDKP_Archive, true)[players[i]] = { dkp=dkp[i], lifetime_spent=0, lifetime_gained=dkp[i] }
-					else
-						CommDKP:GetTable(CommDKP_Archive, true)[players[i]] = { dkp=dkp[i], lifetime_spent=0, lifetime_gained=0 }
-					end
-				else
-					local dkpAmount = dkp[i] or 0
-					CommDKP:GetTable(CommDKP_Archive, true)[players[i]].dkp = CommDKP:GetTable(CommDKP_Archive, true)[players[i]].dkp + dkpAmount
-					if ((dkpAmount > 0 and not path.deletes) or (dkpAmount < 0 and path.deletes)) and not strfind(path.dkp, "%-%d*%.?%d+%%") then 	--lifetime gained if dkp addition and not a delete entry, dkp decrease and IS a delete entry
-						CommDKP:GetTable(CommDKP_Archive, true)[players[i]].lifetime_gained = CommDKP:GetTable(CommDKP_Archive, true)[players[i]].lifetime_gained + path.dkp 				--or is NOT a decay
-					end
-				end
-			end
-			if not CommDKP:GetTable(CommDKP_Archive, true).DKPMeta or CommDKP:GetTable(CommDKP_Archive, true).DKPMeta < path.date then
-				CommDKP:GetTable(CommDKP_Archive, true).DKPMeta = path.date
-			end
-
-			tremove(CommDKP:GetTable(CommDKP_DKPHistory, true), #CommDKP:GetTable(CommDKP_DKPHistory, true))
+function CommDKP:PurgeArchiveLootRow(archive, r)   -- AD-56 §4.1: archive one loot row (legacy body, hoisted refs)
+	local p = r.player
+	if p ~= nil then
+		local a = archive[p]
+		if not a then
+			archive[p] = { dkp=r.cost, lifetime_spent=r.cost, lifetime_gained=0 }
+		else
+			a.dkp = a.dkp + r.cost
+			a.lifetime_spent = a.lifetime_spent + r.cost
 		end
 	end
+	if not archive.LootMeta or archive.LootMeta < r.date then archive.LootMeta = r.date end
+end
+
+function CommDKP:PurgeArchiveDKPRow(archive, r)   -- AD-56 §4.1: archive one DKP history row
+	if type(r.players) == "string" then
+		local players = {strsplit(",", strsub(r.players, 1, -2))}
+		local dkpStr = tostring(r.dkp)
+		local dkp = {strsplit(",", dkpStr)}
+		if #dkp == 1 then
+			for i=1, #players do
+				dkp[i] = tonumber(dkp[1])
+			end
+		else
+			for i=1, #dkp do
+				dkp[i] = tonumber(dkp[i])
+			end
+		end
+		local isDecay = strfind(dkpStr, "%-%d*%.?%d+%%") ~= nil
+		local deletes = r.deletes
+		for i=1, #players do
+			local name = players[i]
+			local amt = dkp[i]
+			local a = archive[name]
+			if not a then
+				if amt == nil then
+					archive[name] = { dkp=0, lifetime_spent=0, lifetime_gained=0 }
+				elseif ((amt > 0 and not deletes) or (amt < 0 and deletes)) and not isDecay then
+					archive[name] = { dkp=amt, lifetime_spent=0, lifetime_gained=amt }
+				else
+					archive[name] = { dkp=amt, lifetime_spent=0, lifetime_gained=0 }
+				end
+			else
+				local dkpAmount = amt or 0
+				a.dkp = a.dkp + dkpAmount
+				if ((dkpAmount > 0 and not deletes) or (dkpAmount < 0 and deletes)) and not isDecay then
+					a.lifetime_gained = a.lifetime_gained + dkpAmount
+				end
+			end
+		end
+	end
+	if not archive.DKPMeta or archive.DKPMeta < r.date then archive.DKPMeta = r.date end
+end
+
+function CommDKP:PurgeBucketStep(st, deadline)   -- AD-56 §4.1: returns true when the bucket is at or under its limit
+	local rows, limit = st.rows, st.limit
+	if #rows ~= st.n then   -- mutation guard: rows inserted/removed by someone else between slices
+		st.phase, st.ci, st.n = "check", 2, #rows
+	end
+	if st.phase == "check" then
+		local i, n = st.ci, st.n
+		local violated = false
+		while i <= n do
+			if rows[i-1].date < rows[i].date then violated = true; break end   -- newest-first (non-increasing) is the sorted order
+			i = i + 1
+			if i % 32 == 0 and CommDKP:Slice_Expired(deadline) then
+				st.ci = i
+				return false
+			end
+		end
+		st.ci = i
+		st.phase = violated and "sort" or "trim"
+	end
+	if st.phase == "sort" then
+		table.sort(rows, function(a, b) return a["date"] > b["date"] end)
+		st.sorts = st.sorts + 1
+		st.phase = "trim"
+	end
+	local before = st.removed
+	local archiveRow = st.kind == "loot" and CommDKP.PurgeArchiveLootRow or CommDKP.PurgeArchiveDKPRow
+	local archive = st.archive
+	local count = 0
+	while #rows > limit do
+		archiveRow(CommDKP, archive, rows[#rows])
+		rows[#rows] = nil
+		st.removed = st.removed + 1
+		st.n = #rows
+		count = count + 1
+		if count % 32 == 0 and #rows > limit and CommDKP:Slice_Expired(deadline) then break end
+	end
+	if st.removed > before then CommDKP:Index_Touch(rows) end
+	return #rows <= limit
+end
+
+function CommDKP:StartHistoryPurge()   -- AD-56 §4.2: all GM teams, current team first, time-sliced
+	local db = core.GMDB or core.DB
+	if not db or not db.defaults then return end
+	CommDKP:GetTableKeys()   -- prime the key cache first: its first (re)build bumps TableKeyRev and would abort the job on tick 1
+	local state = { rev = CommDKP:GetTableKeyRev(), ui = 1, unit = nil, teams = {},
+	                limitLoot = db.defaults.HistoryLimit, limitDKP = db.defaults.DKPHistoryLimit }
+	if IsInGuild() then
+		local cur = tostring(db.defaults.CurrentTeam or "0")
+		local others = {}
+		if type(db.teams) == "table" then
+			for k in pairs(db.teams) do
+				local ks = tostring(k)
+				if ks:sub(1, 2) ~= "__" and ks ~= cur then others[#others + 1] = ks end
+			end
+		end
+		table.sort(others)
+		state.teams[1] = cur
+		for i = 1, #others do state.teams[#state.teams + 1] = others[i] end
+	else
+		state.teams[1] = "0"   -- not in guild: single pseudo-team (sv[core.defaultTable])
+	end
+	return CommDKP:Slice_Run("purge", function(job, deadline)
+		local s = job.state
+		if CommDKP:GetTableKeyRev() ~= s.rev then return true end
+		local total = #s.teams * 2
+		while true do
+			if s.unit == nil then
+				if s.ui > total then return true end
+				if CommDKP:Slice_Expired(deadline) then return false end
+				local team = s.teams[math.ceil(s.ui / 2)]
+				local isLoot = (s.ui % 2) == 1
+				local sv = isLoot and CommDKP_Loot or CommDKP_DKPHistory
+				local limit = isLoot and s.limitLoot or s.limitDKP
+				local rows = CommDKP:GetGMTeamBucket(sv, team, false)
+				if rows and limit and #rows > limit then
+					local archive = CommDKP:GetGMTeamBucket(CommDKP_Archive, team, true)
+					if archive then
+						s.unit = CommDKP:PurgeNewState(rows, archive, limit, isLoot and "loot" or "dkp")
+					end
+				end
+				if s.unit == nil then s.ui = s.ui + 1 end
+			else
+				local ok, res = pcall(CommDKP.PurgeBucketStep, CommDKP, s.unit, deadline)
+				if not ok then
+					local h = geterrorhandler and geterrorhandler()
+					if h then h(res) end
+					res = true
+				end
+				if not res then return false end
+				s.unit = nil
+				s.ui = s.ui + 1
+			end
+		end
+	end, { state = state })
+end
+
+function CommDKP:PurgeLootHistory()     -- cleans old loot history beyond history limit (AD-56 §4.3: sync, current team)
+	local rows, archive = CommDKP:GetTable(CommDKP_Loot, true), CommDKP:GetTable(CommDKP_Archive, true)
+	local limit = core.DB.defaults.HistoryLimit
+	if #rows <= limit then return end
+	local st = CommDKP:PurgeNewState(rows, archive, limit, "loot")
+	while not CommDKP:PurgeBucketStep(st, math.huge) do end
+end
+
+function CommDKP:PurgeDKPHistory()     -- purges old DKP history into Archive entries (AD-56 §4.3: sync, current team)
+	local rows, archive = CommDKP:GetTable(CommDKP_DKPHistory, true), CommDKP:GetTable(CommDKP_Archive, true)
+	local limit = core.DB.defaults.DKPHistoryLimit
+	if #rows <= limit then return end
+	local st = CommDKP:PurgeNewState(rows, archive, limit, "dkp")
+	while not CommDKP:PurgeBucketStep(st, math.huge) do end
 end
 
 function CommDKP:FormatTime(time)

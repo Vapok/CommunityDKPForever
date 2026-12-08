@@ -100,6 +100,7 @@ function CommDKP.Sync:OnEnable()
   CommDKP.Sync:RegisterComm("CommDKPBossLoot", CommDKP.Sync:OnCommReceived())      -- broadcast current loot table
   CommDKP.Sync:RegisterComm("CommDKPBidShare", CommDKP.Sync:OnCommReceived())      -- broadcast accepted bids
   CommDKP.Sync:RegisterComm("CommDKPBidder", CommDKP.Sync:OnCommReceived())      -- Submit bids
+  CommDKP.Sync:RegisterComm("CommDKPBidAck", CommDKP.Sync:OnCommReceived())      -- AD-54: accepted-bid ack (WHISPER, auctioneer -> bidder)
   CommDKP.Sync:RegisterComm("CommDKPAllTabs", CommDKP.Sync:OnCommReceived())      -- Full table broadcast
   CommDKP.Sync:RegisterComm("CommDKPSetPrice", CommDKP.Sync:OnCommReceived())      -- Set Single Item Price
   CommDKP.Sync:RegisterComm("CommDKPCurTeam", CommDKP.Sync:OnCommReceived())      -- Sets Current Raid Team
@@ -298,6 +299,9 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
             return;
           elseif prefix == "CommDKPBossLoot" then
             CommDKP:BossLootReceived(_objReceived);
+          elseif prefix == "CommDKPBidAck" then
+            if CommDKP.BidAck then CommDKP.BidAck:OnLegacy(_objReceived, sender, distribution) end   -- AD-54
+            return;
           end 
         end
       end
@@ -327,7 +331,8 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
 
   -- D-38.15 (BR-38.89): a team auction's traffic never takes the legacy path (whose solo fallback is GUILD).
   if PRM and (((prefix == "CommDKPCommand" or prefix == "CommDKPBidShare") and core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx))
-      or (prefix == "CommDKPBidder" and core.BidInterface and PRM:IsPRMContext(core.BidInterface.cdkpCtx))) then
+      or (prefix == "CommDKPBidder" and core.BidInterface and PRM:IsPRMContext(core.BidInterface.cdkpCtx))
+      or (prefix == "CommDKPBidAck" and core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx))) then   -- AD-54
     PRM:Trace("SendData %s refused: team auction outside team routing", tostring(prefix))
     return
   end
@@ -379,6 +384,13 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
   -- serialized text, so stamp the team key for the duration of this synchronous dispatch.
   -- Cleared on every exit (early returns inside Dispatch, and errors via pcall + rethrow).
   local function Dispatch()
+  -- AD-54 D-54.2: accepted-bid ack, WHISPER to the one bidder (print-safe packet), never a broadcast.
+  if prefix == "CommDKPBidAck" then
+    if type(target) == "string" and target ~= "" then
+      CommDKP.Sync:SendCommMessage(prefix, CommDKP.Sync:ToPrintSafePacket(_compressedObj), "WHISPER", target)
+    end
+    return
+  end
   -- AD-26.5.2 (BR-18.7): own spec / role / version reach the guild, or the group when guildless. Solo + guildless: silent.
   if prefix == "CommDKPTalents" or prefix == "CommDKPRoles" or prefix == "CDKProfileSend" then
     local ch = IsInGuild() and "GUILD" or CommDKP:GetGroupCommChannel(false)
@@ -1178,6 +1190,9 @@ function CommDKP:CommandReceived(commObject, sender)
         CommDKP:Print("Bid timer extended by "..tonumber(strsub(arg1, strfind(arg1, "{")+1)).." seconds.")
       end
     elseif command == "StopBidTimer" then
+      if CommDKP.BidAck then   -- AD-54: the auctioneer ended this auction
+        CommDKP.BidAck:EndAuctionFrom(CommDKP.BidAck.CidOf(CommDKP.PRM and CommDKP.PRM:GetExecContext()), sender, "stopped")
+      end
       if CommDKP.BidTimer then
         CommDKP.BidTimer:SetScript("OnUpdate", nil)
         CommDKP.BidTimer:Hide()
@@ -1198,6 +1213,7 @@ function CommDKP:CommandReceived(commObject, sender)
         core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()  -- initiates bid window if it hasn't been created
       end
       core.BidInterface.cdkpCtx = CommDKP.PRM and CommDKP.PRM:GetExecContext() or nil   -- AD-42 §4.1: whose auction
+      if CommDKP.BidAck then CommDKP.BidAck:BeginAuction(CommDKP.BidAck.CidOf(core.BidInterface.cdkpCtx), arg1, sender) end   -- AD-54
       if core.DB.defaults.AutoOpenBid and not core.BidInterface:IsShown() then  -- toggles bid window if option is set to
         CommDKP:BidInterface_Toggle()
       end

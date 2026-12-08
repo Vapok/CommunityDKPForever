@@ -517,6 +517,21 @@ Shell.LIVE.RTIMER = { IsTimerPayload, function(obj, from)
 		ib = Number(x.ib), aw = Number(x.aw), gs = Flag(x.gs), ge = Flag(x.ge), sb = Flag(x.sb) }, from)
 end }
 
+-- AD-54 §3.3: accepted-bid ack, auctioneer -> one bidder (WHISPER). Shell checks team/active/officer; BidAck validates the rest.
+function Raid:SendBidAck(teamId, target, x)
+	if not (IsText(teamId) and IsText(target) and IsTable(x)) then return false, "args" end
+	return Wire:Send(teamId, "LIVE", { lk = "BIDACK", x = x }, "WHISPER", target)
+end
+
+local function IsBidAckPayload(x)
+	return IsTable(x) and IsText(x.k) and IsText(x.c) and IsText(x.i)
+end
+
+assert(rawget(Shell.LIVE, "BIDACK") == nil, "PRM live code already mapped: BIDACK")
+Shell.LIVE.BIDACK = { IsBidAckPayload, function(obj, from, dist)
+	if CommDKP.ApplyRemoteBidAck then CommDKP:ApplyRemoteBidAck(obj.Data, from, dist) end
+end }
+
 ------------------------------------------------
 -- AD-42 §1.2..§1.4: receive
 ------------------------------------------------

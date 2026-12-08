@@ -52,6 +52,20 @@ function CommDKP:GetUnitFullName(unit)
 end
 
 function CommDKP:NormalizeName(name)                      -- "Bank Robbers-Realm" / "Bank Robbers-" -> "Bank Robbers"
+	-- AD-55 §3.1.5: pure-function memo (session only); secret values bypass it.
+	if type(name) == "string" and not (issecretvalue ~= nil and issecretvalue(name)) then
+		local memo = core.NameNormMemo
+		if not memo then memo = {}; core.NameNormMemo = memo; core.NameNormMemoCount = 0 end
+		local hit = memo[name]
+		if hit ~= nil then return hit or nil end
+		local r = Trim(CommDKP:StripRealm(name))
+		if (core.NameNormMemoCount or 0) >= 4096 then
+			memo = {}; core.NameNormMemo = memo; core.NameNormMemoCount = 0
+		end
+		memo[name] = r or false
+		core.NameNormMemoCount = core.NameNormMemoCount + 1
+		return r
+	end
 	return Trim(CommDKP:StripRealm(name))
 end
 
@@ -74,19 +88,16 @@ function CommDKP:ResolveRosterName(name)
 	local n = CommDKP:NormalizeName(name); if not n or n == "" or not IsInGuild() then return n end
 	-- AD-15.4(c): case-insensitive (chat arguments arrive lowercased); returns the roster's casing.
 	-- A full "first last" input only matches a whole roster name ("bank robbers" -> "Bank Robbers").
-	local ln, hit = n:lower()
-	local full = n:find(" ", 1, true) ~= nil
-	for i = 1, (GetNumGuildMembers() or 0) do
-		local r = CommDKP:NormalizeName((GetGuildRosterInfo(i)))
-		if r then
-			local lr = r:lower()
-			if lr == ln or (not full and lr:match("^(%S+)") == ln) then
-				if hit and hit ~= r then return n end           -- ambiguous: two members share the first name
-				hit = r
-			end
-		end
+	-- AD-55 §4.2: answered from the session roster cache (zero GetGuildRosterInfo).
+	local R = CommDKP:GuildRoster_Get()
+	local ln = n:lower()
+	if n:find(" ", 1, true) then
+		local e = R.byLower[ln]
+		return e and e.fullName or n
 	end
-	return hit or n
+	local v = R.byFirstLower[ln]
+	if v then return v end                                       -- false = ambiguous -> n
+	return n
 end
 
 -- AD-15.1: normalized names of the current group, including the player. Never uses name-as-unit APIs.
@@ -596,21 +607,10 @@ function CommDKP:ResetPosition()
 end
 
 function CommDKP:GetGuildRank(player)
-	local name, rank, rankIndex;
-	local guildSize;
-
-	if IsInGuild() then
-		guildSize = GetNumGuildMembers();
-		for i=1, guildSize do
-			name, rank, rankIndex = GetGuildRosterInfo(i)
-			name = StripRealm(name)  -- AD-7.7.2: realm suffix is optional; nil while the roster refreshes
-			if name and name == player then
-				return rank, rankIndex;
-			end
-		end
-		return L["NOTINGUILD"];
-	end
-	return L["NOGUILD"]
+	if not IsInGuild() then return L["NOGUILD"] end
+	local e = CommDKP:GuildRoster_Get().byName[player]            -- AD-55 §4.2: raw player, as the legacy exact compare
+	if e then return e.rankName, e.rankIndex end
+	return L["NOTINGUILD"]
 end
 
 function CommDKP:GetDefaultEntity()
@@ -691,19 +691,10 @@ function CommDKP:RepairIdentityBuckets()
 end
 
 function CommDKP:GetGuildRankIndex(player)
-	local name, rank;
-	local guildSize,_,_ = GetNumGuildMembers();
-
-	if IsInGuild() then
-		for i=1, tonumber(guildSize) do
-			name,_,rank = GetGuildRosterInfo(i)
-			name = CommDKP:StripRealm(name)  -- AD-7.7.2: realm suffix is optional; nil while the roster refreshes
-			if name and CommDKP:SamePlayer(name, player) and rank then  -- AD-10.3
-				return rank+1;
-			end
-		end
-		return false;
-	end
+	if not IsInGuild() then return end
+	local e = CommDKP:GuildRoster_Get().byName[CommDKP:NormalizeName(player) or ""]   -- AD-55 §4.2 (AD-10.3)
+	if e and e.rankIndex then return e.rankIndex + 1 end
+	return false
 end
 
 -- AD-7.2: IsGuildLeader() first (independent of the roster); rank-index scan only as a fallback.
@@ -1594,6 +1585,7 @@ end
 -- when the window is built / opened. opts.noTalentSend = true skips the debounced talents/roles send (login default
 -- only: the startup SendTalentsAndRole follows it).
 function CommDKP:SetCurrentTeam(index, opts)
+	CommDKP:InvalidateTableKeys("team"); CommDKP:Index_Touch(nil)    -- AD-55 §3.3.3
 	CommDKP:GetTable(CommDKP_DB, false)["defaults"]["CurrentTeam"] = tostring(index);
 	local ui = CommDKP.UIConfig
 	if ui then
@@ -1727,16 +1719,13 @@ function CommDKP:SendTalentsAndRole(opts)
 		cur[me] = profile;
 		for _, team in ipairs(CommDKP:GetTeamIndexList()) do
 			local rows = CommDKP:GetTable(CommDKP_DKPTable, true, team)
-			for i = 1, #rows do
-				local row = rows[i]
-				if type(row) == "table" and row.player == me then
-					row.version = core.SemVer
-					local profs = CommDKP:GetTable(CommDKP_Profiles, true, team)
-					if type(profs[me]) ~= "table" then profs[me] = CommDKP:GetDefaultEntity() end
-					profs[me].player = me
-					profs[me].version = core.SemVer
-					break
-				end
+			local row = CommDKP:Index_FindRow(rows, "player", me)         -- AD-55 §4.3
+			if row then
+				row.version = core.SemVer
+				local profs = CommDKP:GetTable(CommDKP_Profiles, true, team)
+				if type(profs[me]) ~= "table" then profs[me] = CommDKP:GetDefaultEntity() end
+				profs[me].player = me
+				profs[me].version = core.SemVer
 			end
 		end
 
@@ -1773,9 +1762,8 @@ function CommDKP:SendTalentsAndRole(opts)
 			local _, myClass = UnitClass("player")
 			for _, teamIndex in ipairs(CommDKP:GetTeamIndexList()) do
 				local rows = CommDKP:GetTable(CommDKP_DKPTable, true, teamIndex)
-				local hit = CommDKP:Table_Search(rows, me, "player")
-				if hit then
-					local row = rows[hit[1][1]]
+				local row = CommDKP:Index_FindRowCI(rows, "player", me)       -- AD-55 §4.3
+				if row then
 					local role = CommDKP:ResolveRoleForClassAndSpec(row.class or myClass, talRole)
 					row.spec, row.role = talBuild, role
 					local profs = CommDKP:GetTable(CommDKP_Profiles, true, teamIndex)
@@ -1885,27 +1873,24 @@ function CommDKP:ApplyReportedPlayerMeta(name, meta, extraTeams)
 	local hit, teamsMatched = false, 0
 	for _, team in ipairs(CommDKP:GetTeamIndexList(extraTeams)) do
 		local rows = CommDKP:GetTable(CommDKP_DKPTable, true, team)
-		for i = 1, #rows do
-			local row = rows[i]
-			if type(row) == "table" and row.player == name then
-				hit = true
-				teamsMatched = teamsMatched + 1                          -- AD-30.1.5: one per team (break below)
-				if class and (row.class == nil or row.class == "None" or row.class == "NONE") then row.class = class end
-				if spec then row.spec = spec end
-				if roleDat then
-					local r = CommDKP:ResolveRoleForClassAndSpec(row.class or class, roleDat)
-					if not CommDKP:IsPlaceholderMeta("role", r) then row.role = r end
-				end
-				if version then row.version = version end
-				local profs = CommDKP:GetTable(CommDKP_Profiles, true, team)
-				if type(profs[name]) ~= "table" then profs[name] = CommDKP:GetDefaultEntity() end
-				local p = profs[name]; p.player = name
-				if spec then p.spec = row.spec end
-				if roleDat and row.role then p.role = row.role end
-				if version then p.version = version end
-				if class and (p.class == nil or p.class == "None" or p.class == "NONE") then p.class = class end
-				break
+		local row = CommDKP:Index_FindRow(rows, "player", name)          -- AD-55 §4.3
+		if row then
+			hit = true
+			teamsMatched = teamsMatched + 1                              -- AD-30.1.5: one per team
+			if class and (row.class == nil or row.class == "None" or row.class == "NONE") then row.class = class end
+			if spec then row.spec = spec end
+			if roleDat then
+				local r = CommDKP:ResolveRoleForClassAndSpec(row.class or class, roleDat)
+				if not CommDKP:IsPlaceholderMeta("role", r) then row.role = r end
 			end
+			if version then row.version = version end
+			local profs = CommDKP:GetTable(CommDKP_Profiles, true, team)
+			if type(profs[name]) ~= "table" then profs[name] = CommDKP:GetDefaultEntity() end
+			local p = profs[name]; p.player = name
+			if spec then p.spec = row.spec end
+			if roleDat and row.role then p.role = row.role end
+			if version then p.version = version end
+			if class and (p.class == nil or p.class == "None" or p.class == "NONE") then p.class = class end
 		end
 	end
 	CommDKP:CachePlayerMeta(name, { spec = spec, roleData = roleDat, version = version, class = class })
@@ -2038,22 +2023,59 @@ end
 
 -- AD-26.2.6 (F1/F2): sorted, de-duplicated string team keys: DB teams + extraTeams keys + current team. Never empty.
 function CommDKP:GetTeamIndexList(extraTeams)
-	local seen, list = {}, {}
+	-- AD-55 §4.3: cached in core.TeamListCache; the returned list is shared and READ-ONLY.
 	local db = CommDKP:GetTable(CommDKP_DB, false)
-	if type(db) == "table" and type(db.teams) == "table" then
-		for k in pairs(db.teams) do
-			local s = tostring(k); if not seen[s] then seen[s] = true; list[#list + 1] = s end
+	local teams = type(db) == "table" and type(db.teams) == "table" and db.teams or nil
+	local cur = tostring(CommDKP:GetCurrentTeamIndex())
+	local cache = core.TeamListCache
+	local valid = false
+	if cache and cache.teamsRef == teams and cache.cur == cur then
+		valid = true
+		if teams then
+			local c = 0
+			for k in pairs(teams) do
+				if not (type(k) == "string" and k:sub(1, 2) == "__") then
+					c = c + 1
+					local s = type(k) == "string" and k or tostring(k)
+					if not cache.set[s] then valid = false; break end
+				end
+			end
+			if valid and c ~= cache.count then valid = false end
+		elseif cache.count ~= 0 then
+			valid = false
 		end
+	end
+	if not valid then
+		local set, list, count = {}, {}, 0
+		if teams then
+			for k in pairs(teams) do
+				if not (type(k) == "string" and k:sub(1, 2) == "__") then
+					count = count + 1
+					local s = tostring(k); if not set[s] then set[s] = true; list[#list + 1] = s end
+				end
+			end
+		end
+		if not set[cur] then set[cur] = true; list[#list + 1] = cur end
+		table.sort(list)
+		cache = { teamsRef = teams, cur = cur, count = count, set = set, list = list }
+		core.TeamListCache = cache
 	end
 	if type(extraTeams) == "table" then
+		local missing = false
 		for k in pairs(extraTeams) do
-			local s = tostring(k); if not seen[s] then seen[s] = true; list[#list + 1] = s end
+			if not cache.set[tostring(k)] then missing = true; break end
+		end
+		if missing then                                              -- fresh, uncached list (legacy algorithm)
+			local seen, list = {}, {}
+			for _, s in ipairs(cache.list) do seen[s] = true; list[#list + 1] = s end
+			for k in pairs(extraTeams) do
+				local s = tostring(k); if not seen[s] then seen[s] = true; list[#list + 1] = s end
+			end
+			table.sort(list)
+			return list
 		end
 	end
-	local cur = tostring(CommDKP:GetCurrentTeamIndex())
-	if not seen[cur] then seen[cur] = true; list[#list + 1] = cur end
-	table.sort(list)
-	return list
+	return cache.list
 end
 
 -- AD-26.2.7 (BR-18.8): true once the player's "First Last" name is known (never send under a bare first name).
@@ -2071,18 +2093,14 @@ function CommDKP:ResolveSenderName(sender, claimedName)
 		if first then
 			local lc = (first .. " " .. second):lower()
 			if type(IsInGuild) == "function" and IsInGuild() and type(GetNumGuildMembers) == "function" then
-				for i = 1, (GetNumGuildMembers() or 0) do
-					local r = CommDKP:NormalizeName((GetGuildRosterInfo(i)))
-					if type(r) == "string" and r:lower() == lc then return r end
-				end
+				local e = CommDKP:GuildRoster_Get().byLower[lc]               -- AD-55 §4.3
+				if e then return e.fullName end
 			end
 			for _, team in ipairs(CommDKP:GetTeamIndexList()) do
 				local rows = CommDKP:GetTable(CommDKP_DKPTable, true, team)
 				if type(rows) == "table" then
-					for i = 1, #rows do
-						local p = type(rows[i]) == "table" and rows[i].player
-						if type(p) == "string" and p:lower() == lc then return p end
-					end
+					local r = CommDKP:Index_FindRowCI(rows, "player", lc)
+					if r then return r.player end
 				end
 			end
 		end
@@ -2109,15 +2127,11 @@ function CommDKP:ResolveSenderName(sender, claimedName)
 		for _, team in ipairs(CommDKP:GetTeamIndexList()) do
 			local rows = CommDKP:GetTable(CommDKP_DKPTable, true, team)
 			if type(rows) == "table" then
-				for i = 1, #rows do
-					local p = type(rows[i]) == "table" and rows[i].player
-					if type(p) == "string" and p:find(" ", 1, true) and p ~= found then
-						local fw = p:match("^(%S+)")
-						if fw and fw:lower() == ln then
-							if found then return n end                  -- ambiguous: two distinct full names
-							found = p
-						end
-					end
+				local v = CommDKP:Index_FirstNameOwner(rows, ln)              -- AD-55 §4.3
+				if v == false then return n end                          -- ambiguous: two distinct full names
+				if v then
+					if found and found ~= v then return n end
+					found = v
 				end
 			end
 		end
@@ -2292,8 +2306,39 @@ end
 -- if the result is 1 level deeper, it would be CommDKP:GetTable(CommDKP_DKPTable, true)[search[1][1]][search[1][2]][search[1][3]].  CommDKP:GetTable(CommDKP_DKPTable, true)[search[2][1]][search[2][2]][search[2][3]] would locate the second return, if there is one.
 -- use to search for players in SavedVariables. Only two possible returns is the table or false.
 -------------------------------------
-function CommDKP:Table_Search(tar, val, field, limit)
-	local value = string.upper(tostring(val));
+function CommDKP:Table_Search(tar, val, field, limit)   -- AD-55 §4.1: one string.upper per call, case-insensitive pattern match
+	local needle = tostring(val)
+	local value = string.upper(needle)
+	local vlen = #value
+	local nval = tonumber(needle)
+	local addrLike = value:find("^%u+: ") ~= nil
+	local parts = {}
+	for i = 1, #needle do
+		local b = string.byte(needle, i)
+		local c = string.char(b)
+		if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) then
+			parts[i] = "[" .. string.lower(c) .. string.upper(c) .. "]"
+		elseif c:find("^[%^%$%(%)%%%.%[%]%*%+%-%?]$") then
+			parts[i] = "%" .. c
+		else
+			parts[i] = c
+		end
+	end
+	local pat = "^" .. table.concat(parts) .. "$"
+	local function Match(v)
+		local tv = type(v)
+		if tv == "string" then
+			return #v == vlen and (v == needle or v == value or v:find(pat) ~= nil)
+		elseif tv == "number" then
+			if (nval ~= nil and v == nval) or v ~= v or v == math.huge or v == -math.huge then
+				return tostring(v):find(pat) ~= nil
+			end
+			return false
+		elseif tv == "boolean" then
+			return (v and "TRUE" or "FALSE") == value
+		end
+		return addrLike and string.upper(tostring(v)) == value
+	end
 	local location = {}
 	local tableLimit = limit or -1;
 	for k,v in pairs(tar) do
@@ -2306,71 +2351,35 @@ function CommDKP:Table_Search(tar, val, field, limit)
 						if(type(v) == "table") then
 							local temp3 = k
 							for k,v in pairs(v) do
-								if string.upper(tostring(v)) == value then
-									if field then
-										if k == field then
-											tinsert(location, {temp1, temp2, temp3, k} )
-											if tableLimit ~= -1 and #location >= tableLimit then
-												return location;
-											end;
-										end
-									else
-										tinsert(location, {temp1, temp2, temp3, k} )
-										if tableLimit ~= -1 and #location >= tableLimit then
-											return location;
-										end;
-									end
-								end;
-							end
-						end
-						if string.upper(tostring(v)) == value then
-							if field then
-								if k == field then
-									tinsert(location, {temp1, temp2, k} )
+								if (not field or k == field) and Match(v) then
+									tinsert(location, {temp1, temp2, temp3, k} )
 									if tableLimit ~= -1 and #location >= tableLimit then
 										return location;
 									end;
-								end
-							else
-								tinsert(location, {temp1, temp2, k} )
-								if tableLimit ~= -1 and #location >= tableLimit then
-									return location;
 								end;
 							end
-						end;
-					end
-				end
-				if string.upper(tostring(v)) == value then
-					if field then
-						if k == field then
-							tinsert(location, {temp1, k} )
+						end
+						if (not field or k == field) and Match(v) then
+							tinsert(location, {temp1, temp2, k} )
 							if tableLimit ~= -1 and #location >= tableLimit then
 								return location;
 							end;
-						end
-					else
-						tinsert(location, {temp1, k} )
-						if tableLimit ~= -1 and #location >= tableLimit then
-							return location;
 						end;
 					end
-				end;
-			end
-		end
-		if string.upper(tostring(v)) == value then
-			if field then
-				if k == field then
-					tinsert(location, k)
+				end
+				if (not field or k == field) and Match(v) then
+					tinsert(location, {temp1, k} )
 					if tableLimit ~= -1 and #location >= tableLimit then
 						return location;
 					end;
-				end
-			else
-				tinsert(location, k)
-				if tableLimit ~= -1 and #location >= tableLimit then
-					return location;
 				end;
 			end
+		end
+		if (not field or k == field) and Match(v) then
+			tinsert(location, k)
+			if tableLimit ~= -1 and #location >= tableLimit then
+				return location;
+			end;
 		end;
 	end
 	if (#location > 0) then

@@ -663,3 +663,169 @@ function S.VerifyStep(stage, deadline)
 	if CommDKP:IsMessagingRestricted() then return false end
 	return true
 end
+
+-------------------------------------------------
+-- 8. Commit (AD-60 §8, chunk 60D): one tick, plain assignments only (I-60.2). Any failure before the first
+-- assignment leaves live data and journal byte-identical (I-60.1).
+-------------------------------------------------
+local BUCKET_SV = {
+	R = function() return CommDKP_DKPTable end, H = function() return CommDKP_DKPHistory end,
+	L = function() return CommDKP_Loot end, A = function() return CommDKP_Archive end,
+	M = function() return CommDKP_MinBids end, X = function() return CommDKP_MaxBids end,
+}
+
+local function ParentOf(sv)
+	if type(sv) ~= "table" then return nil end
+	local realm, guild = CommDKP:GetTableKeys()
+	if not (realm and guild) then return nil end
+	local r = sv[realm]
+	if r == nil then r = {}; sv[realm] = r end
+	if type(r) ~= "table" then return nil end
+	local g = r[guild]
+	if g == nil then g = {}; r[guild] = g end
+	if type(g) ~= "table" then return nil end
+	return g
+end
+
+local function MapOf(rows)
+	local m = {}
+	for i = 1, #rows do
+		local row = rows[i]
+		if type(row) == "table" and row.k ~= nil then m[row.k] = row.v end
+	end
+	return m
+end
+
+local function SnapSay(key, fallback, ...)
+	local L = core.L
+	local fmt = (L and rawget(L, key)) or fallback
+	if select("#", ...) > 0 then fmt = fmt:format(...) end
+	CommDKP:Print(fmt)
+end
+
+-- gsync.snap.gc: drop quarantined / below-floor ops covered by the adopted cut, 200 per tick.
+local function StartGC(plan)
+	local J = GS.Journal
+	local st = J:Get()
+	if not st then return end
+	local keys = {}
+	for key in pairs(st.q) do
+		local c, sq = tostring(key):match("^(.-)" .. SEP .. "(%d+)$")
+		if c and plan.gc[c] and (plan.forked[c] or tonumber(sq) <= plan.gc[c]) then keys[#keys + 1] = { c, tonumber(sq) } end
+	end
+	for c, top in pairs(plan.gc) do
+		local ch = st.log[c]
+		local fl = st.floor[c]
+		local lim = type(fl) == "table" and type(fl.s) == "number" and fl.s or top
+		if type(ch) == "table" and not plan.forked[c] then
+			for sq in pairs(ch) do
+				if type(sq) == "number" and sq <= lim then keys[#keys + 1] = { c, sq } end
+			end
+		end
+	end
+	if #keys == 0 then return end
+	local i = 1
+	CommDKP:Slice_Run("gsync.snap.gc", GS.GM(function(job, deadline)
+		local st2 = J:Get()
+		if not st2 then return true end
+		local n = 0
+		while i <= #keys do
+			local c, sq = keys[i][1], keys[i][2]
+			local ch = st2.log[c]
+			if type(ch) == "table" then ch[sq] = nil end
+			st2.q[c .. SEP .. sq] = nil
+			i = i + 1
+			n = n + 1
+			if n >= 200 or CommDKP:Slice_Expired(deadline) then return i > #keys end
+		end
+		return true
+	end), {})
+end
+
+-- -> true | false, why
+function S.Commit(stage, header)
+	local J, A = GS.Journal, GS.Adapter
+	local st = J:Get()
+	if type(stage) ~= "table" or type(header) ~= "table" or not st or J.readOnly or not A then return false, "check" end
+	-- Prepare (no writes)
+	local plan, err = J:PlanCut(header)
+	if not plan then return false, err or "chain" end
+	local wanted, parents = {}, {}
+	for i = 1, #header.sec do
+		local sx = stage.secs[i]
+		if sx then
+			wanted[#wanted + 1] = sx
+			local mk = BUCKET_SV[sx.kind]
+			if mk and not parents[sx.kind] then
+				local par = ParentOf(mk())
+				if not par then return false, "check" end
+				parents[sx.kind] = par
+			end
+		end
+	end
+	-- Assign
+	local olds = {}
+	for c, f in pairs(plan.floor) do st.floor[c] = f end
+	for c, v in pairs(plan.vv) do st.vv[c] = v end
+	for c in pairs(plan.forked) do st.log[c] = {} end
+	if type(header.e) == "number" and header.e > (st.epoch or 0) then st.epoch = header.e end
+	if type(header.L) == "number" and header.L > (st.lamport or 0) then st.lamport = header.L end
+	st.applied = { o = {}, i = {} }
+	local gRow
+	for k = 1, #wanted do
+		local sx = wanted[k]
+		if sx.kind == "W" then
+			st.lww = MapOf(sx.rows)
+		elseif sx.kind == "G" then
+			gRow = sx.rows[1]
+		else
+			local par = parents[sx.kind]
+			local old = par[sx.team]
+			if old ~= nil then olds[#olds + 1] = old end
+			if S.MAP_KIND[sx.kind] then par[sx.team] = MapOf(sx.rows) else par[sx.team] = sx.rows end
+		end
+	end
+	st.div = nil
+	-- After assign
+	local dirty = A.dirty
+	if type(dirty) ~= "table" then dirty = {}; A.dirty = dirty end
+	if gRow then
+		local P = GS.Apply
+		local ctx = { dirty = dirty, B = {}, rev = CommDKP:GetTableKeyRev() }
+		local Copy = J.Copy
+		local function run(fn, x)
+			xpcall(fn, function(m) return m end, P, ctx, x, {})
+		end
+		local modes = Copy(gRow.modes) or {}
+		local live = core.DB and core.DB.modes
+		if live and live.ZeroSumBank ~= nil then modes.ZeroSumBank = Copy(live.ZeroSumBank) end
+		run(P.SET_MODES, { d = { modes, Copy(gRow.DKPBonus) or {}, Copy(gRow.raiders) or {} } })
+		run(P.SET_MIN, { d = { Copy(gRow.minSlots) or {}, {} } })
+		run(P.SET_MAX, { d = { Copy(gRow.maxSlots) or {}, {} } })
+		run(P.TEAMS, { tl = Copy(gRow.teams) or {} })
+	end
+	for i = 1, #olds do CommDKP:Index_Touch(olds[i]) end
+	CommDKP:InvalidateTableKeys("snapshot")
+	if GS.Digest and GS.Digest.InvalidateAll then GS.Digest.InvalidateAll() end
+	if A.ResetDedupe then A:ResetDedupe() end
+	A.writeSeq = (A.writeSeq or 0) + 1
+	dirty.roster, dirty.classGraph, dirty.dkpHist, dirty.loot, dirty.pip = true, true, true, true, true
+	StartGC(plan)
+	SnapSay("GSYNC_REPAIR_DONE", "Guild Sync: your DKP data was repaired from %s.",
+		CommDKP:StripRealm(stage.officer) or tostring(stage.officer))
+	-- Replay (BR-61.6), then ONE refresh (I-60.8), then resume the tail path
+	local function After()
+		local E = GS.Engine
+		if E then
+			if E.AnnounceHead then pcall(E.AnnounceHead, E, "repaired") end
+			if E.CheckBehind then pcall(E.CheckBehind, E) end
+		end
+	end
+	if #plan.R > 0 then
+		A:ApplyVerified(plan.R, { replay = true, onDone = After })
+	else
+		A:FlushRefresh("snapshot")
+		After()
+	end
+	return true
+end

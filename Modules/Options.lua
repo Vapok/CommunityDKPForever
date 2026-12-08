@@ -1540,9 +1540,6 @@ function CommDKP:Options()
         CommDKP:RefreshPriceTable(true)
         CommDKP:FilterDKPTable(core.currentSort, "reset")
         CommDKP:StatusVerify_Update()
-        if IsInGuild() and core.Initialized then
-          CommDKP:SendSeedData()
-        end
       end,
       timeout = 0,
       whileDead = true,

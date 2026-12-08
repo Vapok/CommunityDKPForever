@@ -286,7 +286,6 @@ function CommDKP_BroadcastFull_Init()
 			if core.Broadcast.mergeCheckbox:GetChecked() == true then
 				CommDKP.Sync:SendData("CommDKPMerge", tempTable)
 				CommDKP_SyncDeleted()
-				if IsInGuild() and CommDKP.SendSeedData then CommDKP:SendSeedData() end
 				core.Broadcast:Hide()
 				CommDKP_BroadcastFull_Status()
 			elseif core.Broadcast.fullCheckbox:GetChecked() == true then
@@ -297,7 +296,6 @@ function CommDKP_BroadcastFull_Init()
 					OnAccept = function()
 						if RefusedInCommunityTeam() then return end
 						CommDKP.Sync:SendData("CommDKPAllTabs", tempTable)
-						if IsInGuild() and CommDKP.SendSeedData then CommDKP:SendSeedData() end
 						core.Broadcast:Hide()
 						CommDKP:GetTable(CommDKP_DKPHistory, true).seed = 0
 						CommDKP:GetTable(CommDKP_Loot, true).seed = 0

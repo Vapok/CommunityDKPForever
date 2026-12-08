@@ -134,6 +134,8 @@ local CurrItemForBid, CurrItemIcon;
 -- When bid received it will be broadcasted and handled with Bids_Set(). If bid broadcasting is off, window will be reduced in size and scrollframe removed.
 
 function CommDKP:LootTable_Set(lootList)
+  -- AD-57 §3.9: same reference is a no-op. No content comparison: callers pass a fresh table that fills asynchronously.
+  if lootList == lootTable then return end
   lootTable = lootList
 end
 

@@ -346,77 +346,14 @@ local function DoGuildUpdate()
 			CommDKP:Print(L["VERSION"].." "..core.SemVer..", "..L["CREATEDMAINTAIN"].." Vapok (WoW: Forever Edition)");
 			CommDKP:Print(L["LOADED"].." "..#CommDKP:GetTable(CommDKP_DKPTable, true).." "..L["PLAYERRECORDS"]..", "..#CommDKP:GetTable(CommDKP_Loot, true).." "..L["LOOTHISTRECORDS"].." "..#CommDKP:GetTable(CommDKP_DKPHistory, true).." "..L["DKPHISTRECORDS"]..".");
 			CommDKP:Print(L["USE"].." /dkp ? "..L["SUBMITBUGS"].." @ https://github.com/Vapok/CommunityDKPForever/issues");
-			CommDKP.Sync:SendData("CommDKPBuild", tostring(core.BuildNumber)) -- broadcasts build number to guild to check if a newer version is available
 			CommDKP:SendTalentsAndRole()
-
-			-- send seed for every team in guild
-			-- this basically sends index of latest entry in loot and DKP tables to everyone online in guild,
-			-- if they have this entry it does nothing since they are up to date, if they dont it changes seed in those tables to the index being sent
-			CommDKP:SendSeedData();
 		end
 		C_Timer.After(3, function() RunGuildStartup(0) end)
 	end
 end
 
-function CommDKP:SendSeedData()
-
-	local latestIndexForTeam = {}
-	local _teams = CommDKP:GetGuildTeamList();
-	local _numberOfTeams = CommDKP:tablelength(_teams);
-
-	for i=1, _numberOfTeams do
-
-		latestIndexForTeam[tostring(_teams[i][1])] = {}
-
-		if 	#CommDKP:GetTable(CommDKP_DKPHistory, true, tostring(_teams[i][1])) > 0 and type(CommDKP:GetTable(CommDKP_DKPHistory, true, tostring(_teams[i][1]))[1]) == "table" and type(CommDKP:GetTable(CommDKP_DKPHistory, true, tostring(_teams[i][1]))[1].index) == "string" and strfind(CommDKP:GetTable(CommDKP_DKPHistory, true, tostring(_teams[i][1]))[1].index, "-") then   -- AD-36.4.1 (BR-28.11, CM-24)
-			local off1,date1 = strsplit("-", CommDKP:GetTable(CommDKP_DKPHistory, true, tostring(_teams[i][1]))[1].index)
-			if CommDKP:ValidateSender(off1) then
-				latestIndexForTeam[tostring(_teams[i][1])]["DKPHistory"] = CommDKP:GetTable(CommDKP_DKPHistory, true, tostring(_teams[i][1]))[1].index
-			else
-				latestIndexForTeam[tostring(_teams[i][1])]["DKPHistory"] = "start"
-			end
-		else
-			latestIndexForTeam[tostring(_teams[i][1])]["DKPHistory"] = "start"
-		end
-		
-		if #CommDKP:GetTable(CommDKP_Loot, true, tostring(_teams[i][1])) > 0 and type(CommDKP:GetTable(CommDKP_Loot, true, tostring(_teams[i][1]))[1]) == "table" and type(CommDKP:GetTable(CommDKP_Loot, true, tostring(_teams[i][1]))[1].index) == "string" and strfind(CommDKP:GetTable(CommDKP_Loot, true, tostring(_teams[i][1]))[1].index, "-") then   -- AD-36.4.1 (BR-28.11, CM-24)
-			local off2,date2 = strsplit("-", CommDKP:GetTable(CommDKP_Loot, true, tostring(_teams[i][1]))[1].index)
-			if CommDKP:ValidateSender(off2) then
-				latestIndexForTeam[tostring(_teams[i][1])]["Loot"] = CommDKP:GetTable(CommDKP_Loot, true, tostring(_teams[i][1]))[1].index
-			else
-				latestIndexForTeam[tostring(_teams[i][1])]["Loot"] = "start"
-			end
-		else
-			latestIndexForTeam[tostring(_teams[i][1])]["Loot"] = "start"
-		end
-	end
-
-	--[[ 
-		latestIndexForTeam = {
-			["0"] = {
-				["Loot"] = "name-date",
-				["DKPHistory"] = "name-date"
-			},
-			["1"] = {
-				["Loot"] = "start",
-				["DKPHistory"] = "start"
-			}
-		}
-	--]]
-
-	CommDKP.Sync:SendData("CommDKPSeed", latestIndexForTeam) -- requests role and spec data and sends current seeds (index of newest DKP and Loot entries)
-
-end
-
--- AD-37.4.7: the seed is GM only. The whole payload is built from routed tables, so the entire call runs under GM.
-local SendSeedDataBody = CommDKP.SendSeedData
-CommDKP.SendSeedData = function(self)
-	if CommDKP.PRM and CommDKP.PRM.routing then return CommDKP.PRM:RunGM(CommDKP.SendSeedData, CommDKP) end
-	return SendSeedDataBody(self)
-end
-
 -- AD-36.5.6 (CDKP-028, BR-28.17 / Vapok ruling 4): once per login, a character that is a roster row of EXACTLY ONE team
--- is put on that team; 0 or 2+ teams: unchanged. Sends nothing (the startup SendTalentsAndRole / SendSeedData follow)
+-- is put on that team; 0 or 2+ teams: unchanged. Sends nothing (the startup SendTalentsAndRole follows)
 -- and never errors (SetCurrentTeam's UI-less path). .player rows are realm-less "First Last" (AD-9 / AD-10.3);
 -- SamePlayer normalizes both sides. A bare first name is retried (2 s x 15, the BR-18.8 budget), never guessed.
 function CommDKP:ApplyLoginTeamDefault(tries)
@@ -740,7 +677,15 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 				local res = LS and LS:ForOpenLoot()
 				local name = res and res.primary or (L["LOOT_SOURCE_UNKNOWN"] or "Unknown source")
 				lootTable.boss = name
-				if #lootTable > 0 then CommDKP:SetLootSource(name) end
+				-- AD-57 §3.9 (BR-55.5): nothing to announce -> no send, no item loads, no LootTable_Set
+				if #lootTable == 0 then return end
+				-- AD-57 §3.9: re-opening the same corpse with the same items inside 300 s is not re-sent (session only)
+				local sig = tostring(name or "") .. "\31" .. table.concat(lootTable, "\31")
+				local now = GetTime()
+				if sig == core.LastBossLootSig and (now - (core.LastBossLootAt or 0)) < 300 then return end
+				core.LastBossLootSig = sig
+				core.LastBossLootAt = now
+				CommDKP:SetLootSource(name)
 				CommDKP.Sync:SendData("CommDKPBossLoot", lootTable)
 
 				for i=1, #lootTable do

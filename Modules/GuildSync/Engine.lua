@@ -21,7 +21,7 @@ E.C = {
 	HEAD_LOGIN_DELAY = 8, HEAD_DEBOUNCE = 5, HEAD_INTERVAL_OFFICER = 300,
 	WINDOW = 4, NEED_SPREAD = 3, NEED_RETRIES = 2, PAGE_WAIT = 10,
 	NEED_COOLDOWN = 30, MAX_NEEDS = 80, MAX_HINTS = 64,
-	REFILL_BYTES = 254, MAX_PAGE = 2400, MAX_OP = 2000, MAX_CTL = 254, MAX_INBOUND = 65536,
+	REFILL_BYTES = 254, MAX_PAGE = 2400, MAX_OP = 2000, MAX_OP_LARGE = 24000, MAX_CTL = 254, MAX_INBOUND = 65536,
 	PAGE_BUDGET = 48, PAGE_BUDGET_WINDOW = 300,
 	CP_DELAY = 60, CP_INTERVAL = 600,
 	HEARD_SECONDS = 600, SYNC_SECONDS = 15,
@@ -35,7 +35,7 @@ local C = E.C
 local ENVELOPE_VERSION = 1
 
 E.DROP = { HEAD = true, NEED = true, BATCH = true, CP = true }     -- OP is never dropped (CommGate defers it)
-E.PRIO = { HEAD = "NORMAL", NEED = "NORMAL", OP = "NORMAL", BATCH = "BULK", CP = "BULK" }
+E.PRIO = { HEAD = "NORMAL", META = "NORMAL", NEED = "NORMAL", OP = "NORMAL", BATCH = "BULK", CP = "BULK" }
 E.peers = E.peers or {}
 E.hints = E.hints or {}
 E.reannounce = false
@@ -177,8 +177,16 @@ function E:OnReceive(prefix, msg, dist, sender)
 	local d = env.d
 	if k == "HEAD" and type(d) == "table" then
 		E.peers[canon] = { at = GetTime(), b = d.b }
+		-- AD-57 §3.8: out-of-date notice from the HEAD build field (no reply of any kind)
+		local b = d.b
+		if type(b) == "number" and b == math.floor(b) and b >= 1000000 and b < 100000000
+			and b > (core.BuildNumber or 0) and (time() - (core.LastVerCheck or 0)) > 900 then
+			core.LastVerCheck = time()
+			local L = core.L
+			if L and L["OUTOFDATEANNOUNCE"] then CommDKP:Print(L["OUTOFDATEANNOUNCE"]) end
+		end
 	end
-	local ok, err = xpcall(function() handler(E, d, canon) end, function(e) return tostring(e) end)
+	local ok, err = xpcall(function() handler(E, d, canon, sender) end, function(e) return tostring(e) end)
 	if not ok then Trace("gsync: handler %s failed: %s", tostring(k), tostring(err)) end
 end
 E.OnReceive = GS.GM(E.OnReceive)
@@ -273,10 +281,13 @@ function E:SendEncoded(k, text, prio)
 	return true
 end
 
-function E:BroadcastOp(op)
+-- AD-57 §3.2: `text` is the encode J:Author already computed for its size check (one encode per sent op).
+function E:BroadcastOp(op, text)
 	if type(op) ~= "table" then return false end
+	if type(text) == "string" then return self:SendEncoded("OP", text, "NORMAL") end
 	return self:Send("OP", { op = op }, "NORMAL")
 end
+E.BroadcastOp = GS.GM(E.BroadcastOp)
 
 ------------------------------------------------
 -- 14.5 HEAD, hints, Behind, NEED
@@ -294,8 +305,27 @@ function E:BuildHead()
 	return { vv = vv, e = st.epoch, L = st.lamport, b = core.BuildNumber, q = j:QCount() }
 end
 
+-- AD-57 §3.5: META control kind (not a journal op; not hashed/logged).
+function E:SendMeta(d)
+	if type(d) ~= "table" then return false end
+	if not (J():Ready() and CommDKP:IsCommGateInstalled()) then
+		E.metaPending = d
+		return false
+	end
+	local sig = AceSerializer:Serialize(d)
+	if sig == E.lastMeta and E.lastMetaAt and (GetTime() - E.lastMetaAt) < 60 then return false end
+	local ok = self:Send("META", d)
+	if ok then E.lastMeta, E.lastMetaAt = sig, GetTime() end
+	return ok
+end
+
 function E:AnnounceHead(reason)
 	if not J():Ready() then return false end
+	if E.metaPending then
+		local m = E.metaPending
+		E.metaPending = nil
+		self:SendMeta(m)
+	end
 	local d = self:BuildHead()
 	if not d then return false end
 	Trace("gsync: HEAD (%s)", tostring(reason))
@@ -595,7 +625,12 @@ local function FillPage(stream)
 			gap = stream.n == 0 and stream.gap or nil, to = stream.to })
 		if not text then return nil end
 		if #text > C.MAX_PAGE then
-			if n <= 1 then return nil, "toobig" end
+			if n <= 1 then
+				-- AD-57 §3.3: a single large AWARD/DECAY streams alone instead of leaving a permanent chain gap.
+				local op1 = page[1]
+				if op1 and GS.LARGE_KINDS and GS.LARGE_KINDS[op1.k] and #text <= C.MAX_OP_LARGE + 512 then return text, 1 end
+				return nil, "toobig"
+			end
 			n = math.max(1, math.min(n - 1, floor(n * C.MAX_PAGE / #text)))
 		elseif #text < C.MAX_PAGE * 0.6 and (i + n - 1) < #ops then
 			local grow = math.min(floor(n * C.MAX_PAGE / #text), #ops - i + 1)
@@ -712,6 +747,29 @@ E.H.HEAD = function(self, d, sender)
 		end
 	end
 	self:CheckBehind()
+end
+
+local function CleanStr(v, max, optional)
+	if v == nil then return optional end
+	return type(v) == "string" and #v <= max and not v:find("\31", 1, true)
+end
+
+E.H.META = function(self, d, canon, rawSender)
+	if type(d) ~= "table" then return end
+	if not (type(d.p) == "string" and d.p ~= "" and CleanStr(d.p, 64)
+		and type(d.v) == "string" and #d.v <= 32 and d.v:match("^v?%d+%.%d+%.%d+[%w%.%-]*$")
+		and type(d.c) == "string" and #d.c <= 16 and d.c:match("^%u+$")
+		and CleanStr(d.s, 128, true) and CleanStr(d.r, 128, true)) then
+		Trace("gsync: META dropped (malformed)")
+		return
+	end
+	local name = CommDKP:ResolveSenderName(rawSender, d.p)
+	if type(name) ~= "string" or name == "" then
+		CommDKP:RecordMetaRecv("CDKPF-GSync META", rawSender, nil, 0, "GUILD")
+		return
+	end
+	local _, n = CommDKP:ApplyReportedPlayerMeta(name, { spec = d.s, roleData = d.r, version = d.v, class = d.c })
+	CommDKP:RecordMetaRecv("CDKPF-GSync META", rawSender, name, n, "GUILD")
 end
 
 E.H.NEED = function(self, d, sender)

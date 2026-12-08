@@ -57,8 +57,22 @@ end
 -------------------------------------------------
 
 -- AD-37.7.2 (B-10): Guild Mode traffic that is still sent while a PRM context executes. It is built and sent under GM.
-CommDKP.Sync.GM_ONLY_SEND = { CommDKPTalents = true, CommDKPRoles = true, CDKProfileSend = true,
-  CommDKPBuild = true, CommDKPSeed = true, CommDKPQuery = true }
+CommDKP.Sync.GM_ONLY_SEND = {}   -- AD-57: empty (Talents/Roles/Profile/Build/Seed/Query retired); the PRM branch of SendData indexes it
+
+-- AD-57 §2. Keep in sync with Harness tests/qa_rules.py LEG_* sets (LEG-004 enforces).
+CommDKP.Sync.JOURNALED = {            -- officer data: authored once into Guild Sync, never sent on the legacy wire
+  CommDKPDKPDist = true, CommDKPDecay = true, CommDKPLootDist = true, CommDKPDelSync = true, CommDKPDelLoot = true,
+  CommDKPAddUsers = true, CommDKPDelUsers = true, CommDKPSetPrice = true, CommDKPTeams = true,
+  CommDKPDKPModes = true, CommDKPMinBid = true, CommDKPMaxBid = true,
+}
+CommDKP.Sync.RETIRED_META = {         -- storm / handshake prefixes: never sent, never decoded
+  CommDKPSeed = true, CommDKPBuild = true, CommDKPQuery = true, CommDKPTalents = true, CommDKPRoles = true,
+  CDKProfileSend = true, CommDKPCurTeam = true,
+}
+CommDKP.Sync.RETIRED_PREFIXES = {}    -- JOURNALED ∪ RETIRED_META (19 entries)
+for p in pairs(CommDKP.Sync.JOURNALED) do CommDKP.Sync.RETIRED_PREFIXES[p] = true end
+for p in pairs(CommDKP.Sync.RETIRED_META) do CommDKP.Sync.RETIRED_PREFIXES[p] = true end
+CommDKP.Sync.LEGACY_WIRE_MIN = "1.2.1-beta.3"
 
 -- AD-38 §7.1: PRM send adapter map. op = logged op kind; live = CDKPF-Raid live code; nil entry = never sent in PRM.
 CommDKP.Sync.PRM_SEND_MAP = {
@@ -73,46 +87,24 @@ CommDKP.Sync.PRM_SEND_MAP = {
 }
 -- Not in the map (dropped in PRM, §2.8 "Disabled"): CommDKPAllTabs, CommDKPMerge, CommDKPPreBroad, CDKPWhitelist,
 -- CommDKPTeams, CommDKPCurTeam. CommDKPRaidTime too (AD-42 §1.6): a Community Team timer goes out as LIVE RTIMER
--- (RaidTimer.lua), never in the v1.0.0 strings. GM_ONLY_SEND (Talents, Roles, CDKProfileSend, Build, Seed, Query) still goes GM, unchanged.
+-- (RaidTimer.lua), never in the v1.0.0 strings. GM_ONLY_SEND is empty since AD-57 (the meta prefixes are retired).
 
 function CommDKP.Sync:OnEnable()
-  CommDKP.Sync:RegisterComm("CommDKPDelUsers", CommDKP.Sync:OnCommReceived())      -- Broadcasts deleted users (archived users not on the DKP table)
-  CommDKP.Sync:RegisterComm("CommDKPAddUsers", CommDKP.Sync:OnCommReceived())   -- Broadcasts newly added users (or recovers)
+  -- AD-57 §3.10: retired prefixes only reach the one-line notice stub (no decode, no reply).
+  for p in pairs(CommDKP.Sync.RETIRED_PREFIXES) do CommDKP.Sync:RegisterComm(p, "OnRetiredComm") end
   CommDKP.Sync:RegisterComm("CommDKPMerge", CommDKP.Sync:OnCommReceived())      -- Broadcasts 2 weeks of data from officers (for merging)
-  -- Normal broadcast Prefixs
-  CommDKP.Sync:RegisterComm("CommDKPDecay", CommDKP.Sync:OnCommReceived())        -- Broadcasts a weekly decay adjustment
   CommDKP.Sync:RegisterComm("CommDKPBCastMsg", CommDKP.Sync:OnCommReceived())      -- broadcasts a message that is printed as is
   CommDKP.Sync:RegisterComm("CommDKPCommand", CommDKP.Sync:OnCommReceived())      -- broadcasts a command (ex. timers, bid timers, stop all timers etc.)
-  CommDKP.Sync:RegisterComm("CommDKPLootDist", CommDKP.Sync:OnCommReceived())      -- broadcasts individual loot award to loot table
-  CommDKP.Sync:RegisterComm("CommDKPDelLoot", CommDKP.Sync:OnCommReceived())      -- broadcasts deleted loot award entries
-  CommDKP.Sync:RegisterComm("CommDKPDelSync", CommDKP.Sync:OnCommReceived())      -- broadcasts deleated DKP history entries
-  CommDKP.Sync:RegisterComm("CommDKPDKPDist", CommDKP.Sync:OnCommReceived())      -- broadcasts individual DKP award to DKP history table
-  CommDKP.Sync:RegisterComm("CommDKPMinBid", CommDKP.Sync:OnCommReceived())      -- broadcasts minimum dkp values (set in Options tab or custom values in bid window)
-  CommDKP.Sync:RegisterComm("CommDKPMaxBid", CommDKP.Sync:OnCommReceived())      -- broadcasts maximum dkp values (set in Options tab or custom values in bid window)
   CommDKP.Sync:RegisterComm("CDKPWhitelist", CommDKP.Sync:OnCommReceived())      -- broadcasts whitelist
-  CommDKP.Sync:RegisterComm("CommDKPDKPModes", CommDKP.Sync:OnCommReceived())      -- broadcasts DKP Mode settings
-  CommDKP.Sync:RegisterComm("CommDKPStand", CommDKP.Sync:OnCommReceived())        -- broadcasts standby list
+  CommDKP.Sync:RegisterComm("CommDKPStand", CommDKP.Sync:OnCommReceived())      -- broadcasts standby list
   CommDKP.Sync:RegisterComm("CommDKPRaidTime", CommDKP.Sync:OnCommReceived())      -- broadcasts Raid Timer Commands
-  CommDKP.Sync:RegisterComm("CommDKPZSumBank", CommDKP.Sync:OnCommReceived())    -- broadcasts ZeroSum Bank
-  CommDKP.Sync:RegisterComm("CommDKPQuery", CommDKP.Sync:OnCommReceived())        -- Querys guild for spec/role data
-  CommDKP.Sync:RegisterComm("CommDKPSeed", CommDKP.Sync:OnCommReceived())
-  CommDKP.Sync:RegisterComm("CommDKPBuild", CommDKP.Sync:OnCommReceived())        -- broadcasts Addon build number to inform others an update is available.
-  CommDKP.Sync:RegisterComm("CommDKPTalents", CommDKP.Sync:OnCommReceived())      -- broadcasts current spec
-  CommDKP.Sync:RegisterComm("CommDKPRoles", CommDKP.Sync:OnCommReceived())        -- broadcasts current role info
+  CommDKP.Sync:RegisterComm("CommDKPZSumBank", CommDKP.Sync:OnCommReceived())      -- broadcasts ZeroSum Bank
   CommDKP.Sync:RegisterComm("CommDKPBossLoot", CommDKP.Sync:OnCommReceived())      -- broadcast current loot table
   CommDKP.Sync:RegisterComm("CommDKPBidShare", CommDKP.Sync:OnCommReceived())      -- broadcast accepted bids
   CommDKP.Sync:RegisterComm("CommDKPBidder", CommDKP.Sync:OnCommReceived())      -- Submit bids
   CommDKP.Sync:RegisterComm("CommDKPBidAck", CommDKP.Sync:OnCommReceived())      -- AD-54: accepted-bid ack (WHISPER, auctioneer -> bidder)
   CommDKP.Sync:RegisterComm("CommDKPAllTabs", CommDKP.Sync:OnCommReceived())      -- Full table broadcast
-  CommDKP.Sync:RegisterComm("CommDKPSetPrice", CommDKP.Sync:OnCommReceived())      -- Set Single Item Price
-  CommDKP.Sync:RegisterComm("CommDKPCurTeam", CommDKP.Sync:OnCommReceived())      -- Sets Current Raid Team
-  CommDKP.Sync:RegisterComm("CommDKPTeams", CommDKP.Sync:OnCommReceived())
-  CommDKP.Sync:RegisterComm("CommDKPPreBroad", CommDKP.Sync:OnCommReceived()) -- send info that full broadcast is starting
-  --CommDKP.Sync:RegisterComm("CommDKPEditLoot", CommDKP.Sync:OnCommReceived())    -- not in use
-  --CommDKP.Sync:RegisterComm("CommDKPDataSync", CommDKP.Sync:OnCommReceived())    -- not in use
-  --CommDKP.Sync:RegisterComm("CommDKPDKPLogSync", CommDKP.Sync:OnCommReceived())  -- not in use
-  --CommDKP.Sync:RegisterComm("CommDKPLogSync", CommDKP.Sync:OnCommReceived())    -- not in use
-  CommDKP.Sync:RegisterComm("CDKProfileSend", CommDKP.Sync:OnCommReceived()) -- Broadcast Player Profile for Update or Create
+  CommDKP.Sync:RegisterComm("CommDKPPreBroad", CommDKP.Sync:OnCommReceived())      -- send info that full broadcast is starting
   if CommDKP.PRM and CommDKP.PRM.Wire then CommDKP.PRM.Wire:RegisterPrefixes() end   -- AD-38 §4.2
   if CommDKP.GuildSync and CommDKP.GuildSync.Engine then CommDKP.GuildSync.Engine:RegisterPrefix() end   -- CDKP-041 §14.1
 end
@@ -134,14 +126,12 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
     return PRM:RunGM(CommDKP.Sync.OnCommReceived, self, prefix, message, distribution, sender)
   end
 
-  local isMetaPrefix = (prefix == "CDKProfileSend" or prefix == "CommDKPTalents" or prefix == "CommDKPRoles")
-  if (isMetaPrefix and not core.DB) or (not isMetaPrefix and (not core.Initialized or core.IsOfficer == nil)) then
-    -- AD-30.1.7 (BR-22.1): G1 drop is visible in the session-only comm trace. Meta prefixes only require core.DB.
-    if core.CommTrace and (isMetaPrefix or prefix == "CommDKPSeed") then
-      CommDKP:CommTrace("RECV %s from=%s DROPPED (initialized=%s officer=%s)", tostring(prefix), tostring(sender), tostring(core.Initialized), tostring(core.IsOfficer))
-    end
-    return; 
+  -- AD-57 §3.10: retired prefixes never decode (defense in depth for direct calls and the Adapter wrapper).
+  if CommDKP.Sync.RETIRED_PREFIXES[prefix] then
+    return CommDKP.Sync:OnRetiredComm(prefix, message, distribution, sender)
   end
+
+  if not core.Initialized or core.IsOfficer == nil then return end
 
   if prefix then
     if CommDKP:IsSelf(sender) then core.LastSelfEchoSender = sender end  -- AD-10.9: /dkp test telemetry
@@ -157,27 +147,8 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
     end
 
     
-    if decompressed == nil then  -- this checks if message was previously encoded and compressed
-      -- < 3.2.4-r61 CommDKPBuild msg handler
-      if prefix == "CommDKPBuild" and not CommDKP:IsSelf(sender) then
-        local LastVerCheck = time() - core.LastVerCheck;
-
-        if LastVerCheck > 900 then             -- limits the Out of Date message from firing more than every 15 minutes 
-          if tonumber(message) > core.BuildNumber then
-            core.LastVerCheck = time();
-            CommDKP:Print(L["OUTOFDATEANNOUNCE"])
-          end
-        end
-
-        if tonumber(message) < core.BuildNumber then   -- returns build number if receiving party has a newer version
-          CommDKP.Sync:SendData("CommDKPBuild", tostring(core.BuildNumber))
-        end
-        return;
-      elseif prefix == "CommDKPBuild" and CommDKP:IsSelf(sender) then
-        return;
-      else
-        CommDKP:Print("Unknown comm Received with prefix "..prefix.." from "..sender);
-      end      
+    if decompressed == nil then  -- not a decodable envelope (AD-57: the pre-r61 CommDKPBuild path is gone)
+      CommDKP:Print("Unknown comm Received with prefix "..prefix.." from "..sender);
       return;
     end
 
@@ -193,39 +164,9 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
     --]]
 
     if success then
-      if prefix == "CommDKPQuery" then
-        ------------------------------
-        -- This has been deprecated --
-        ------------------------------
-        return;
-      elseif prefix == "CommDKPSeed" then
-        CommDKP:SeedReceived(_objReceived, sender);
-        return;
-      elseif prefix == "CommDKPBidder" then
+      if prefix == "CommDKPBidder" then
         CommDKP:BidderReceived(_objReceived, sender, distribution);
         return;
-      elseif prefix == "CDKProfileSend" then
-        CommDKP:ProfileReceived(_objReceived, sender, distribution);   -- AD-30.1.7
-        return;
-      elseif prefix == "CommDKPTalents" then
-        CommDKP:TalentsReceived(_objReceived, sender, distribution);   -- AD-30.1.7
-        return;
-      elseif prefix == "CommDKPRoles" then
-        CommDKP:RolesReceived(_objReceived, sender, distribution);   -- AD-30.1.7
-        return;
-      elseif prefix == "CommDKPBuild" then
-        CommDKP:BuildReceived(_objReceived, sender);
-        return;
-      end
-
-      -- AD-36.5.2 (BR-28.13, CM-08): the team list and the current team are officer data (G4): validated, non-self only.
-      if prefix == "CommDKPTeams" or prefix == "CommDKPCurTeam" then
-        if not CommDKP:IsSelf(sender) and CommDKP:ValidateSender(sender) then
-          if prefix == "CommDKPTeams" then CommDKP:TeamsReceived(_objReceived, sender) else CommDKP:CurTeamReceived(_objReceived, sender) end
-        elseif core.CommTrace then
-          CommDKP:CommTrace("RECV %s from=%s DROPPED (G4: not a validated officer, or self)", tostring(prefix), tostring(sender))
-        end
-        return
       end
 
       ---
@@ -255,53 +196,21 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
           elseif prefix == "CommDKPMerge" then
             CommDKP:MergeReceived(_objReceived, distribution, sender);
             return;
-          elseif prefix == "CommDKPLootDist" then
-            CommDKP:LootDistReceived(_objReceived);
-            return;
-          elseif prefix == "CommDKPDKPDist" then
-            CommDKP:DKPDistReceived(_objReceived);
-            return;
-          elseif prefix == "CommDKPDecay" then
-            CommDKP:DKPDecayReceived(_objReceived);
-            return;
-          elseif prefix == "CommDKPAddUsers" then
-            CommDKP:AddUsersReceived(_objReceived, sender);
-            return;
-          elseif prefix == "CommDKPDelUsers" then
-            CommDKP:DelUsersReceived(_objReceived, sender);
-            return;
-          elseif prefix == "CommDKPDelLoot" then
-            CommDKP:DelLootReceived(_objReceived);
-            return;
-          elseif prefix == "CommDKPDelSync" then
-            CommDKP:DelSyncReceived(_objReceived);
-            return;
-          elseif prefix == "CommDKPMinBid" then
-            CommDKP:MinBidReceived(_objReceived);
-            return;
-          elseif prefix == "CommDKPMaxBid" then
-            CommDKP:MaxbidReceived(_objReceived);
-            return;
           elseif prefix == "CDKPWhitelist" then 
             CommDKP:WhiteListReceived(_objReceived);
             return;
           elseif prefix == "CommDKPStand" then
             CommDKP:StandByReceived(_objReceived);
             return;
-          elseif prefix == "CommDKPSetPrice" then
-            CommDKP:SetPriceReceived(_objReceived);
-            return;
           elseif prefix == "CommDKPZSumBank" then
             CommDKP:ZSumBankReceived(_objReceived);
-            return;
-          elseif prefix == "CommDKPDKPModes" then
-            CommDKP:DKPModesReceived(_objReceived);
             return;
           elseif prefix == "CommDKPBidShare" then
             CommDKP:BidShareReceived(_objReceived);
             return;
           elseif prefix == "CommDKPBossLoot" then
             CommDKP:BossLootReceived(_objReceived);
+            return;
           elseif prefix == "CommDKPBidAck" then
             if CommDKP.BidAck then CommDKP.BidAck:OnLegacy(_objReceived, sender, distribution) end   -- AD-54
             return;
@@ -312,6 +221,20 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
       CommDKP:Print("OnCommReceived ERROR: "..prefix)  -- error reporting if string doesn't get deserialized correctly
     end
   end
+end
+
+-- AD-57 §3.10 (Q-55.1): no decode, no reply, no popup, no toast; at most one chat line per sender per session.
+function CommDKP.Sync:OnRetiredComm(prefix, message, distribution, sender)
+  if type(sender) ~= "string" or (issecretvalue and (issecretvalue(sender) or issecretvalue(prefix))) then return end
+  if CommDKP:IsSelf(sender) then return end
+  local key = (CommDKP:NormalizeName(sender) or sender):lower()
+  core.LegacyPeerNoticed = core.LegacyPeerNoticed or {}          -- session only, never SavedVariables
+  if core.LegacyPeerNoticed[key] then return end
+  core.LegacyPeerNoticed[key] = true
+  local ok, resolved = pcall(CommDKP.ResolveSenderName, CommDKP, sender)   -- may run before ADDON_LOADED / DKP tables
+  local who = (ok and resolved) or CommDKP:StripRealm(sender) or sender
+  CommDKP:PrintAlways(string.format(L["LEGACY_PEER_NOTICE"], who, CommDKP.Sync.LEGACY_WIRE_MIN))
+  CommDKP:CommTrace("RECV %s from=%s retired (AD-57 notice)", tostring(prefix), tostring(sender))
 end
 
 -- AD-6.1: xpcall handler for SendData's dispatch. Appends the stack at the point of failure, so the
@@ -340,6 +263,22 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
     return
   end
 
+  -- AD-57 §3.1: Guild Mode officer data is authored ONCE into Guild Sync; the legacy wire never carries it.
+  if CommDKP.Sync.RETIRED_META[prefix] then CommDKP:CommTrace("SEND %s retired (AD-57)", prefix); return end
+  if CommDKP.Sync.JOURNALED[prefix] then
+    if target ~= nil then CommDKP:CommTrace("SEND %s to %s refused: journaled prefix (AD-57)", prefix, tostring(target)); return end
+    local A = CommDKP.GuildSync and CommDKP.GuildSync.Adapter
+    if A and A.AuthorOnce then
+      local ok, err = pcall(A.AuthorOnce, A, prefix, data, targetTeam)
+      if not ok then geterrorhandler()(err) end
+    end
+    return
+  end
+  if prefix == "CommDKPAllTabs" and target == nil then   -- AD-46 §11.8 BASE after a full broadcast. Deleted by CDKP-056.
+    local A = CommDKP.GuildSync and CommDKP.GuildSync.Adapter
+    if A and A.OnFullBroadcast then pcall(A.OnFullBroadcast, A) end
+  end
+
   -- 2.3.0 object being sent with almost everything?
   -- the idea is to envelope the old message into another object and then decode it on receiving end
   -- that way we won't have to do too much diging in the old code
@@ -349,12 +288,13 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
   targetTeam = targetTeam or CommDKP:GetCurrentTeamIndex();
 
   local _objToSend = {
-    Teams = CommDKP:GetTable(CommDKP_DB, false)["teams"],
     CurrentTeam = CommDKP:GetCurrentTeamIndex(),
     TargetTeam = targetTeam,
     Data = nil,
     Prefix = prefix
   };
+  -- AD-57 §3.4: Teams only rides the AllTabs bulk envelope (read by AllTabsReceived); deleted with CDKP-056.
+  if prefix == "CommDKPAllTabs" then _objToSend.Teams = CommDKP:GetTable(CommDKP_DB, false)["teams"] end
 
   -- everything else but CommDKPBuild is getting compressed
   _objToSend.Data = data; -- if we send table everytime we have to serialize / deserialize anyway
@@ -394,35 +334,9 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
     end
     return
   end
-  -- AD-26.5.2 (BR-18.7): own spec / role / version reach the guild, or the group when guildless. Solo + guildless: silent.
-  if prefix == "CommDKPTalents" or prefix == "CommDKPRoles" or prefix == "CDKProfileSend" then
-    local ch = IsInGuild() and "GUILD" or CommDKP:GetGroupCommChannel(false)
-    if not ch then
-      CommDKP:RecordMetaSend(prefix, "none", "NoChannel")                        -- AD-30.1.7: was a silent return
-      return
-    end
-    -- AD-30.1.4 (BR-22.2): per-message context as the AceComm callback (final result, GUILD -> group fallback)
-    local ctx = { prefix = prefix, channel = ch, text = _compressedObj, fallback = false }
-    local cb = function(c, sent, total, didSend, result) CommDKP:OnMetaSendResult(c, sent, total, didSend, result) end
-    if prefix == "CommDKPTalents" then CommDKP:TalentsSend(prefix, _compressedObj, ch, cb, ctx)
-    elseif prefix == "CommDKPRoles" then CommDKP:RolesSend(prefix, _compressedObj, ch, cb, ctx)
-    else CommDKP:ProfileSend(prefix, _compressedObj, ch, cb, ctx) end
-    return
-  end
   if IsInGuild() then
-    if prefix == "CommDKPQuery" then
-      CommDKP:QuerySend(prefix, _compressedObj, "GUILD");
-      return;
-    elseif prefix == "CommDKPBidder" then -- bid submissions. AD-14.1: group-relative
+    if prefix == "CommDKPBidder" then -- bid submissions. AD-14.1: group-relative
       CommDKP:BidderSend(prefix, _compressedObj, "RAID");
-      return;
-    elseif prefix == "CommDKPBuild" then
-      CommDKP:BuildSend(prefix, _compressedObj, "GUILD");
-      return;
-    elseif prefix == "CommDKPSeed" then
-      local seedCtx = { prefix = "CommDKPSeed", channel = "GUILD", fallback = true }
-      CommDKP.Sync:SendCommMessage(prefix, _compressedObj, "GUILD", nil, "NORMAL",
-        function(c, sent, total, didSend, result) CommDKP:OnMetaSendResult(c, sent, total, didSend, result) end, seedCtx)
       return;
     end
 
@@ -517,7 +431,8 @@ function CommDKP.Sync:SerializeTableToString(data)
     serialized = LibAceSerializer:Serialize(data); -- serializes tables to a string
   end
   
-  local compressed = LibDeflate:CompressDeflate(serialized, {level = 9})
+  local level = (serialized and #serialized < 2048) and 6 or 9   -- AD-57 §3.4
+  local compressed = LibDeflate:CompressDeflate(serialized, {level = level})
     if compressed then
       packet = LibDeflate:EncodeForWoWAddonChannel(compressed)
     end
@@ -945,75 +860,7 @@ function CommDKP:MergeReceived(commObject, channel, who)
 end
 
 
-----------
--- CommDKPQuery message HANDLERS
-----------
-
-function CommDKP:QuerySend(prefix, commObject, channel)
-  local _channel = channel or "GUILD";
-  local _prefix = prefix or "CommDKPQuery";
-  CommDKP.Sync:SendCommMessage(_prefix, commObject, _channel);
-end
-
-----------
--- CommDKPBuild message HANDLERS
-----------
-
-function CommDKP:BuildSend(prefix, commObject, channel)
-  local _channel = channel or "GUILD";
-  local _prefix = prefix or "CommDKPQuery";
-  CommDKP.Sync:SendCommMessage(_prefix, commObject, _channel);
-  return;
-end
-
-function CommDKP:BuildReceived(commObject, sender)
-  if not CommDKP:IsSelf(sender) then
-    local remoteBuild = tonumber(commObject and commObject.Data); if not remoteBuild then return end   -- AD-15.5(c)
-    local LastVerCheck = time() - core.LastVerCheck;
-
-        if LastVerCheck > 900 then             -- limits the Out of Date message from firing more than every 15 minutes
-          if remoteBuild > core.BuildNumber then
-            core.LastVerCheck = time();
-            CommDKP:Print(L["OUTOFDATEANNOUNCE"])
-          end
-        end
-
-        if remoteBuild < core.BuildNumber then   -- returns build number if receiving party has a newer version
-          CommDKP.Sync:SendData("CommDKPBuild", tostring(core.BuildNumber))
-        end
-        return;
-  end
-end
-
-----------
--- CommDKPTalents message HANDLERS
-----------
-
-function CommDKP:TalentsSend(prefix, commObject, channel, cb, cbArg)   -- AD-30.1.4: optional AceComm callback
-  local _channel = channel or "GUILD";
-  local _prefix = prefix or "CommDKPTalents";
-  CommDKP.Sync:SendCommMessage(_prefix, commObject, _channel, nil, "NORMAL", cb, cbArg);
-end
-
-
-function CommDKP:TalentsReceived(commObject, sender, distribution)   -- AD-26.4.1 + AD-30.1.7
-  if type(commObject) ~= "table" then return end
-  local name = CommDKP:ResolveSenderName(sender)                       -- AD-26.2.7 (F4); superset of AD-15.2
-  local _, n = CommDKP:ApplyReportedPlayerMeta(name, { spec = commObject.Data }, commObject.Teams)
-  CommDKP:RecordMetaRecv("CommDKPTalents", sender, name, n, distribution)
-end
-
-----------
--- CommDKPRoles message HANDLERS
-----------
-
-function CommDKP:RolesSend(prefix, commObject, channel, cb, cbArg)   -- AD-30.1.4: optional AceComm callback
-  local _channel = channel or "GUILD";
-  local _prefix = prefix or "CommDKPRoles";
-  CommDKP.Sync:SendCommMessage(_prefix, commObject, _channel, nil, "NORMAL", cb, cbArg);
-end
-
--- AD-19.2 (012g): ONE class + spec -> role rule (BR-12.14.4). Used by RolesReceived and SendTalentsAndRole.
+-- AD-19.2 (012g): ONE class + spec -> role rule (BR-12.14.4). Used by SendTalentsAndRole and the Guild Sync META receiver.
 function CommDKP:ResolveRoleForClassAndSpec(classToken, specText)
   local data = type(specText) == "string" and specText or ""
   if classToken == "WARRIOR" then
@@ -1037,74 +884,6 @@ function CommDKP:ResolveRoleForClassAndSpec(classToken, specText)
     return L["HEALER"]
   end
   return L["NOROLEDETECTED"]
-end
-
-function CommDKP:RolesReceived(commObject, sender, distribution)   -- AD-26.4.1 + AD-30.1.7
-  if type(commObject) ~= "table" then return end
-  local name = CommDKP:ResolveSenderName(sender)
-  local _, n = CommDKP:ApplyReportedPlayerMeta(name, { roleData = commObject.Data }, commObject.Teams)
-  CommDKP:RecordMetaRecv("CommDKPRoles", sender, name, n, distribution)
-end
-
-----------
--- CDKProfileSend message HANDLERS
-----------
-
-function CommDKP:ProfileSend(prefix, commObject, channel, cb, cbArg)   -- AD-30.1.4: optional AceComm callback
-  local _channel = channel or "GUILD";
-  local _prefix = prefix or "CDKProfileSend";
-  CommDKP.Sync:SendCommMessage(_prefix, commObject, _channel, nil, "NORMAL", cb, cbArg);
-end
-
-
-function CommDKP:ProfileReceived(commObject, sender, distribution)   -- AD-26.4.1 + AD-30.1.7
-  local profile = type(commObject) == "table" and commObject.Data
-  if type(profile) ~= "table" then return end
-  local name = CommDKP:ResolveSenderName(sender, profile.player)       -- learns the alias (F4); anti-spoof
-  if not name or name == "" then
-    CommDKP:RecordMetaRecv("CDKProfileSend", sender, nil, 0, distribution)
-    return
-  end
-  local _, n = CommDKP:ApplyReportedPlayerMeta(name, { version = profile.version, class = profile.class }, commObject.Teams)
-  CommDKP:RecordMetaRecv("CDKProfileSend", sender, name, n, distribution)
-end
-
-function CommDKP:OnMetaSendResult(ctx, sent, total, didSend, result)   -- AD-30.1.4 (BR-22.2, F-1)
-  xpcall(function()
-    if type(ctx) ~= "table" or ctx.done then return end
-    if didSend == false then                                            -- final non-success (CTL already retried throttle/lockdown)
-      ctx.done = true
-      local name = CommDKP:SendResultName(result)
-      CommDKP:RecordMetaSend(ctx.prefix, ctx.channel, name)
-      if ctx.channel == "GUILD" and not ctx.fallback then
-        local gch = CommDKP:GetGroupCommChannel(false)
-        if gch then
-          local c2 = { prefix = ctx.prefix, channel = gch, text = ctx.text, fallback = true }
-          CommDKP.Sync:SendCommMessage(ctx.prefix, ctx.text, gch, nil, "NORMAL",
-            function(c, s, t, d, r) CommDKP:OnMetaSendResult(c, s, t, d, r) end, c2)
-        elseif type(core.LastOfficerSender) == "string" and core.LastOfficerSender ~= "" and not CommDKP:IsSelf(core.LastOfficerSender) then
-          local wText = CommDKP.Sync:ToPrintSafePacket(ctx.text)   -- AD-34.2 (G-26.2)
-          local c2 = { prefix = ctx.prefix, channel = "WHISPER", target = core.LastOfficerSender, text = wText, fallback = true }
-          CommDKP.Sync:SendCommMessage(ctx.prefix, wText, "WHISPER", core.LastOfficerSender, "NORMAL",
-            function(c, s, t, d, r) CommDKP:OnMetaSendResult(c, s, t, d, r) end, c2)
-        end
-        if not core.MetaGuildWarned then
-          core.MetaGuildWarned = true
-          CommDKP:PrintAlways(string.format(L["METAGUILDWARN"], name))
-        end
-      end
-      return
-    end
-    if didSend == nil and (total or 0) == 0 then                        -- CommGate collapsed it (DropDeferred: cbArg, 0, 0)
-      ctx.done = true
-      CommDKP:RecordMetaSend(ctx.prefix, ctx.channel, "Superseded")
-      return
-    end
-    if type(sent) == "number" and type(total) == "number" and sent >= total then   -- last chunk
-      ctx.done = true
-      CommDKP:RecordMetaSend(ctx.prefix, ctx.channel, didSend == true and CommDKP:SendResultName(result) or "Unknown")
-    end
-  end, geterrorhandler)
 end
 
 ----------
@@ -1822,200 +1601,6 @@ function CommDKP:DKPModesReceived(commObject)
 end
 
 ----------
--- CommDKPSeed message HANDLERS
-----------
-
-----------
--- AD-35.3 (CDKP-027) officer seed reply
-----------
-local OFFICER_SEED_COOLDOWN = 15            -- BR-27.3: <= 1 officer seed reply per 15 s
-local OFFICER_SEED_JITTER_MIN, OFFICER_SEED_JITTER_MAX = 1, 4   -- G-27.2: spread N officers; lets one cover the rest
-local OFFICER_SEED_SIG_TTL = 600            -- G-27.1: one answer per (sender, state) per 10 min
-
--- G-27.6 / AD-35 D-1, D-2: the SAME per-table rule as SendSeedData (init.lua:373-393): the row at [1] if its index is
--- "<officer>-<ts>" and that officer validates, else "start". Deletion rows are NOT skipped. H137a diffs this against
--- the real SendSeedData; change both or neither. Returns index, row (row = nil for "start").
-function CommDKP:GetNewestSeedIndex(tbl)
-  local top = type(tbl) == "table" and tbl[1] or nil
-  if type(top) ~= "table" or type(top.index) ~= "string" or not strfind(top.index, "-") then return "start", nil end
-  local off = strsplit("-", top.index)
-  local okV, valid = pcall(CommDKP.ValidateSender, CommDKP, off)
-  if okV and valid then return top.index, top end
-  return "start", nil
-end
-
--- BR-27.2(3): sorted "team|prop|theirs|mine" keys for which the sender is PROVABLY behind. Pure read, no writes.
--- Behind = sender reported "start" while I have a valid newest, OR sender's index is a known row of mine that is
--- strictly older (numeric .date) than my newest. Unknown index (sender ahead / diverged) = not behind (G-27.1).
--- Teams come from my own team list (as SendSeedData), so a sender cannot make me create team buckets.
-function CommDKP:GetSeedBehindKeys(data)
-  local out = {}
-  if type(data) ~= "table" then return out end
-  for _, t in ipairs(CommDKP:GetGuildTeamList()) do
-    local team = tostring(t[1])
-    local v = data[team]
-    if type(v) == "table" then
-      for _, prop in ipairs({ "DKPHistory", "Loot" }) do
-        local theirs = v[prop]
-        if type(theirs) == "string" then
-          local tbl = CommDKP:GetTable(prop == "Loot" and CommDKP_Loot or CommDKP_DKPHistory, true, team)
-          local mine, myRow = CommDKP:GetNewestSeedIndex(tbl)
-          if mine ~= "start" and theirs ~= mine then
-            local behind = (theirs == "start")
-            if not behind then
-              for i = 2, #tbl do
-                local row = tbl[i]
-                if type(row) == "table" and row.index == theirs then
-                  behind = type(row.date) == "number" and type(myRow.date) == "number" and myRow.date > row.date
-                  break
-                end
-              end
-            end
-            if behind then out[#out + 1] = team .. "|" .. prop .. "|" .. theirs .. "|" .. mine end
-          end
-        end
-      end
-    end
-  end
-  table.sort(out)
-  return out
-end
-
--- BR-27.3 / G-27.2: decides and schedules; returns true if a reply is (now or already) scheduled. State lives in
--- core.OfficerSeedReply (session only, never SavedVariables).
-function CommDKP:QueueOfficerSeedReply(data, who)
-  if core.IsOfficer ~= true then return false end
-  local now = (type(GetTime) == "function" and GetTime()) or 0
-  core.OfficerSeedReply = core.OfficerSeedReply or { gen = 0, bySender = {} }
-  local st = core.OfficerSeedReply
-
-  -- G-27.2 coverage: while a reply is pending, ANY non-self seed that already carries my newest index for every pending
-  -- team/table reached the whole guild, so my pending reply is redundant (checked before this seed's own verdict).
-  if st.pending and st.pendingKeys and type(data) == "table" then
-    local all = true
-    for pk, mine in pairs(st.pendingKeys) do
-      local team, prop = strsplit("|", pk)
-      local v = data[team]
-      if not (type(v) == "table" and v[prop] == mine) then all = false; break end
-    end
-    if all then st.coveredAt = now end
-  end
-
-  for k, e in pairs(st.bySender) do if now - e.at >= OFFICER_SEED_SIG_TTL then st.bySender[k] = nil end end
-  local keys = CommDKP:GetSeedBehindKeys(data)
-  if #keys == 0 then return false end
-  local key = (type(who) == "string" and who ~= "") and who or "?"
-  local sig = table.concat(keys, ";")
-  if st.bySender[key] and st.bySender[key].sig == sig then return false end   -- G-27.1: this exact state already answered
-  st.bySender[key] = { sig = sig, at = now }
-  st.pendingKeys = st.pendingKeys or {}
-  for _, k in ipairs(keys) do
-    local team, prop, _, mine = strsplit("|", k)
-    st.pendingKeys[team .. "|" .. prop] = mine
-  end
-  if st.pending then return true end                                           -- coalesced: one reply covers all
-
-  local wait = 0
-  if st.lastReplyAt and now - st.lastReplyAt < OFFICER_SEED_COOLDOWN then
-    wait = st.lastReplyAt + OFFICER_SEED_COOLDOWN - now                         -- D-4: deferred, not dropped
-  end
-  local delay = wait + OFFICER_SEED_JITTER_MIN + math.random() * (OFFICER_SEED_JITTER_MAX - OFFICER_SEED_JITTER_MIN)
-  st.gen = st.gen + 1
-  local gen = st.gen
-  st.pending, st.coveredAt = true, nil
-  local function reply()
-    if gen ~= st.gen then return end
-    st.pending = false
-    local covered = st.coveredAt ~= nil
-    st.pendingKeys, st.coveredAt = nil, nil
-    st.lastReplyAt = (type(GetTime) == "function" and GetTime()) or 0
-    if covered then CommDKP:CommTrace("OFFSEED reply suppressed (covered by another seed)"); return end
-    if core.IsOfficer ~= true or not IsInGuild() then return end
-    local ok, err = pcall(CommDKP.SendSeedData, CommDKP)
-    if not ok then geterrorhandler()(err); return end
-    CommDKP:CommTrace("OFFSEED reply sent (%d key(s))", #keys)
-  end
-  local PRM = CommDKP.PRM                                                     -- AD-37.7.4 (B-9): keep the caller's context
-  C_Timer.After(delay, PRM and PRM.CaptureContext and PRM:CaptureContext(reply) or reply)
-  CommDKP:CommTrace("OFFSEED reply scheduled for %s in %.1fs", key, delay)
-  return true
-end
-
-function CommDKP:SeedReceived(commObject, sender)
-
-  --[[ 
-      Data = {
-        ["0"] = {
-          ["Loot"] = "name-date",
-          ["DKPHistory"] = "name-date"
-        },
-        ["1"] = {
-          ["Loot"] = "start",
-          ["DKPHistory"] = "start"
-        }
-      }
-    --]]
-
-  if CommDKP:IsSelf(sender) then
-    CommDKP:CommTrace("RECV CommDKPSeed from=%s (self echo) reply=none", tostring(sender))
-    return
-  end
-  local who = CommDKP:ResolveSenderName(sender)
-  local queued = CommDKP:QueueTalentSend("seed", nil, who)    -- AD-30.1.2 FIRST: nothing below can suppress the reply
-  CommDKP:CommTrace("RECV CommDKPSeed from=%s -> %s reply=%s", tostring(sender), tostring(who), queued and "scheduled" or "cooldown")
-  -- AD-34.1 (G-26.1): every member seeds now (BR-26.4); only a validated officer may become the WHISPER fallback target.
-  local okV, isOfficer = pcall(CommDKP.ValidateSender, CommDKP, sender)
-  if okV and isOfficer == true then core.LastOfficerSender = sender end
-  if type(commObject) ~= "table" or type(commObject.Data) ~= "table" then return end
-  local ok, err = pcall(function()   -- AD-30.1.2: a seed-loop error is reported but never suppresses the reply
-    local changed = false
-    for tableIndex,v in pairs(commObject.Data) do
-      if(type(v) == "table") then
-        for property,value in pairs(v) do
-          if value ~= "start" then
-
-            local off1,date1 = strsplit("-", value);
-
-            if CommDKP:ValidateSender(off1) then
-              if property == "Loot" then
-
-                local searchLoot = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true, tostring(tableIndex)), value, "index")
-
-                if not searchLoot then
-                  local t = CommDKP:GetTable(CommDKP_Loot, true, tostring(tableIndex))
-                  if t.seed ~= value then t.seed = value; changed = true end          -- AD-35.2 (BR-27.1)
-                end
-
-              elseif property == "DKPHistory" then
-                local searchDKPHistory = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPHistory, true, tostring(tableIndex)), value, "index")
-                
-                if not searchDKPHistory then
-                  local t = CommDKP:GetTable(CommDKP_DKPHistory, true, tostring(tableIndex))
-                  if t.seed ~= value then t.seed = value; changed = true end          -- AD-35.2 (BR-27.1)
-                end
-              end
-            end
-          end
-        end
-      end
-    end
-    -- AD-35.2 (BR-27.1): one pip refresh after the loop, only when a .seed really changed. Guarded for sandboxes and
-    -- for seeds that arrive before CreateMenu (+5 s) has built the pip; StatusVerify_Update keeps its own hidden-window
-    -- early return (G-27.7), so core.OOD is then computed when the window opens.
-    if changed and CommDKP.StatusVerify_Update and CommDKP.DKPTable and CommDKP.DKPTable.SeedVerify then
-      CommDKP:StatusVerify_Update()
-    end
-  end)
-  if not ok then geterrorhandler()(err) end
-  -- AD-35.3 (BR-27.2): an online officer answers a provably-stale seed with its own seed. Fail-closed: any error means
-  -- "no reply" and is only traced (never raised), so sandboxes without guild APIs (H128/H132) see no change.
-  if core.IsOfficer == true and CommDKP.QueueOfficerSeedReply then
-    local okR, res = pcall(CommDKP.QueueOfficerSeedReply, CommDKP, commObject.Data, who)
-    if not okR then CommDKP:CommTrace("OFFSEED reply skipped from=%s (error: %s)", tostring(who), tostring(res)) end
-  end
-end
-
-----------
 -- CommDKPTeams message HANDLERS
 ----------
 
@@ -2028,14 +1613,6 @@ function CommDKP:TeamsReceived(commObject, sender)
     and type(teams[CommDKP:GetCurrentTeamIndex()]) == "table" then
     CommDKP.DD:UIDropDownMenu_SetText(ui.TeamViewChangerDropDown, CommDKP:GetCurrentTeamName())
   end
-end
-
-----------
--- CommDKPCurTeam message HANDLERS
-----------
-
-function CommDKP:CurTeamReceived(commObject, sender)
-  CommDKP:SetCurrentTeam(commObject.CurrentTeam) -- this also refreshes all the tables/views/graphs
 end
 
 ----------

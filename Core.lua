@@ -2317,7 +2317,8 @@ function CommDKP:Table_Search(tar, val, field, limit)   -- AD-55 §4.1: one stri
 		local b = string.byte(needle, i)
 		local c = string.char(b)
 		if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) then
-			parts[i] = "[" .. string.lower(c) .. string.upper(c) .. "]"
+			local up = (b <= 90) and b or (b - 32)                  -- AD-55 §4.1: no string.upper here (one upper per call)
+			parts[i] = "[" .. string.char(up + 32, up) .. "]"
 		elseif c:find("^[%^%$%(%)%%%.%[%]%*%+%-%?]$") then
 			parts[i] = "%" .. c
 		else

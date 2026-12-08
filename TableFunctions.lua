@@ -1235,7 +1235,6 @@ function CommDKP:DKPTable_Create()
 	end)
 	CommDKP.DKPTable.SeedVerify:SetScript("OnMouseDown", function()  -- broadcast button
 		if core.IsOfficer then	
-			CommDKP:SendSeedData();
 			CommDKP_BroadcastFull_Init() 	-- launches Broadcast UI
 		end
 	end)

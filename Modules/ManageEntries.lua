@@ -214,7 +214,6 @@ local function AddRaidToDKPTable()
 		CommDKP:FilterDKPTable(core.currentSort, "reset")
 		if numPlayers > 0 then
 			CommDKP.Sync:SendData("CommDKPAddUsers", CopyTable(entities))
-			if IsInGuild() and not CommDKP.PRM.routing and CommDKP.SendSeedData then CommDKP:SendSeedData() end
 		end
 		if addedSelf then CommDKP:QueueTalentSend("added") end
 	else
@@ -371,7 +370,6 @@ local function AddTargetToDKPTable()
 			CommDKP:Print(L["YOUHAVERECOVERED"])
 		end
 		CommDKP.Sync:SendData("CommDKPAddUsers", CopyTable(entities))
-		if IsInGuild() and not CommDKP.PRM.routing and CommDKP.SendSeedData then CommDKP:SendSeedData() end
 		if CommDKP:IsSelf(name) then CommDKP:QueueTalentSend("added") end
 	end
 end

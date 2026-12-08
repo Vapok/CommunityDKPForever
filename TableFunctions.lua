@@ -334,23 +334,107 @@ end
 
 -- AD-24.2 (CDKP-017, BR-17.1): the ONE Roster / officer-Bidding "Recent History" tooltip. On normal data it is call-for-call
 -- the former file-local DisplayUserHistory (BR-17.3); the AD-24 guards only change cases that used to throw (BR-17.4/17.6).
+-- AD-61 §7 (CDKP-052): history lines come from the lazy per-player indexes (HistIndex_DKP / HistIndex_Loot) and are cached as
+-- line records; header, PRM lines and the lifetime footer are rendered live every hover. Session-only; bounded by roster size.
+local tipCache = { byPlayer = {} }
+function CommDKP:PlayerHistoryTipLines(player, hist, loot, maxCount, rounding)
+	local _, histVer = CommDKP:HistIndex_DKP(hist)
+	local _, _, lootVer = CommDKP:HistIndex_Loot(loot)
+	local tc = tipCache
+	if tc.histVer ~= histVer or tc.lootVer ~= lootVer or tc.maxCount ~= maxCount or tc.rounding ~= rounding
+		or tc.rows ~= hist or tc.lootRows ~= loot then
+		tc.histVer, tc.lootVer, tc.maxCount, tc.rounding, tc.rows, tc.lootRows = histVer, lootVer, maxCount, rounding, hist, loot
+		tc.byPlayer = {}
+	end
+	local hit = tc.byPlayer[player]
+	if hit then
+		core.HistProbe.tipCacheHit = (core.HistProbe.tipCacheHit or 0) + 1
+		return hit
+	end
+	core.HistProbe.tipCacheMiss = (core.HistProbe.tipCacheMiss or 0) + 1
+
+	local PlayerTable = {}
+	local key = player:lower()
+	local dkpBy = CommDKP:HistIndex_DKP(hist)
+	local lootBy = CommDKP:HistIndex_Loot(loot)
+
+	-- first `maxCount` matches in table order (limit taken BEFORE the deleted filter, as TableStrFind / Table_Search did)
+	local arr = dkpBy[key]
+	if arr then
+		local taken = 0
+		for i = #arr, 1, -1 do
+			if taken >= maxCount then break end
+			taken = taken + 1
+			local e = arr[i]
+			if not e.deletes and not e.deletedby and not e.hidden then
+				tinsert(PlayerTable, { reason = e.reason, date = e.date, dkp = e.dkp, players = e.players })
+			end
+		end
+	end
+	arr = lootBy[key]
+	if arr then
+		local taken = 0
+		for i = #arr, 1, -1 do
+			if taken >= maxCount then break end
+			taken = taken + 1
+			local e = arr[i]
+			if not e.deletes and not e.deletedby and not e.hidden then
+				tinsert(PlayerTable, { loot = e.loot, date = e.date, zone = e.zone, boss = e.boss, cost = e.cost })
+			end
+		end
+	end
+
+	table.sort(PlayerTable, function(a, b)
+		return a["date"] > b["date"]
+	end)
+
+	local rec = { n = #PlayerTable }
+	local lines = {}
+	rec.lines = lines
+	if #PlayerTable > 0 then
+		local RowCount = #PlayerTable
+		if RowCount > maxCount then RowCount = maxCount end                              -- AD-24 G2
+		local curDate
+		for i=1, RowCount do
+			local pt = PlayerTable[i]
+			if date("%m/%d/%y", pt.date) ~= curDate then
+				curDate = date("%m/%d/%y", pt.date)
+				lines[#lines + 1] = { "L", date("%m/%d/%y", pt.date), 1.0, 1.0, 1.0, true }
+			end
+			if pt.dkp then
+				if strfind(pt.dkp, "%%") then
+					local decay = {strsplit(",", pt.dkp)}
+					-- get substring till player name and split to get correct player index for decay list
+					local playerIndex = {strsplit(",", string.sub(pt.players, 1, (strfind(pt.players, player..","))))};
+					lines[#lines + 1] = { "D", "  "..pt.reason, "|cffff0000"..decay[#playerIndex].." DKP|r", 1.0, 0, 0 }
+				elseif tonumber(pt.dkp) < 0 then
+					lines[#lines + 1] = { "D", "  "..pt.reason, "|cffff0000"..CommDKP_round(pt.dkp, rounding).." DKP|r", 1.0, 0, 0 }
+				else
+					lines[#lines + 1] = { "D", "  "..pt.reason, "|cff00ff00"..CommDKP_round(pt.dkp, rounding).." DKP|r", 0, 1.0, 0 }
+				end
+			elseif pt.cost then
+				lines[#lines + 1] = { "D", "  "..(pt.zone or "")..": |cffff0000"..(pt.boss or "").."|r", pt.loot.." |cffff0000("..pt.cost.." DKP)|r", 1.0, 1.0, 1.0 }  -- AD-24 G5
+			end
+		end
+	end
+	tc.byPlayer[player] = rec
+	return rec
+end
+
 function CommDKP:ShowPlayerHistoryTooltip(owner, player)
 	if not owner or type(player) ~= "string" or player == "" then return end          -- AD-24 G1 (BR-17.6)
 	if issecretvalue and issecretvalue(player) then return end                         -- AD-24 G1 (BR-17.8)
 
-	local PlayerTable = {}
-	local c, PlayerSearch, PlayerSearch2, LifetimeSearch, RowCount, curDate;
+	local c
 	local maxCount = (core.DB and core.DB.defaults and tonumber(core.DB.defaults.TooltipHistoryCount)) or 15  -- AD-24 G2
 	if maxCount < 1 then maxCount = 15 end                                             -- AD-24 G2
-	local lookUpLimit = maxCount;                                                      -- AD-24 G2
 
-	PlayerSearch = CommDKP:TableStrFind(CommDKP:GetTable(CommDKP_DKPHistory, true), player, "players", lookUpLimit)
-	PlayerSearch2 = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), player, "player", lookUpLimit)
-	LifetimeSearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), player, "player", lookUpLimit)
+	local hist = CommDKP:GetTable(CommDKP_DKPHistory, true)
+	local loot = CommDKP:GetTable(CommDKP_Loot, true)
+	local dkpRows = CommDKP:GetTable(CommDKP_DKPTable, true)
 
 	-- AD-24 G3 (BR-17.4, T4): no profile -> grey header (same 0.67 grey as the Bidding row; hex is required by the |c below)
-	local dkpTable = CommDKP:GetTable(CommDKP_DKPTable, true)
-	local profileEntry = (LifetimeSearch and LifetimeSearch[1] and LifetimeSearch[1][1]) and dkpTable[LifetimeSearch[1][1]] or nil
+	local profileEntry = CommDKP:Index_FindRowCI(dkpRows, "player", player)
 	local GREY = { r = 0.67, g = 0.67, b = 0.67, hex = "ffababab" }
 	if profileEntry and profileEntry.class then
 		c = CommDKP:GetCColors(profileEntry.class) or GREY
@@ -365,70 +449,23 @@ function CommDKP:ShowPlayerHistoryTooltip(owner, player)
 		AddRosterTooltipLines(player, profileEntry)                                    -- AD-43 §5.3 (Community Team only)
 	end
 
-	if PlayerSearch then
-		for i=1, #PlayerSearch do
-			if not CommDKP:GetTable(CommDKP_DKPHistory, true)[PlayerSearch[i][1]].deletes and not CommDKP:GetTable(CommDKP_DKPHistory, true)[PlayerSearch[i][1]].deletedby and not CommDKP:GetTable(CommDKP_DKPHistory, true)[PlayerSearch[i][1]].hidden then
-				tinsert(
-					PlayerTable, {
-						reason = CommDKP:GetTable(CommDKP_DKPHistory, true)[PlayerSearch[i][1]].reason, 
-						date = CommDKP:GetTable(CommDKP_DKPHistory, true)[PlayerSearch[i][1]].date, 
-						dkp = CommDKP:GetTable(CommDKP_DKPHistory, true)[PlayerSearch[i][1]].dkp, 
-						players = CommDKP:GetTable(CommDKP_DKPHistory, true)[PlayerSearch[i][1]].players
-					}
-				)
-			end
-		end
-	end
+	local rounding = core.DB.modes.rounding
+	local rec = CommDKP:PlayerHistoryTipLines(player, hist, loot, maxCount, rounding)
 
-	if PlayerSearch2 then
-		for i=1, #PlayerSearch2 do
-			if not CommDKP:GetTable(CommDKP_Loot, true)[PlayerSearch2[i][1]].deletes and not CommDKP:GetTable(CommDKP_Loot, true)[PlayerSearch2[i][1]].deletedby and not CommDKP:GetTable(CommDKP_Loot, true)[PlayerSearch2[i][1]].hidden then
-				tinsert(PlayerTable, {
-					loot = CommDKP:GetTable(CommDKP_Loot, true)[PlayerSearch2[i][1]].loot, 
-					date = CommDKP:GetTable(CommDKP_Loot, true)[PlayerSearch2[i][1]].date, 
-					zone = CommDKP:GetTable(CommDKP_Loot, true)[PlayerSearch2[i][1]].zone, 
-					boss = CommDKP:GetTable(CommDKP_Loot, true)[PlayerSearch2[i][1]].boss, 
-					cost = CommDKP:GetTable(CommDKP_Loot, true)[PlayerSearch2[i][1]].cost
-				})
-			end
-		end
-	end
-
-	table.sort(PlayerTable, function(a, b)
-		return a["date"] > b["date"]
-	end)
-
-	if #PlayerTable > 0 then
-		if #PlayerTable > maxCount then                                                  -- AD-24 G2
-			RowCount = maxCount                                                            -- AD-24 G2
-		else
-			RowCount = #PlayerTable;
-		end
-
-		for i=1, RowCount do
-			if date("%m/%d/%y", PlayerTable[i].date) ~= curDate then
-				curDate = date("%m/%d/%y", PlayerTable[i].date)
-				GameTooltip:AddLine(date("%m/%d/%y", PlayerTable[i].date), 1.0, 1.0, 1.0, true);
-			end
-			if PlayerTable[i].dkp then
-				if strfind(PlayerTable[i].dkp, "%%") then
-					local decay = {strsplit(",", PlayerTable[i].dkp)}
-					-- get substring till player name and split to get correct player index for decay list
-					local playerIndex = {strsplit(",", string.sub(PlayerTable[i].players, 1, (strfind(PlayerTable[i].players, player..","))))};
-					GameTooltip:AddDoubleLine("  "..PlayerTable[i].reason, "|cffff0000"..decay[#playerIndex].." DKP|r", 1.0, 0, 0);
-				elseif tonumber(PlayerTable[i].dkp) < 0 then
-					GameTooltip:AddDoubleLine("  "..PlayerTable[i].reason, "|cffff0000"..CommDKP_round(PlayerTable[i].dkp, core.DB.modes.rounding).." DKP|r", 1.0, 0, 0);
-				else
-					GameTooltip:AddDoubleLine("  "..PlayerTable[i].reason, "|cff00ff00"..CommDKP_round(PlayerTable[i].dkp, core.DB.modes.rounding).." DKP|r", 0, 1.0, 0);
-				end
-			elseif PlayerTable[i].cost then
-				GameTooltip:AddDoubleLine("  "..(PlayerTable[i].zone or "")..": |cffff0000"..(PlayerTable[i].boss or "").."|r", PlayerTable[i].loot.." |cffff0000("..PlayerTable[i].cost.." DKP)|r", 1.0, 1.0, 1.0);  -- AD-24 G5
+	if rec.n > 0 then
+		local lines = rec.lines
+		for i = 1, #lines do
+			local l = lines[i]
+			if l[1] == "L" then
+				GameTooltip:AddLine(l[2], l[3], l[4], l[5], l[6])
+			else
+				GameTooltip:AddDoubleLine(l[2], l[3], l[4], l[5], l[6])
 			end
 		end
 		if profileEntry then                                                             -- AD-24 G4 (BR-17.4)
 			GameTooltip:AddDoubleLine(" ", " ", 1.0, 1.0, 1.0);
-			GameTooltip:AddLine("  |cff00ff00"..L["LIFETIMEEARNED"]..": "..CommDKP_round(profileEntry.lifetime_gained, core.DB.modes.rounding).."|r", 1.0, 1.0, 1.0, true);
-			GameTooltip:AddLine("  |cffff0000"..L["LIFETIMESPENT"]..": "..CommDKP_round(profileEntry.lifetime_spent, core.DB.modes.rounding).."|r", 1.0, 1.0, 1.0, true);
+			GameTooltip:AddLine("  |cff00ff00"..L["LIFETIMEEARNED"]..": "..CommDKP_round(profileEntry.lifetime_gained, rounding).."|r", 1.0, 1.0, 1.0, true);
+			GameTooltip:AddLine("  |cffff0000"..L["LIFETIMESPENT"]..": "..CommDKP_round(profileEntry.lifetime_spent, rounding).."|r", 1.0, 1.0, 1.0, true);
 		end
 	else
 		GameTooltip:AddLine("No DKP Entries", 1.0, 1.0, 1.0, true);

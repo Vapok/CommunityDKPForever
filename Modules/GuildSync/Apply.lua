@@ -150,8 +150,9 @@ function P.AWARD(self, ctx, x, op)
 	if CommDKP:Index_FindByIndex(b.hist, d.index) then return end
 	local players = { strsplit(",", strsub(d.players, 1, -2)) }
 	local amt = tonumber(d.dkp)
-	tinsert(b.hist, 1, d)
-	CommDKP:Index_NoteInsert(b.hist, d, 1)
+	local pos = CommDKP:History_InsertPos(b.hist, d.date)   -- AD-61: live ops land at 1, catch-up ops sorted
+	tinsert(b.hist, pos, d)
+	CommDKP:Index_NoteInsert(b.hist, d, pos)
 	for i = 1, #players do
 		local name = players[i]
 		local row = CommDKP:Index_FindRowCI(b.rows, "player", name)
@@ -173,8 +174,9 @@ function P.DECAY(self, ctx, x, op)
 	if CommDKP:Index_FindByIndex(b.hist, d.index) then return end
 	local players = { strsplit(",", strsub(d.players, 1, -2)) }
 	local dkp = { strsplit(",", d.dkp) }
-	tinsert(b.hist, 1, d)
-	CommDKP:Index_NoteInsert(b.hist, d, 1)
+	local pos = CommDKP:History_InsertPos(b.hist, d.date)   -- AD-61: live ops land at 1, catch-up ops sorted
+	tinsert(b.hist, pos, d)
+	CommDKP:Index_NoteInsert(b.hist, d, pos)
 	for i = 1, #players do
 		local name = players[i]
 		local row = CommDKP:Index_FindRowCI(b.rows, "player", name)
@@ -205,8 +207,9 @@ function P.LOOT(self, ctx, x, op)
 	local dirty = Dirty(ctx)
 	if CommDKP:Index_FindByIndex(b.loot, d.index) then return end
 	ApplyLootCost(ctx, b, team, d)
-	tinsert(b.loot, 1, d)
-	CommDKP:Index_NoteInsert(b.loot, d, 1)
+	local pos = CommDKP:History_InsertPos(b.loot, d.date)   -- AD-61: live ops land at 1, catch-up ops sorted
+	tinsert(b.loot, pos, d)
+	CommDKP:Index_NoteInsert(b.loot, d, pos)
 	dirty.loot, dirty.roster, dirty.pip = true, true, true
 end
 
@@ -270,8 +273,9 @@ function P.DEL_HIST(self, ctx, x, op)
 		end
 	end
 	if t then t.deletedby = d.index end
-	tinsert(b.hist, 1, d)
-	CommDKP:Index_NoteInsert(b.hist, d, 1)
+	local pos = CommDKP:History_InsertPos(b.hist, d.date)   -- AD-61: live ops land at 1, catch-up ops sorted
+	tinsert(b.hist, pos, d)
+	CommDKP:Index_NoteInsert(b.hist, d, pos)
 	dirty.dkpHist, dirty.roster, dirty.pip = true, true, true
 end
 

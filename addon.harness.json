@@ -51,6 +51,7 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp055_legacy_wire_retirement.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp056_guildsync_direct_apply.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp057_guildsync_perf.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp061_guildsync_snapshot.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp061_guildsync_snapshot.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp052_history_tabs_perf.lua"
   ]
 }

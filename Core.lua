@@ -1905,14 +1905,54 @@ end
 function CommDKP:CachePlayerMeta(name, meta, fillOnly)   -- meta: spec, roleData, version, class (placeholders ignored)
 	if type(name) ~= "string" or name == "" or type(meta) ~= "table" then return end
 	core.PlayerMeta = core.PlayerMeta or {}; core.PlayerMetaCount = core.PlayerMetaCount or 0
-	local e = core.PlayerMeta[name]
+	-- AD-66 (R-66.4): O(1) FIFO-by-touch eviction queue; all state on core.PlayerMetaQ (session only, self-contained body).
+	local pm = core.PlayerMeta
+	local q = core.PlayerMetaQ
+	if q == nil or q.owner ~= pm then   -- adopt a table put in place by a reset/test: order by (t or 0), then name
+		local list = {}
+		for k in pairs(pm) do list[#list + 1] = k end
+		table.sort(list, function(a, b)
+			local ta, tb = (pm[a].t or 0), (pm[b].t or 0)
+			if ta ~= tb then return ta < tb end
+			return a < b
+		end)
+		q = { owner = pm, names = {}, seqs = {}, head = 1, tail = 0, last = {}, seq = 0 }
+		for i = 1, #list do
+			q.seq = q.seq + 1; q.tail = q.tail + 1
+			q.names[q.tail] = list[i]; q.seqs[q.tail] = q.seq; q.last[list[i]] = q.seq
+		end
+		core.PlayerMetaQ = q
+	end
+	local e = pm[name]
 	if not e then
 		if core.PlayerMetaCount >= 300 then
-			local oldK, oldT
-			for k, v in pairs(core.PlayerMeta) do if oldT == nil or (v.t or 0) < oldT then oldK, oldT = k, (v.t or 0) end end
-			if oldK then core.PlayerMeta[oldK] = nil; core.PlayerMetaCount = core.PlayerMetaCount - 1 end
+			local evicted = false
+			while q.head <= q.tail do
+				local n, s = q.names[q.head], q.seqs[q.head]
+				q.names[q.head], q.seqs[q.head] = nil, nil
+				q.head = q.head + 1
+				if q.last[n] == s and pm[n] ~= nil then
+					pm[n] = nil; q.last[n] = nil; core.PlayerMetaCount = core.PlayerMetaCount - 1; evicted = true
+					break
+				end
+			end
+			if not evicted then   -- fallback: entries injected after adoption (queue ran empty)
+				local oldK, oldT
+				for k, v in pairs(core.PlayerMeta) do if oldT == nil or (v.t or 0) < oldT then oldK, oldT = k, (v.t or 0) end end
+				if oldK then core.PlayerMeta[oldK] = nil; q.last[oldK] = nil; core.PlayerMetaCount = core.PlayerMetaCount - 1 end
+			end
 		end
-		e = {}; core.PlayerMeta[name] = e; core.PlayerMetaCount = core.PlayerMetaCount + 1
+		e = {}; pm[name] = e; core.PlayerMetaCount = core.PlayerMetaCount + 1
+	end
+	q.seq = q.seq + 1; q.tail = q.tail + 1
+	q.names[q.tail] = name; q.seqs[q.tail] = q.seq; q.last[name] = q.seq
+	if q.tail - q.head + 1 > 616 then   -- compaction: keep live slots in order (O(300), amortized O(1))
+		local nn, ns, c = {}, {}, 0
+		for i = q.head, q.tail do
+			local n, s = q.names[i], q.seqs[i]
+			if q.last[n] == s and pm[n] ~= nil then c = c + 1; nn[c] = n; ns[c] = s end
+		end
+		q.names, q.seqs, q.head, q.tail = nn, ns, 1, c
 	end
 	if not CommDKP:IsPlaceholderMeta("spec", meta.spec) and (not fillOnly or e.spec == nil) then e.spec = meta.spec end
 	if type(meta.roleData) == "string" and meta.roleData ~= "" and (not fillOnly or e.roleData == nil) then e.roleData = meta.roleData end

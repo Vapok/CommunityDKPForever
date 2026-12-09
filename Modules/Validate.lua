@@ -325,6 +325,7 @@ local function validateStep(job, deadline)
 end
 
 function CommDKP:ValidateLootTable()  -- validation starts here
+	if CommDKP.PRM and CommDKP.PRM:IsPRMContext() then CommDKP:Print(L["VALIDATEGMONLY"]) return end
 	if ValInProgress then
 		CommDKP:Print(L["VALIDATEINPROG"])
 		return

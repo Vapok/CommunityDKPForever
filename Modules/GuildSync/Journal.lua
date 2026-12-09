@@ -411,7 +411,7 @@ function J:NextSeq(c)
 end
 
 -- Builds, validates and stores a new op; marks it applied (the author already changed its tables).
-function J:Author(k, t, x)
+function J:Author(k, t, x, opts)
 	if J.readOnly then return nil, "readonly" end
 	local st = self:Get()
 	local gk = self:Key()
@@ -419,10 +419,18 @@ function J:Author(k, t, x)
 	local c = self:Chain()
 	if not c then return nil, "chain" end
 	local ve = type(st.vv) == "table" and st.vv[c]
+	local L = st.lamport + 1
+	if type(opts) == "table" and opts.hlc then                       -- AD-68 D-68.1 HLC floor (deliberate settings only)
+		local now = GetServerTime and GetServerTime()
+		if type(now) == "number" and now == now and now > 0 and now < 2147483647 then
+			now = math.floor(now)
+			if now > L then L = now end
+		end
+	end
 	local op = {
 		a = CommDKP.PRM.Store.CanonicalName(CommDKP:GetPlayerName()), c = c, s = self:NextSeq(c),
 		p = (type(ve) == "table" and ve.h) or CommDKP.PRM.Hash.ZERO,
-		L = st.lamport + 1, ts = GetServerTime and GetServerTime() or time(), e = st.epoch,
+		L = L, ts = GetServerTime and GetServerTime() or time(), e = st.epoch,
 		k = k, t = t, x = Copy(x),
 	}
 	op.h = J.OpHash(gk, op)

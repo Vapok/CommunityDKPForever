@@ -146,7 +146,7 @@ function A:OnLegacySend(prefix, data, target, targetTeam)
 	end
 	if self.SETTINGS_PREFIX[prefix] then
 		if self.RecordSettingsDiff then
-			self:RecordSettingsDiff{ scope = "guild", source = "broadcast",
+			self:RecordSettingsDiff{ scope = "guild", source = "broadcast", force = true,
 				tables = { [self.SETTINGS_PREFIX[prefix]] = true },
 				items = (prefix ~= "CommDKPDKPModes") and type(data) == "table" and data[2] or nil }
 		end
@@ -484,7 +484,7 @@ end
 
 -- Changed price items of group g ("min"|"max") per team vs the per-item LWW value.
 -- Returns { { team = "1", items = { { gid, key, v }, ... } }, ... }, items sorted by gid.
-local function PriceChanges(g, list)
+local function PriceChanges(g, list, force)
 	local st = GS.Journal:Get()
 	local lww = st and st.lww or {}
 	local teams = {}
@@ -500,7 +500,7 @@ local function PriceChanges(g, list)
 				if gid then
 					local key = g == "min" and tostring(v.itemID ~= nil and v.itemID or k) or nil
 					local e = lww[gid]
-					if not (type(e) == "table" and e.v ~= nil and SameValue(v, e.v)) then
+					if force or not (type(e) == "table" and e.v ~= nil and SameValue(v, e.v)) then
 						rows[#rows + 1] = { gid = gid, key = key, v = v }
 					end
 				end
@@ -516,9 +516,9 @@ end
 
 -- Packs changed items into PRICES ops under the MAX_OP budget. Every items table is built fresh from the
 -- sorted rows (contiguous array for max, string-keyed map for min): never a filtered copy of a sparse table.
-function A:RecordPrices(g, list, ct)
+function A:RecordPrices(g, list, ct, opts)
 	local J, E = GS.Journal, GS.Engine
-	local teams = PriceChanges(g, list)
+	local teams = PriceChanges(g, list, opts and opts.force)
 	if #teams == 0 then return 0 end
 	local budget = (C().MAX_OP or 2000) - 700
 	local n = 0
@@ -526,7 +526,7 @@ function A:RecordPrices(g, list, ct)
 
 	local function Flush()
 		if d and count > 0 then
-			local op, why = J:Author("PRICES", ct, { g = g, d = d, ct = ct, tt = ct })
+			local op, why = J:Author("PRICES", ct, { g = g, d = d, ct = ct, tt = ct }, { hlc = opts and opts.hlc })
 			if not op then
 				RecordedFail("PRICES", why)
 			else
@@ -588,15 +588,16 @@ function A:RecordSettingsDiff(ev)
 				cur = { Copy(core.DB and core.DB[g == "min" and "MinBidBySlot" or "MaxBidBySlot"]) or {}, {} }
 			end
 			local e = st and st.lww and st.lww[g]
-			if not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
+			if ev.force or not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
 				local k = g == "modes" and "SET_MODES" or (g == "min" and "SET_MIN" or "SET_MAX")
-				local op, why = J:Author(k, "*", { d = cur, ct = ct, tt = ct })
+				local op, why = J:Author(k, "*", { d = cur, ct = ct, tt = ct }, { hlc = ev.source ~= "bootstrap" })
 				if not op then
 					RecordedFail(k, why)
 				else
 					J:SetLWW(g, op, cur)           -- same value shape the receiver stores (x.d)
 					self.lastOwn[g] = { L = op.L, at = GetTime() }
 					if E and E.BroadcastOp then E:BroadcastOp(op) end
+					Trace("gsync: settings %s authored L=%d force=%s src=%s", g, op.L, tostring(ev.force), tostring(ev.source))
 					n = n + 1
 				end
 			end
@@ -604,7 +605,7 @@ function A:RecordSettingsDiff(ev)
 	end
 	if ev.items ~= nil then
 		for _, g in ipairs({ "min", "max" }) do
-			if want[g] then n = n + self:RecordPrices(g, ev.items, ct) end
+			if want[g] then n = n + self:RecordPrices(g, ev.items, ct, { force = ev.force, hlc = ev.source ~= "bootstrap" }) end
 		end
 	end
 	if n > 0 and E and E.ScheduleHead then E:ScheduleHead("authored") end

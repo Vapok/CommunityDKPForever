@@ -1220,6 +1220,9 @@ core.L = {
   STAGE_BADGE_SHARED_TT_GUILD = "These values are shared. Officers save them for everyone in your guild.",
   STAGE_BADGE_SHARED_TT_TEAM = "These values are shared. Officers save them for everyone on your team.",
   STAGE_BCAST_DIRTY_TT = "Save or discard your changes first.",
+  STAGE_BCAST_SAVE_SEND = "Save and Broadcast",
+  STAGE_BCAST_UNSAVED_ONE = "You have 1 unsaved change. Save it and broadcast?\n\nCancel sends nothing and keeps the change unsaved.",
+  STAGE_BCAST_UNSAVED = "You have %d unsaved changes. Save them and broadcast?\n\nCancel sends nothing and keeps the changes unsaved.",
   STAGE_CHANGES_N = "%d changes:",
   STAGE_CHANGES_ONE = "1 change:",
   STAGE_CONFIRM_CAPTION_GUILD = "Everyone in this guild will use these rules. %s",
@@ -1364,7 +1367,7 @@ core.L = {
   GSYNC_PUB_NOTOFFICER = "Guild settings were not sent: only officers can publish guild settings.",
   GSYNC_PUB_NOTREADY = "Guild settings were not sent: Guild Sync is not ready yet. Try again in a moment.",
   GSYNC_PUB_CATCHUP = "Guild settings were not sent: Guild Sync is still catching up (%d changes). Your edits are kept; try again in a moment.",
-  GSYNC_PUB_UNSAVED = "Save or discard your pending changes first. Broadcast sends saved values only.",
+  GSYNC_PUB_UNSAVED = "Save or discard your pending changes first. Broadcast sends saved values only.", -- AD-69: unused on 1.2.x (Option 1); 2.0.0 still prints it
   GSYNC_PREFIX_FAIL = "Guild Sync: could not register %s (code %s). Run /dkp test.",
 
   -- CDKP-044 (AD-48): Loot Drops window, loot announcements card, /dkp loottest

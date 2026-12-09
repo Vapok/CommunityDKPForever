@@ -653,6 +653,15 @@ end
 ------------------------------------------------
 local vvCache = setmetatable({}, { __mode = "k" })        -- [team] = vv (session only)
 local rolesWait = setmetatable({}, { __mode = "k" })      -- [team] = true while an op is ahead of our roles
+-- AD-64 §4.1: session-only fold cache, built by every full Commit; never persisted, never on the wire.
+local fold = setmetatable({}, { __mode = "k" })           -- [team] = cache (see Commit)
+
+-- AD-64 §4.1 / D-64.8: drop the cache (an out-of-band mutation happened) and rebuild from the log.
+function Ops:InvalidateFold(teamId)
+	local team = PRM:ResolveTeam(teamId)
+	if team then fold[team] = nil end
+	return self:ScheduleMaterialize(teamId)
+end
 
 -- Enough shape to fold safely; SavedVariables may have been edited or damaged.
 local function Usable(op)
@@ -707,6 +716,7 @@ end
 
 -- Bottom-up merge sort that can yield between elements (table.sort cannot). less must be a strict total order.
 local function SlicedSort(list, less, tick)
+	Probe("slicedSort")
 	local n = #list
 	local src, dst = list, {}
 	local width = 1
@@ -746,6 +756,7 @@ end
 
 -- Materialized view of a history or loot op: the legacy entry in display units plus the op fields.
 local function Entry(op)
+	Probe("entry")
 	local x = op.x
 	local e = Copy(x)
 	if x.players ~= nil then
@@ -964,7 +975,7 @@ end
 local SettingsToKeep                                   -- defined with the settings comparison below (AD-44 §6.2)
 
 -- Step 5. Runs without yielding: the tables are never visible half rebuilt.
-local function Commit(team, state, rows, quarantine, vv, repair, waiting)
+local function Commit(team, state, rows, quarantine, vv, repair, waiting, last, histBy, lootBy)
 	local mat = team.mat
 	for _, name in ipairs(OUTPUT_TABLES) do
 		mat[name] = mat[name] or {}
@@ -977,6 +988,7 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 	end
 	local defaults = RowDefaults()
 	local dkpTable = Wipe(mat.DKPTable[BUCKET])
+	local rowOf = {}
 	for i, new in ipairs(rows) do
 		-- The row object is reused. A field no op owns keeps its local value, unless that value is only a default or
 		-- something an op once supplied: those are re-derived, so every delivery order ends in the same row.
@@ -997,6 +1009,7 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 		row.player, row.class = new.player, new.class
 		row.dkp, row.lifetime_gained, row.lifetime_spent = new.dkp, new.lg, new.ls
 		dkpTable[i] = row
+		rowOf[new.player] = row
 	end
 
 	local function Fill(name, source)
@@ -1009,6 +1022,10 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 	Fill("Archive", state.archive)
 	Fill("MinBids", state.minBids)
 	Fill("MaxBids", state.maxBids)
+	-- AD-64 D-64.4 / I-64.4: every refilled table is touched, so stamp-keyed caches (AD-61/62/63) never go stale.
+	if CommDKP.Index_Touch then
+		for _, name in ipairs(OUTPUT_TABLES) do CommDKP:Index_Touch(mat[name][BUCKET]) end
+	end
 
 	if type(team.db) == "table" then
 		-- the zero-sum bank is live state, not part of a modes op (§6.8): a rebuild must not drop or rewind it
@@ -1028,6 +1045,19 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 	vvCache[team] = vv
 	team._pinRepair = repair
 	rolesWait[team] = waiting or nil
+
+	-- AD-64 §4.1: fold cache for the incremental patch (64B-2). Scratch is built lazily by Patch.
+	local hist, loot = mat.DKPHistory[BUCKET], mat.Loot[BUCKET]
+	fold[team] = {
+		rv = team.roles and team.roles.rv, pins = team.roles and team.roles.pins, base = team.base,
+		last = last or { L = 0, a = "", s = 0 },
+		bal = state.balances, rowOf = rowOf, rows = dkpTable, nRows = #dkpTable,
+		hist = hist, nHist = #hist, hFirst = hist[1], hLast = hist[#hist],
+		loot = loot, nLoot = #loot, lFirst = loot[1], lLast = loot[#loot],
+		histBy = histBy, lootBy = lootBy,                   -- histIdx / lootIdx: built lazily by the first DEL_* patch
+		standby = state.standby, minBids = state.minBids, maxBids = state.maxBids, maxByItem = state.maxByItem,
+		roster = state.roster, db = state.db,
+	}
 end
 
 -- Steps 1-5, as the body of a coroutine. tick() yields when the slice budget is spent.
@@ -1085,9 +1115,10 @@ local function Run(teamId, tick)
 			if by[e.index] then e.deletedby = by[e.index] end
 			tick()
 		end
+		return by
 	end
-	Link(state.history, state.histDeletes)
-	Link(state.loot, state.lootDeletes)
+	local histBy = Link(state.history, state.histDeletes)
+	local lootBy = Link(state.loot, state.lootDeletes)
 
 	local names, listed = {}, {}
 	for _, source in ipairs({ state.balances, state.roster }) do
@@ -1119,7 +1150,10 @@ local function Run(teamId, tick)
 	team.lamport = math.max(apply[#apply] and apply[#apply].L or 0,
 		TopL(team, PRM.Store.CanonicalName(CommDKP:GetPlayerName())),
 		base and IsInt(base.L) and base.L or 0)
-	Commit(team, state, rows, quarantine, vv, repair, waiting)              -- 5
+	local lastOp = apply[#apply]
+	Probe("fullRun")
+	Commit(team, state, rows, quarantine, vv, repair, waiting,              -- 5
+		lastOp and { L = lastOp.L, a = lastOp.a, s = lastOp.s } or nil, histBy, lootBy)
 	if PRM.Meta and PRM.Meta.HydrateTeam then pcall(PRM.Meta.HydrateTeam, PRM.Meta, team) end   -- AD-53 D-53.5: fill-only, local display data
 	if PRM.RefreshTeamUI then PRM:RefreshTeamUI(team.meta.id) end
 end

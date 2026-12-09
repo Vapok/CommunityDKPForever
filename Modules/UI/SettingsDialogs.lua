@@ -1,7 +1,7 @@
 --[[
 	CDKP-042 (AD-47 §4, chunks 47I/47J): modal dialogs and staged-state widgets for the Looting Modes window / DKP Options tab.
 	SD.Pure (ButtonRow, Truncate), §4.1 SD:Confirm, §4.2 SD:Leave, §4.3 SD.CreatePill, §4.4 SD.StyleSave,
-	§4.5 SD.GateBroadcast, §4.6 SD.CreateBadge.
+	§4.5 SD.GateBroadcast, §4.6 SD.CreateBadge, §4.7 SD.BroadcastDialog / SD.SaveAndBroadcast (AD-69 §4).
 
 	- Plain frames only (no templates). Backdrops only through the kit (CreateForeverWindow / CreatePixelBorder).
 	- Pure helpers sit on SD.Pure and touch no frame, so the headless suite can load this file with a stub core.
@@ -561,6 +561,7 @@ end
 ------------------------------------------------
 -- §4.5 Broadcast gate (O-6)
 ------------------------------------------------
+-- AD-69: unused since CDKP-064 Option 1 (kept for API parity with 1.2.x)
 function SD.GateBroadcast(btn, dirty)
 	if not btn then return end
 	if btn.SetMotionScriptsWhileDisabled then btn:SetMotionScriptsWhileDisabled(true) end
@@ -574,6 +575,70 @@ function SD.GateBroadcast(btn, dirty)
 		btn:Enable()
 		SetTip(btn, btn.cdkpBcastOrigTip or nil)
 	end
+end
+
+------------------------------------------------
+-- §4.7 Broadcast prompt: Save and Broadcast / Cancel (AD-69 §4, CDKP-064)
+------------------------------------------------
+-- AD-69 §4.6: "Save and Broadcast" can exceed the stock button width. The shared StaticPopupN button is widened on
+-- show and restored on hide, so the width never leaks into the next popup.
+local function PopupButton1(self)
+	return self and (self.button1 or (self.GetButton1 and self:GetButton1())) or nil
+end
+
+local function FitButton1(self)
+	local b = PopupButton1(self)
+	local fs = b and b.GetFontString and b:GetFontString()
+	if not (fs and b.SetWidth and b.GetWidth) then return end
+	b.cdkpBcastW = b.cdkpBcastW or b:GetWidth()
+	local need = (fs:GetStringWidth() or 0) + 24
+	if need > (b:GetWidth() or 0) then b:SetWidth(need) end
+end
+
+local function RestoreButton1(self)
+	local b = PopupButton1(self)
+	if b and b.cdkpBcastW and b.SetWidth then
+		b:SetWidth(b.cdkpBcastW)
+		b.cdkpBcastW = nil
+	end
+end
+
+-- AD-69 §4.1 (CDKP-064 Option 1). Builds the StaticPopup for a Broadcast button, or returns nil when the click must stop
+-- (publish gate refused, or a staged value is invalid: the reason is already shown). Never discards edits.
+-- prefixes: the SendData prefixes send() covers, e.g. { CommDKPMinBid = true }. send(): the raw Broadcast body (no gate).
+function SD.BroadcastDialog(surface, cleanText, prefixes, send)
+	if not CommDKP:CanPublishGuildSettings("broadcast") then return nil end      -- AD-68 §4.5
+	local S = CommDKP.SettingsStaging
+	local n = S and S:Count(surface, { flush = true }) or 0                       -- AD-69 §3.1: typed-only text counts
+	local d = { timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3 }
+	if n == 0 then                                                                -- BR-8: today's prompt, Yes forces the Broadcast
+		d.text, d.button1, d.button2 = cleanText, L.YES or "Yes", L.NO or "No"
+		d.OnAccept = function()
+			if CommDKP:CanPublishGuildSettings("broadcast") then send() end          -- state may change while the popup is open
+		end
+		return d
+	end
+	if not S:Validate(surface) then return nil end                                -- AC-2d fail fast: reason shown, nothing sent
+	local fmt = n == 1 and L.STAGE_BCAST_UNSAVED_ONE or L.STAGE_BCAST_UNSAVED
+	d.text = (fmt or "You have %d unsaved changes. Save them and broadcast?"):format(n)
+	d.button1 = L.STAGE_BCAST_SAVE_SEND or "Save and Broadcast"
+	d.button2 = L.CANCEL or "Cancel"
+	d.OnShow, d.OnHide = FitButton1, RestoreButton1                               -- §4.6
+	d.OnAccept = function() SD.SaveAndBroadcast(surface, prefixes, send) end
+	-- No OnCancel: Cancel, Escape and the close button save nothing, send nothing and keep the edits staged (BR-6).
+	return d
+end
+
+-- AD-69 §4.3. Returns true when it saved (or had nothing to save) and broadcast.
+function SD.SaveAndBroadcast(surface, prefixes, send)
+	local S = CommDKP.SettingsStaging
+	if not (S and CommDKP:CanManage("settings.edit")) then return false end
+	if not CommDKP:CanPublishGuildSettings("broadcast") then return false end    -- prints the reason; edits stay staged
+	if not S:Validate(surface) then return false end                               -- re-check: the boxes may have changed
+	local ok, n = S:Commit(surface, { broadcast = { prefixes = prefixes, send = send } })
+	if not ok then return false end                                                -- refused / rolled back: nothing sent
+	if (n or 0) == 0 then send() end                                               -- nothing left to save: plain Broadcast
+	return true
 end
 
 ------------------------------------------------

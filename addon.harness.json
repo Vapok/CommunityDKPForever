@@ -58,6 +58,7 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp058_prm_incremental_fold.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp059_prm_compaction.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp060_prm_meta_pages_minor.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp063_settings_propagation.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp063_settings_propagation.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp064_live_staging.lua"
   ]
 }

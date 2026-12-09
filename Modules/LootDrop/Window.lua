@@ -529,8 +529,7 @@ local function SubtitleText(v)
 	local sec = v.sections[#v.sections]
 	if not sec then return "" end
 	local who = CommDKP:StripRealm(sec.announcer) or sec.announcer or "?"
-	local key = (sec.kind == "RL" and "LOOTWIN_RL") or (sec.kind == "PL" and "LOOTWIN_PL") or "LOOTWIN_ML"
-	return Str(key):format(CommDKP.Widgets.StripEscapes(who))
+	return Str("LOOTWIN_ML"):format(CommDKP.Widgets.StripEscapes(who))
 end
 
 local function AcquireRow()

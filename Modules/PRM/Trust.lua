@@ -592,8 +592,7 @@ local PREPARE = {
 	REVOKE = function(team, teamId, fields)
 		local who = PRM.Store.CanonicalName(fields.who)
 		if not (who and team.roles.officers[who]) then return false, "not_officer" end
-		-- the cutoff is the highest op of theirs we have seen, including any still waiting for a rebuild
-		if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
+		-- the cutoff is the highest op of theirs we have seen; AuthorRoles runs this inside Ops:WhenSettled (AD-64)
 		local seen = PRM.Ops:GetVV(teamId)[who]
 		if team._pinRepair and team._pinRepair[who] then
 			-- AD-41 35H2-R1: never sign the zeroed VV of a chain in repair; sign its highest pin again
@@ -610,7 +609,6 @@ local PREPARE = {
 		local to = PRM.Store.CanonicalName(fields.to)
 		if not (to and team.roles.officers[to] == "CO_LEADER") then return false, "not_co_leader" end
 		fields.oldCreatorBecomes = fields.oldCreatorBecomes or "CO_LEADER"
-		if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
 		local me = PRM.Store.CanonicalName(CommDKP:GetPlayerName())
 		local top = 0
 		for s in pairs(me and team.log and team.log[me] or {}) do
@@ -629,43 +627,67 @@ local PREPARE = {
 	end,
 }
 
+-- Kinds whose PREPARE reads the materialized log: they run once the team is settled (AD-64 §6.1).
+local PREPARE_SETTLES = { REVOKE = true, TRANSFER = true }
+
+-- Success hook (Sync.lua sets Trust.OnAuthored); then done(ok, why) exactly once. Returns ok, why.
+local function Finish(teamId, ok, why, done)
+	if ok and Trust.OnAuthored then Trust:OnAuthored(teamId) end
+	if done then done(ok, why) end
+	return ok, why
+end
+
 -- ok, why. kind: GRANT {who, role} | REVOKE {who} | TRANSFER {to, oldCreatorBecomes?} | DISSOLVE | RENAME {name} |
--- SEAL
-function Trust:AuthorRoles(teamId, kind, fields)
+-- SEAL. REVOKE / TRANSFER may be asynchronous: then false, "queued" is returned and done(ok, why) reports the outcome.
+function Trust:AuthorRoles(teamId, kind, fields, done)
 	local action = AUTHORABLE[kind or ""]
-	if not action then return false, "kind" end
+	if not action then return Finish(teamId, false, "kind", done) end
 	fields = CopyMap(fields or {})
 	local prepare = PREPARE[kind]
-	if prepare then
-		if PRM.Store.readOnly then return false, "readonly" end
-		local team = PRM:ResolveTeam(teamId)
-		if not (team and type(team.roles) == "table") then return false, "no_team" end
-		local ok, why = prepare(team, teamId, fields)
-		if not ok then return false, why end
+	local function Run(drop)
+		if drop then return Finish(teamId, false, drop, done) end
+		if prepare then
+			if PRM.Store.readOnly then return Finish(teamId, false, "readonly", done) end
+			local team = PRM:ResolveTeam(teamId)
+			if not (team and type(team.roles) == "table") then return Finish(teamId, false, "no_team", done) end
+			local ok, why = prepare(team, teamId, fields)
+			if not ok then return Finish(teamId, false, why, done) end
+		end
+		local ok, why = Author(teamId, kind, action, fields)
+		return Finish(teamId, ok, why, done)
 	end
-	return Author(teamId, kind, action, fields)
+	if not PREPARE_SETTLES[kind] then return Run(nil) end
+	local ran, ok, why = PRM.Ops:WhenSettled(teamId, Run)
+	if ran then return ok, why end
+	return false, "queued"
 end
 
-local function Settle(teamId, kind, who, upTo)
-	local team = PRM:ResolveTeam(teamId)
-	if not (team and type(team.roles) == "table") then return false, "no_team" end
-	local c = PRM.Store.CanonicalName(who)
-	if not (c and team.roles.cutoffs and team.roles.cutoffs[c]) then return false, "no_cutoff" end
-	if not IsInt(upTo, 1) then return false, "upTo" end
-	-- AD-41 §1.4: the decision pins the op at upTo, so I have to hold it
-	if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
-	local seen = PRM.Ops:GetVV(teamId)[c]
-	local th = seen and seen.s >= upTo and TipHash(team, c, upTo)
-	if not th then return false, "not_held" end
-	return Author(teamId, kind, "roles.edit", { who = c, upTo = upTo, th = th })
+local function Settle(teamId, kind, who, upTo, done)
+	local function Run(drop)
+		if drop then return Finish(teamId, false, drop, done) end
+		local team = PRM:ResolveTeam(teamId)
+		if not (team and type(team.roles) == "table") then return Finish(teamId, false, "no_team", done) end
+		local c = PRM.Store.CanonicalName(who)
+		if not (c and team.roles.cutoffs and team.roles.cutoffs[c]) then return Finish(teamId, false, "no_cutoff", done) end
+		if not IsInt(upTo, 1) then return Finish(teamId, false, "upTo", done) end
+		-- AD-41 §1.4: the decision pins the op at upTo, so I have to hold it
+		local seen = PRM.Ops:GetVV(teamId)[c]
+		local th = seen and seen.s >= upTo and TipHash(team, c, upTo)
+		if not th then return Finish(teamId, false, "not_held", done) end
+		local ok, why = Author(teamId, kind, "roles.edit", { who = c, upTo = upTo, th = th })
+		return Finish(teamId, ok, why, done)
+	end
+	local ran, ok, why = PRM.Ops:WhenSettled(teamId, Run)
+	if ran then return ok, why end
+	return false, "queued"
 end
 
-function Trust:ApproveQuarantined(teamId, who, upTo)
-	return Settle(teamId, "QACCEPT", who, upTo)
+function Trust:ApproveQuarantined(teamId, who, upTo, done)
+	return Settle(teamId, "QACCEPT", who, upTo, done)
 end
 
-function Trust:DiscardQuarantined(teamId, who, upTo)
-	return Settle(teamId, "QREJECT", who, upTo)
+function Trust:DiscardQuarantined(teamId, who, upTo, done)
+	return Settle(teamId, "QREJECT", who, upTo, done)
 end
 
 ------------------------------------------------

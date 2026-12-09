@@ -154,9 +154,26 @@ function Ops.CoreOf(op)
 	return { a = op.a, s = op.s, p = op.p, L = op.L, ts = op.ts, rv = op.rv, ok = op.ok, x = op.x }
 end
 
+-- AD-64 R-11: session-only test instrumentation. Never read by addon logic, never persisted.
+core.PRMProbe = core.PRMProbe or {}
+local function Probe(key)
+	local p = core.PRMProbe
+	p[key] = (p[key] or 0) + 1
+end
+
+local RebuildNow   -- AD-64 §3.3: assigned in the slicer section; used by the Append clock-ceiling path
+-- AD-64 §4.4/§4.6: assigned after the fold tables; used by Append and Ingest.
+local TryPatch, FlushOwed
+local batchDepth = 0                                       -- > 0 while ScheduleIngest runs a batch (R-10)
+local legacyAuthoring = false                              -- R-4: set by Record (chunk 64C) around its Append call
+
+-- AD-64 §7: the hash of an already encoded core (Ingest encodes once and reuses the string).
+local function HashCore(teamId, raw)
+	return PRM.Hash.H64(teamId .. "|" .. raw)
+end
+
 function Ops:HashOp(teamId, op)
-	local H = PRM.Hash
-	return H.H64(teamId .. "|" .. H.CanonicalEncode(Ops.CoreOf(op)))
+	return HashCore(teamId, PRM.Hash.CanonicalEncode(Ops.CoreOf(op)))
 end
 
 ------------------------------------------------
@@ -301,7 +318,8 @@ local function FitsWire(op)
 	return #LibDeflate:EncodeForPrint(LibDeflate:CompressDeflate(raw, { level = 9 })) <= max
 end
 
-local function Shape(op)
+-- wire == true (AD-64 §7): a received op skips FitsWire; the author's Build already enforced it.
+local function Shape(op, wire)
 	if IsSecret(op) or type(op) ~= "table" then return "op" end
 	local a = op.a
 	if not IsName(a) or PRM.Store.CanonicalName(a) ~= a or not PRM.Store.IsFullName(a) then return "author" end
@@ -316,13 +334,13 @@ local function Shape(op)
 	if IsSecret(x) or type(x) ~= "table" then return "x" end
 	local why = CheckTree(x, 1, { nodes = 0 }, true) or PAYLOAD[op.ok](x)
 	if why then return why end
-	if not FitsWire(op) then return "size" end
+	if wire ~= true and not FitsWire(op) then return "size" end
 	return nil
 end
 
 -- ok, why. Shape, types and limits only; the hash needs the team id and is checked by Ingest.
-function Ops:ValidateShape(op)
-	local ran, why = pcall(Shape, op)
+function Ops:ValidateShape(op, wire)
+	local ran, why = pcall(Shape, op, wire)
 	if not ran then return false, "malformed" end
 	if why then return false, why end
 	return true
@@ -479,7 +497,7 @@ function Ops:Append(teamId, ok, x)
 	-- AD-38 §15 MF-1: never behind my own chain; a clock at the ceiling is recomputed once before refusing
 	local L = math.max(team.lamport or 0, TopL(team, a)) + 1
 	if L > MAX_INT then
-		self:MaterializeNow(teamId)
+		RebuildNow(teamId)
 		L = math.max(team.lamport or 0, TopL(team, a)) + 1
 	end
 
@@ -514,11 +532,15 @@ function Ops:Append(teamId, ok, x)
 		chain = {}
 		team.log[a] = chain
 	end
+	-- AD-64 §4.6: store and patch one slice at a time, so condition 8 holds per slice; any slice that is not
+	-- patched leaves one rebuild to schedule at the end.
+	local patching = not legacyAuthoring
 	for _, op in ipairs(built) do
 		chain[op.s] = op
 		team.lamport = op.L
+		if patching then patching = TryPatch(team, teamId, op) end
 	end
-	self:ScheduleMaterialize(teamId)
+	if not patching then self:ScheduleMaterialize(teamId) end
 	return built[1], nil, built
 end
 
@@ -584,9 +606,11 @@ end
 function Ops:Ingest(teamId, op, via)
 	local team, whyTeam = WritableTeam(teamId)
 	if not team then return "invalid", whyTeam end
-	local valid, why = self:ValidateShape(op)
+	local valid, why = self:ValidateShape(op, true)       -- AD-64 §7: no FitsWire on a received op
 	if not valid then return "invalid", why end
-	local hashed, h = pcall(self.HashOp, self, teamId, op)
+	local encoded, raw = pcall(function() return PRM.Hash.CanonicalEncode(Ops.CoreOf(op)) end)   -- one encode per op
+	if not encoded then return "invalid", "hash" end
+	local hashed, h = pcall(HashCore, teamId, raw)
 	if not hashed or h ~= op.h then return "invalid", "hash" end
 
 	-- only the hashed fields are taken: any local bookkeeping a sender attached is ignored
@@ -628,6 +652,7 @@ function Ops:Ingest(teamId, op, via)
 	if self:Classify(team, record) == "apply" then
 		team.lamport = math.max(team.lamport or 0, record.L)
 	end
+	if result == "new" and TryPatch(team, teamId, record) then return result end   -- AD-64 §4.6
 	self:ScheduleMaterialize(teamId)
 	return result
 end
@@ -637,6 +662,15 @@ end
 ------------------------------------------------
 local vvCache = setmetatable({}, { __mode = "k" })        -- [team] = vv (session only)
 local rolesWait = setmetatable({}, { __mode = "k" })      -- [team] = true while an op is ahead of our roles
+-- AD-64 §4.1: session-only fold cache, built by every full Commit; never persisted, never on the wire.
+local fold = setmetatable({}, { __mode = "k" })           -- [team] = cache (see Commit)
+
+-- AD-64 §4.1 / D-64.8: drop the cache (an out-of-band mutation happened) and rebuild from the log.
+function Ops:InvalidateFold(teamId)
+	local team = PRM:ResolveTeam(teamId)
+	if team then fold[team] = nil end
+	return self:ScheduleMaterialize(teamId)
+end
 
 -- Enough shape to fold safely; SavedVariables may have been edited or damaged.
 local function Usable(op)
@@ -691,6 +725,7 @@ end
 
 -- Bottom-up merge sort that can yield between elements (table.sort cannot). less must be a strict total order.
 local function SlicedSort(list, less, tick)
+	Probe("slicedSort")
 	local n = #list
 	local src, dst = list, {}
 	local width = 1
@@ -730,6 +765,7 @@ end
 
 -- Materialized view of a history or loot op: the legacy entry in display units plus the op fields.
 local function Entry(op)
+	Probe("entry")
 	local x = op.x
 	local e = Copy(x)
 	if x.players ~= nil then
@@ -948,7 +984,7 @@ end
 local SettingsToKeep                                   -- defined with the settings comparison below (AD-44 §6.2)
 
 -- Step 5. Runs without yielding: the tables are never visible half rebuilt.
-local function Commit(team, state, rows, quarantine, vv, repair, waiting)
+local function Commit(team, state, rows, quarantine, vv, repair, waiting, last, histBy, lootBy)
 	local mat = team.mat
 	for _, name in ipairs(OUTPUT_TABLES) do
 		mat[name] = mat[name] or {}
@@ -961,6 +997,7 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 	end
 	local defaults = RowDefaults()
 	local dkpTable = Wipe(mat.DKPTable[BUCKET])
+	local rowOf = {}
 	for i, new in ipairs(rows) do
 		-- The row object is reused. A field no op owns keeps its local value, unless that value is only a default or
 		-- something an op once supplied: those are re-derived, so every delivery order ends in the same row.
@@ -981,6 +1018,7 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 		row.player, row.class = new.player, new.class
 		row.dkp, row.lifetime_gained, row.lifetime_spent = new.dkp, new.lg, new.ls
 		dkpTable[i] = row
+		rowOf[new.player] = row
 	end
 
 	local function Fill(name, source)
@@ -993,6 +1031,10 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 	Fill("Archive", state.archive)
 	Fill("MinBids", state.minBids)
 	Fill("MaxBids", state.maxBids)
+	-- AD-64 D-64.4 / I-64.4: every refilled table is touched, so stamp-keyed caches (AD-61/62/63) never go stale.
+	if CommDKP.Index_Touch then
+		for _, name in ipairs(OUTPUT_TABLES) do CommDKP:Index_Touch(mat[name][BUCKET]) end
+	end
 
 	if type(team.db) == "table" then
 		-- the zero-sum bank is live state, not part of a modes op (§6.8): a rebuild must not drop or rewind it
@@ -1012,6 +1054,19 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 	vvCache[team] = vv
 	team._pinRepair = repair
 	rolesWait[team] = waiting or nil
+
+	-- AD-64 §4.1: fold cache for the incremental patch (64B-2). Scratch is built lazily by Patch.
+	local hist, loot = mat.DKPHistory[BUCKET], mat.Loot[BUCKET]
+	fold[team] = {
+		rv = team.roles and team.roles.rv, pins = team.roles and team.roles.pins, base = team.base,
+		last = last or { L = 0, a = "", s = 0 },
+		bal = state.balances, rowOf = rowOf, rows = dkpTable, nRows = #dkpTable,
+		hist = hist, nHist = #hist, hFirst = hist[1], hLast = hist[#hist],
+		loot = loot, nLoot = #loot, lFirst = loot[1], lLast = loot[#loot],
+		histBy = histBy, lootBy = lootBy,                   -- histIdx / lootIdx: built lazily by the first DEL_* patch
+		standby = state.standby, minBids = state.minBids, maxBids = state.maxBids, maxByItem = state.maxByItem,
+		roster = state.roster, db = state.db,
+	}
 end
 
 -- Steps 1-5, as the body of a coroutine. tick() yields when the slice budget is spent.
@@ -1069,9 +1124,10 @@ local function Run(teamId, tick)
 			if by[e.index] then e.deletedby = by[e.index] end
 			tick()
 		end
+		return by
 	end
-	Link(state.history, state.histDeletes)
-	Link(state.loot, state.lootDeletes)
+	local histBy = Link(state.history, state.histDeletes)
+	local lootBy = Link(state.loot, state.lootDeletes)
 
 	local names, listed = {}, {}
 	for _, source in ipairs({ state.balances, state.roster }) do
@@ -1103,7 +1159,10 @@ local function Run(teamId, tick)
 	team.lamport = math.max(apply[#apply] and apply[#apply].L or 0,
 		TopL(team, PRM.Store.CanonicalName(CommDKP:GetPlayerName())),
 		base and IsInt(base.L) and base.L or 0)
-	Commit(team, state, rows, quarantine, vv, repair, waiting)              -- 5
+	local lastOp = apply[#apply]
+	Probe("fullRun")
+	Commit(team, state, rows, quarantine, vv, repair, waiting,              -- 5
+		lastOp and { L = lastOp.L, a = lastOp.a, s = lastOp.s } or nil, histBy, lootBy)
 	if PRM.Meta and PRM.Meta.HydrateTeam then pcall(PRM.Meta.HydrateTeam, PRM.Meta, team) end   -- AD-53 D-53.5: fill-only, local display data
 	if PRM.RefreshTeamUI then PRM:RefreshTeamUI(team.meta.id) end
 end
@@ -1150,25 +1209,14 @@ local function Remove(job)
 	end
 end
 
-local function OnUpdate()
-	sliceStart = Clock()
-	while jobs[1] do
-		local job = jobs[1]
-		if not Step(job) then break end                   -- budget spent, or waiting for its swap frame
-		Remove(job)
-		if Clock() - sliceStart > SLICE_MS then break end
-	end
-	if not jobs[1] then driver:Hide() end
+local OnUpdate
+local function MaterializeJob(teamId)
+	return { kind = "materialize", teamId = teamId, body = function(tick) Run(teamId, tick) end }
 end
 
-local function Enqueue(job)
-	if not driver then
-		driver = CreateFrame("Frame")
-		driver:SetScript("OnUpdate", OnUpdate)
-	end
-	jobs[#jobs + 1] = job
-	driver:Show()
-end
+local waiters = {}                                        -- AD-64 §3.2: [teamId] = FIFO of { fn, team, seen }
+local MAX_WAITERS = 32
+local MAX_SEEN = 2                                       -- D-64.7 starvation bound
 
 local function PendingMaterialize(teamId)
 	for _, job in ipairs(jobs) do
@@ -1177,27 +1225,308 @@ local function PendingMaterialize(teamId)
 	return nil
 end
 
-local function MaterializeJob(teamId)
-	return { kind = "materialize", teamId = teamId, body = function(tick) Run(teamId, tick) end }
+local function PendingSettle(teamId)
+	for _, job in ipairs(jobs) do
+		if job.kind == "settle" and job.teamId == teamId then return job end
+	end
+	return nil
 end
 
--- Coalesced: a pending rebuild of the same team starts over instead of being queued twice.
+local function Enqueue(job, front)
+	if not driver then
+		driver = CreateFrame("Frame")
+		driver:SetScript("OnUpdate", OnUpdate)
+	end
+	if front then table.insert(jobs, 1, job) else jobs[#jobs + 1] = job end
+	driver:Show()
+end
+
+local function ErrHandler(err)
+	if geterrorhandler then return geterrorhandler()(err) end
+	return err
+end
+
+------------------------------------------------
+-- AD-64 §4.2-§4.6: incremental fold. A newly stored in-order op is applied onto the committed tables (P);
+-- everything else takes a full rebuild (F).
+------------------------------------------------
+local FAST = { AWARD = true, ADJUST = true, DECAY = true, DEL_HIST = true, LOOT = true, DEL_LOOT = true,
+	STANDBY = true, PRICE = true, CHECKPOINT = true }
+local LOOT_KIND = { LOOT = true, DEL_LOOT = true }
+local PLAYERS_KIND = { AWARD = true, ADJUST = true, DECAY = true, DEL_HIST = true }
+local DUP = {}                                             -- sentinel: two entries share one index
+
+-- { [index] = entry } for a bucket, or DUP where two entries share an index. Built lazily, kept by IdxAdd.
+local function EnsureIdx(c, isLoot)
+	local key = isLoot and "lootIdx" or "histIdx"
+	local idx = c[key]
+	if idx then return idx end
+	idx = {}
+	for _, e in ipairs(isLoot and c.loot or c.hist) do
+		if type(e.index) == "string" then idx[e.index] = idx[e.index] == nil and e or DUP end
+	end
+	c[key] = idx
+	return idx
+end
+
+local function IdxAdd(idx, e)
+	if not idx or type(e.index) ~= "string" then return end
+	idx[e.index] = idx[e.index] == nil and e or DUP
+end
+
+-- The players whose balances the op touches (names as the fold keys them).
+local function TouchedPlayers(op)
+	local x = op.x
+	if LOOT_KIND[op.ok] then return { x.player } end
+	if PLAYERS_KIND[op.ok] then return PlayerList(x.players) end
+	return {}
+end
+
+-- First position at which e sorts before the entry there (list is sorted by less, a strict total order).
+local function InsertPos(list, e, less)
+	local lo, hi = 1, #list + 1
+	while lo < hi do
+		local mid = math.floor((lo + hi) / 2)
+		if less(list[mid], e) then lo = mid + 1 else hi = mid end
+	end
+	return lo
+end
+
+-- §4.2: pure. true, or false, why. Conditions are checked in the spec's order.
+local function CanPatch(team, teamId, op)
+	local c = fold[team]
+	if not c then return false, "nocache" end                                              -- 1
+	if PendingMaterialize(teamId) ~= nil then return false, "pending" end                  -- 2
+	if PRM.Store.readOnly then return false, "readonly" end                                -- 3
+	local roles = team.roles
+	if not (roles and c.rv == roles.rv and c.pins == roles.pins and c.base == team.base) then
+		return false, "roles"                                                              -- 4
+	end
+	if rolesWait[team] or next(team._pinRepair or {}) ~= nil then return false, "waiting" end   -- 5
+	if not (FAST[op.ok] and Usable(op)) then return false, "kind" end                      -- 6
+	local vv = vvCache[team]
+	local v = vv and vv[op.a]
+	if op.s ~= (v and v.s or 0) + 1 or op.p ~= (v and v.h or PRM.Hash.ZERO) then return false, "gap" end   -- 7
+	local chain = team.log and team.log[op.a]
+	if not (chain and chain[op.s] == op and chain[op.s + 1] == nil) then return false, "chain" end          -- 8
+	local exp = Ops:Expected(team, op.a, op.s)
+	if exp ~= nil and exp ~= op.h then return false, "pinned" end                          -- 9
+	if Ops:Classify(team, op) ~= "apply" then return false, "classify" end                 -- 10
+	if not FoldOrder(c.last, op) then return false, "order" end                            -- 11
+	for _, p in ipairs(TouchedPlayers(op)) do                                              -- 12
+		if not c.rowOf[p] then return false, "player" end
+	end
+	local mat = team.mat                                                                   -- 13
+	if type(mat) ~= "table" then return false, "sentinel" end
+	local rows, hist, loot = mat.DKPTable and mat.DKPTable[BUCKET], mat.DKPHistory and mat.DKPHistory[BUCKET],
+		mat.Loot and mat.Loot[BUCKET]
+	if rows ~= c.rows or #rows ~= c.nRows then return false, "sentinel" end
+	if hist ~= c.hist or #hist ~= c.nHist or hist[1] ~= c.hFirst or hist[#hist] ~= c.hLast then return false, "sentinel" end
+	if loot ~= c.loot or #loot ~= c.nLoot or loot[1] ~= c.lFirst or loot[#loot] ~= c.lLast then return false, "sentinel" end
+	if not (mat.Standby and mat.Standby[BUCKET] and mat.MinBids and mat.MinBids[BUCKET]) then return false, "sentinel" end
+	if (op.ok == "DEL_HIST" or op.ok == "DEL_LOOT") and type(op.x.deletes) == "string" then   -- 14
+		if EnsureIdx(c, op.ok == "DEL_LOOT")[op.x.deletes] == DUP then return false, "dupdelete" end
+	end
+	return true
+end
+
+local function Refill(bucket, source)
+	Wipe(bucket)
+	for k, v in pairs(source) do bucket[k] = v end
+	if CommDKP.Index_Touch then CommDKP:Index_Touch(bucket) end
+end
+
+-- Deletes first, then the new entries (the Link rule), sorted insert, indexes (§4.4 steps 1-2, I-64.4).
+local function ApplyEntries(c, s, isLoot)
+	local deletes, entries = isLoot and s.lootDeletes or s.histDeletes, isLoot and s.loot or s.history
+	local by, list = isLoot and c.lootBy or c.histBy, isLoot and c.loot or c.hist
+	local idx = isLoot and c.lootIdx or c.histIdx
+	for _, d in ipairs(deletes) do
+		by[d.target] = d.by
+		local t = idx and idx[d.target]
+		if t and t ~= DUP then t.deletedby = d.by end
+	end
+	for _, e in ipairs(entries) do
+		if by[e.index] then e.deletedby = by[e.index] end
+		local pos = InsertPos(list, e, NewestFirst)
+		table.insert(list, pos, e)
+		if CommDKP.Index_NoteInsert then CommDKP:Index_NoteInsert(list, e, pos) end
+		IdxAdd(idx, e)
+	end
+	if isLoot then c.nLoot, c.lFirst, c.lLast = #list, list[1], list[#list]
+	else c.nHist, c.hFirst, c.hLast = #list, list[1], list[#list] end
+end
+
+local owed = {}                                            -- [teamId] = true: a patch owes a RefreshTeamUI (R-10)
+
+function FlushOwed()
+	if next(owed) == nil then return end
+	local list = {}
+	for teamId in pairs(owed) do list[#list + 1] = teamId end
+	for _, teamId in ipairs(list) do
+		owed[teamId] = nil
+		if PRM.RefreshTeamUI and PRM:ResolveTeam(teamId) then xpcall(function() PRM:RefreshTeamUI(teamId) end, ErrHandler) end
+	end
+end
+
+local function Patch(team, teamId, op)
+	local c = fold[team]
+	local s = c.scratch
+	if not s then
+		s = { balances = c.bal, roster = c.roster, db = c.db, maxBids = c.maxBids, maxByItem = c.maxByItem,
+			standby = c.standby, minBids = c.minBids, archive = {}, history = {}, loot = {}, histDeletes = {},
+			lootDeletes = {}, supplied = {} }
+		c.scratch = s
+	end
+	s.balances, s.standby, s.minBids = c.bal, c.standby, c.minBids
+	FOLD[op.ok](s, op)                                                   -- the SAME fold function F uses
+	ApplyEntries(c, s, false)
+	ApplyEntries(c, s, true)
+	for _, p in ipairs(TouchedPlayers(op)) do                            -- balances onto existing rows (Commit assignment)
+		local row, b = c.rowOf[p], c.bal[p]
+		row.dkp, row.lifetime_gained, row.lifetime_spent = FromHundredths(b.dkp), FromHundredths(b.lg), FromHundredths(b.ls)
+	end
+	if op.ok == "STANDBY" then
+		c.standby = s.standby
+		Refill(team.mat.Standby[BUCKET], c.standby)
+	elseif op.ok == "PRICE" then
+		Refill(team.mat.MinBids[BUCKET], c.minBids)
+	end
+	vvCache[team][op.a] = { s = op.s, h = op.h }
+	c.last = { L = op.L, a = op.a, s = op.s }
+	Wipe(s.history); Wipe(s.loot); Wipe(s.histDeletes); Wipe(s.lootDeletes)
+	Probe("patch")
+	owed[teamId] = true
+end
+
+-- §4.4: true when the op was applied in place; false leaves the caller to schedule a full rebuild.
+function TryPatch(team, teamId, op)
+	local can, why = CanPatch(team, teamId, op)
+	if not can then
+		Probe("fallback_" .. tostring(why))
+		return false
+	end
+	local ok, err = pcall(Patch, team, teamId, op)
+	if not ok then
+		fold[team] = nil                                     -- the caller schedules the full rebuild that repairs it
+		if geterrorhandler then geterrorhandler()(err) end
+		return false
+	end
+	if batchDepth == 0 then FlushOwed() end
+	return true
+end
+
+-- AD-64 §3.2 rule 3: resolve the team and its context at run time, never from the active context.
+local function RunBound(teamId, team, fn)
+	if PRM:ResolveTeam(teamId) ~= team or not PRM:TeamContext(teamId) then return fn("no_team") end
+	if PRM.Store.readOnly then return fn("readonly") end
+	return PRM:WithContext(PRM:TeamContext(teamId), fn, nil)
+end
+
+local function QueueSettle(teamId)
+	if PendingSettle(teamId) then return end
+	Enqueue({ kind = "settle", teamId = teamId, body = function(tick)
+		while true do
+			local list = waiters[teamId]
+			local w = list and list[1]
+			if not w then break end
+			if PendingMaterialize(teamId) and w.seen < MAX_SEEN then break end   -- stay queued until the next commit
+			table.remove(list, 1)
+			local team = w.team
+			xpcall(function() return RunBound(teamId, team, w.fn) end, ErrHandler)
+			Probe("waitRun")
+			tick()
+		end
+		if waiters[teamId] and not waiters[teamId][1] then waiters[teamId] = nil end
+	end }, true)
+end
+
+-- AD-64 §3.1/§3.2: a materialize job ended (finished or failed). Owes at most one follow-up, then wakes waiters.
+local function NoteCommit(teamId)
+	local list = waiters[teamId]
+	if not (list and list[1]) then return end
+	for _, w in ipairs(list) do w.seen = w.seen + 1 end
+	if PendingMaterialize(teamId) == nil or list[1].seen >= MAX_SEEN then QueueSettle(teamId) end
+end
+
+local function AfterJob(job)
+	if job.kind ~= "materialize" then return end
+	if job.again then Enqueue(MaterializeJob(job.teamId)); Probe("followup") end
+	NoteCommit(job.teamId)
+end
+
+function OnUpdate()
+	sliceStart = Clock()
+	while jobs[1] do
+		local job = jobs[1]
+		if not Step(job) then break end                   -- budget spent, or waiting for its swap frame
+		Remove(job)
+		AfterJob(job)
+		if Clock() - sliceStart > SLICE_MS then break end
+	end
+	-- AD-64 R-10 safety net: an ingest job that errored mid-batch must not strand a refresh or the depth counter.
+	local ingesting = false
+	for _, job in ipairs(jobs) do
+		if job.kind == "ingest" then ingesting = true break end
+	end
+	if not ingesting then batchDepth = 0; FlushOwed() end
+	if not jobs[1] then driver:Hide() end
+end
+
+-- AD-64 R-6: a queued rebuild has not read the log yet and absorbs the op; a running one keeps its progress and
+-- owes exactly one follow-up. Never discards a coroutine (I-64.9).
 function Ops:ScheduleMaterialize(teamId)
 	local job = PendingMaterialize(teamId)
 	if job then
-		job.co = nil
+		if job.co ~= nil then job.again = true; Probe("again") end
 		return
 	end
 	Enqueue(MaterializeJob(teamId))
 end
 
-function Ops:MaterializeNow(teamId)
+function Ops:IsSettled(teamId) return PendingMaterialize(teamId) == nil end
+
+-- Returns true, fn's results when fn ran now; false, "queued" otherwise (AD-64 R-7).
+function Ops:WhenSettled(teamId, fn)
+	local list = waiters[teamId]
+	if PendingMaterialize(teamId) == nil and not (list and list[1]) then
+		local team = PRM:ResolveTeam(teamId)
+		return true, RunBound(teamId, team, fn)
+	end
+	if not list then list = {}; waiters[teamId] = list end
+	if #list >= MAX_WAITERS then
+		Probe("waitDropped")
+		return true, fn("busy")
+	end
+	list[#list + 1] = { fn = fn, team = PRM:ResolveTeam(teamId), seen = 0 }
+	Probe("waitQueued")
+	if PendingMaterialize(teamId) == nil then QueueSettle(teamId) end
+	return false, "queued"
+end
+
+-- Test helper / ceiling path: drops any pending rebuild and runs a fresh one to completion. Does not run waiters
+-- synchronously; unless noNote, it wakes them through the driver like a finished job.
+function RebuildNow(teamId, noNote)
 	local pending = PendingMaterialize(teamId)
 	if pending then Remove(pending) end
 	local job = MaterializeJob(teamId)
 	repeat
 		sliceStart = Clock()
 	until Step(job)
+	if not noNote then NoteCommit(teamId) end
+end
+
+-- AD-64 R-8: kept for the sims; also drains the team's waiters synchronously, FIFO and isolated.
+function Ops:MaterializeNow(teamId)
+	RebuildNow(teamId, true)
+	local list = waiters[teamId]
+	while list and list[1] do
+		local w = table.remove(list, 1)
+		xpcall(function() return RunBound(teamId, w.team, w.fn) end, ErrHandler)
+		Probe("waitRun")
+		if PendingMaterialize(teamId) then RebuildNow(teamId, true) end   -- the action appended an F op: settle before the next
+	end
+	waiters[teamId] = nil
 end
 
 -- AD-41 §2.3: a copy ordered by (author, seq descending), stable, so a pinned tip is stored before its ancestors and
@@ -1226,11 +1555,14 @@ function Ops:ScheduleIngest(teamId, ops, via, done)
 	if type(ops) ~= "table" then return end
 	Enqueue({ kind = "ingest", teamId = teamId, body = function(tick)
 		local counts = {}
+		batchDepth = batchDepth + 1                        -- AD-64 R-10: one RefreshTeamUI per team per batch
 		for _, entry in ipairs(TipsFirst(ops)) do
 			local result = self:Ingest(teamId, entry.op, via)
 			counts[result] = (counts[result] or 0) + 1
 			tick()
 		end
+		batchDepth = math.max(0, batchDepth - 1)
+		FlushOwed()
 		if done then done(counts) end
 	end })
 end
@@ -1442,6 +1774,7 @@ local function ReportNotRecorded(op, why)
 end
 
 local function Record(teamId, m, data)
+	Ops:InvalidateFold(teamId)                            -- AD-64 F2 / D-64.8: the legacy caller already wrote team.mat
 	local team = PRM:ResolveTeam(teamId)
 	local x, why, ops
 	if not team then
@@ -1453,7 +1786,10 @@ local function Record(teamId, m, data)
 		if ran then x, why = built, whyBuild else why = "payload" end
 	end
 	if x then
-		local _, whyAppend, appended = Ops:Append(teamId, m.op, x)
+		legacyAuthoring = true                            -- R-4: never patch an op the legacy path authored
+		local okAppend, _, whyAppend, appended = pcall(Ops.Append, Ops, teamId, m.op, x)
+		legacyAuthoring = false
+		if not okAppend then error(_, 0) end
 		ops, why = appended, whyAppend
 	end
 	if ops then

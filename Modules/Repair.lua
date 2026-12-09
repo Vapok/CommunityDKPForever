@@ -291,6 +291,7 @@ local function repairStep(job, deadline)
 end
 
 function CommDKP:RepairTables(keepDKP)  -- Repair starts
+	if CommDKP.PRM and CommDKP.PRM:IsPRMContext() then CommDKP:Print(L["VALIDATEGMONLY"]) return end
 	if ValInProgress then
 		CommDKP:Print(L["VALIDATEINPROG"])
 		return

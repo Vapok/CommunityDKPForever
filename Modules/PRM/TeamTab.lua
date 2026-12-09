@@ -290,16 +290,19 @@ local function Disarm()
 end
 
 local function AuthorRole(teamId, kind, fields)
-	local ok, why = PRM.Trust:AuthorRoles(teamId, kind, fields)
-	if not ok then
-		if why == "demote_revoke_first" then
-			CommDKP:Print(string.format(L["CTEAM_GRANT_DEMOTE"] or "Revoke %s first, then grant Master Looter.",
-				W.SafeText(fields.who)))
-		else
-			Failed(why)
+	local function Outcome(ok, why)
+		if not ok then
+			if why == "demote_revoke_first" then
+				CommDKP:Print(string.format(L["CTEAM_GRANT_DEMOTE"] or "Revoke %s first, then grant Master Looter.",
+					W.SafeText(fields.who)))
+			else
+				Failed(why)
+			end
 		end
+		PRM.Dialogs:RefreshMainUI(teamId)
 	end
-	PRM.Dialogs:RefreshMainUI(teamId)
+	-- AD-64: REVOKE / TRANSFER may settle later; done reports the outcome exactly once (a "queued" return is not an error)
+	local ok, why = PRM.Trust:AuthorRoles(teamId, kind, fields, Outcome)
 	return ok
 end
 
@@ -621,9 +624,12 @@ local function SetDkpOthers(teamId, checked)
 		_, why, ops = PRM.Ops:Append(teamId, "SETTINGS", { g = "team", v = { dkpOthers = checked } })
 		for _, op in ipairs(ops or {}) do PRM.Wire:Send(teamId, "OP", op) end
 	end)
-	if not ops then Failed(why) end
-	if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end     -- the box redraws from the team's settings
-	TeamTab:Refresh()
+	if not ops then
+		Failed(why)
+		TeamTab:Refresh()                                         -- the box reverts now
+		return
+	end
+	PRM.Ops:WhenSettled(teamId, function() TeamTab:Refresh() end)   -- the box redraws from the team's settings
 end
 
 local function BuildSettingsCard(pane)

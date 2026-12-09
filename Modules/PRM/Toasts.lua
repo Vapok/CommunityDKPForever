@@ -577,20 +577,24 @@ local PRE_REFUSALS = { no_team = true, not_allowed = true, readonly = true }   -
 
 -- true if the name no longer needs asking about
 function Toasts:AddNotOnRoster(teamId, name, cl)
-	local result, why = PRM.Roster:Add(teamId, { { player = name, class = cl, src = "bid" } }, { standby = false })
-	if not result then
-		if PRE_REFUSALS[why] then
-			CommDKP:Print((L["ROSTER_FAIL"] or "That roster change could not be made: %s."):format(tostring(why)))
+	-- AD-64 (64D): the result is handled in done (once); the return is true only if it completed now
+	local handled = false
+	PRM.Roster:Add(teamId, { { player = name, class = cl, src = "bid" } }, { standby = false }, function(result, why)
+		if not result then
+			if PRE_REFUSALS[why] then
+				CommDKP:Print((L["ROSTER_FAIL"] or "That roster change could not be made: %s."):format(tostring(why)))
+			end
+			return
 		end
-		return false
-	end
-	if result.added == 0 and result.already == 0 then return false end
-	Raid:ResolveNotOnRoster(teamId, name)
-	if result.added > 0 then
-		CommDKP:Print((L["NOROSTER_ADDED_CHAT"] or "%s added to %s. Ask them to bid again."):format(
-			W.StripEscapes(name), TeamName(teamId)))
-	end
-	return true
+		if result.added == 0 and result.already == 0 then return end
+		Raid:ResolveNotOnRoster(teamId, name)
+		if result.added > 0 then
+			CommDKP:Print((L["NOROSTER_ADDED_CHAT"] or "%s added to %s. Ask them to bid again."):format(
+				W.StripEscapes(name), TeamName(teamId)))
+		end
+		handled = true
+	end)
+	return handled
 end
 
 -- The one name the toast's Add to Roster and Ignore speak for.

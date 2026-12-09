@@ -344,23 +344,27 @@ PRM.Shell.HANDLERS.JOINREQ = function(team, env, from)
 	local now, key = GetTime(), teamId .. "\0" .. from
 	if heard[key] and now - heard[key] < RATE_SECONDS then return false end
 	heard[key] = now
-	if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
-	if OnRoster(team, from) then
-		RemoveRow(teamId, from)
-		if PRM.Roster then PRM.Roster:FlipToAddon(teamId, from, ClassHint(env.d.cl)) end   -- AD-43 §3.3
-		if not SendAccept(teamId, team, from, true) then return false end
-		PRM.SyncEngine:Push(teamId, from)
-		return true
-	end
-	if RowOf(teamId, from) then return true end
-	local list = Join._queue[teamId] or {}
-	Join._queue[teamId] = list
-	if #list >= QUEUE_CAP then
-		PRM:Trace("join: request queue full, request dropped")
-		return false
-	end
-	list[#list + 1] = { name = from, cl = ClassHint(env.d.cl), at = now }
-	Notify("queue", teamId, {})
+	PRM.Ops:WhenSettled(teamId, function(drop)					-- AD-64: answer against the settled log
+		if drop then PRM:Trace("join: request dropped ("..tostring(drop)..")") return end
+		local cur = PRM:ResolveTeam(teamId)
+		if not (cur and MayAnswer(teamId)) then return end
+		if OnRoster(cur, from) then
+			RemoveRow(teamId, from)
+			if PRM.Roster then PRM.Roster:FlipToAddon(teamId, from, ClassHint(env.d.cl)) end   -- AD-43 §3.3
+			if not SendAccept(teamId, cur, from, true) then return end
+			PRM.SyncEngine:Push(teamId, from)
+			return
+		end
+		if RowOf(teamId, from) then return end
+		local list = Join._queue[teamId] or {}
+		Join._queue[teamId] = list
+		if #list >= QUEUE_CAP then
+			PRM:Trace("join: request queue full, request dropped")
+			return
+		end
+		list[#list + 1] = { name = from, cl = ClassHint(env.d.cl), at = now }
+		Notify("queue", teamId, {})
+	end)
 	return true
 end
 

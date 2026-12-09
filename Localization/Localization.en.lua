@@ -754,6 +754,7 @@ core.L = {
   VALIDATETABLES = "Validate Tables",
   VALIDATINGTABLES = "Validating and rebuilding tables. This can take a few minutes...",
   VALIDATEINPROG = "There is currently a validation in progress. Please wait...",
+  VALIDATEGMONLY = "Validate/Repair work on Guild Mode tables only. Switch to Guild Mode first.",
   VALIDATIONCOMPLETE1 = "Validation Completed. All profiles are accurate!",
   VALIDATIONCOMPLETE2 = "Validation Completed. %s profiles were rebuilt!",
   BIDEQUALORLESS = "You already have a bid that is equal to or less than that bid.",

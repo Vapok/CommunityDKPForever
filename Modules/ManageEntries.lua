@@ -689,20 +689,22 @@ local function AddOnePlayer(teamId, name, class)
 	local Roster = CommDKP.PRM.Roster
 	if Roster:Row(teamId, name) then return PrintAlready(teamId, name) end
 	local standby = not addActive
-	local res, why = Roster:Add(teamId, { { player = name, class = class } }, { standby = standby })
-	if not res then
-		if PRE_REFUSALS[why] then RosterFail(why) end
-		return
-	end
-	if res.added > 0 then
-		local text = standby and (L["ROSTER_ADDED_ONE_SB"] or "%s added to %s as Standby.")
-			or (L["ROSTER_ADDED_ONE_ACT"] or "%s added to %s.")
-		CommDKP:Print(text:format(W.StripEscapes(name), RosterTeamName(teamId)))
-	elseif res.already > 0 then
-		PrintAlready(teamId, name)
-	else
-		RosterFail("invalid")
-	end
+	-- AD-64 (64D): the result arrives through done (it may wait for a rebuild); "queued" is never an error
+	Roster:Add(teamId, { { player = name, class = class } }, { standby = standby }, function(res, why)
+		if not res then
+			if PRE_REFUSALS[why] then RosterFail(why) end
+			return
+		end
+		if res.added > 0 then
+			local text = standby and (L["ROSTER_ADDED_ONE_SB"] or "%s added to %s as Standby.")
+				or (L["ROSTER_ADDED_ONE_ACT"] or "%s added to %s.")
+			CommDKP:Print(text:format(W.StripEscapes(name), RosterTeamName(teamId)))
+		elseif res.already > 0 then
+			PrintAlready(teamId, name)
+		else
+			RosterFail("invalid")
+		end
+	end)
 end
 
 local function ShowChip(teamId, res)
@@ -726,17 +728,19 @@ local function ShowChip(teamId, res)
 end
 
 local function PRMAddRaid(teamId)
-	local res, why = CommDKP.PRM.Roster:AddCurrentRaid(teamId)
-	if not res then
-		if why == "no_group" then CommDKP:Print(L["NOPARTYORRAID"])
-		elseif PRE_REFUSALS[why] then RosterFail(why) end
-		return
-	end
-	ShowChip(teamId, res)
-	if res.added > 0 then
-		CommDKP:Print((L["ROSTER_ADDED_CHAT"] or "%s: added %d (%d addon, %d !bid only)."):format(
-			RosterTeamName(teamId), res.added, res.addon, res.bid))
-	end
+	-- AD-64 (64D): result handling runs in done (once, possibly after a rebuild)
+	CommDKP.PRM.Roster:AddCurrentRaid(teamId, function(res, why)
+		if not res then
+			if why == "no_group" then CommDKP:Print(L["NOPARTYORRAID"])
+			elseif PRE_REFUSALS[why] then RosterFail(why) end
+			return
+		end
+		ShowChip(teamId, res)
+		if res.added > 0 then
+			CommDKP:Print((L["ROSTER_ADDED_CHAT"] or "%s: added %d (%d addon, %d !bid only)."):format(
+				RosterTeamName(teamId), res.added, res.addon, res.bid))
+		end
+	end)
 end
 
 -- A part of the Manage tab built here, or nil. rawget: only fields this file assigned, never a frame method.
@@ -1074,13 +1078,15 @@ local function PRMPurge()
 		end
 	end
 	if #names == 0 then return end
-	local ok, why = CommDKP.PRM.Roster:Remove(teamId, names)
-	if not ok then
-		if PRE_REFUSALS[why] then RosterFail(why) end
-		return
-	end
-	CommDKP:Print(L["PURGELIST"].." ("..#names.."):")
-	CommDKP:Print(table.concat(purged, ", "))
+	-- AD-64 (64D): handled in done (once); "queued" is never reported as a failure
+	CommDKP.PRM.Roster:Remove(teamId, names, function(ok, why)
+		if not ok then
+			if PRE_REFUSALS[why] then RosterFail(why) end
+			return
+		end
+		CommDKP:Print(L["PURGELIST"].." ("..#names.."):")
+		CommDKP:Print(table.concat(purged, ", "))
+	end)
 end
 
 ---------------------------------------

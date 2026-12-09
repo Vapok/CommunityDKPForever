@@ -801,21 +801,26 @@ local function CommitTransfer(f)
 	local id, candidate = f.teamId, f.candidate
 	local team = PRM:ResolveTeam(id)
 	local ok, why = false, "no_team"
+	local function Done(ok2, why2)
+		if not ok2 then
+			CommDKP:Print(string.format(L["CTEAM_ROLES_FAIL"] or "That change could not be made: %s.", tostring(why2)))
+			return
+		end
+		f:Hide()
+		Dialogs:RefreshMainUI(id)
+	end
 	if team then
 		if not MayTransfer(id) then
 			why = "not_allowed"
 		elseif team.roles.officers[candidate] ~= "CO_LEADER" then
 			why = "not_co_leader"
 		else
-			ok, why = PRM.Trust:AuthorRoles(id, "TRANSFER", { to = candidate })
+			local r1, r2 = PRM.Trust:AuthorRoles(id, "TRANSFER", { to = candidate }, Done)
+			if not r1 and r2 == "queued" then return end   -- Done reports the outcome when the team settles
+			return                                           -- Done already ran
 		end
 	end
-	if not ok then
-		CommDKP:Print(string.format(L["CTEAM_ROLES_FAIL"] or "That change could not be made: %s.", tostring(why)))
-		return
-	end
-	f:Hide()
-	Dialogs:RefreshMainUI(id)
+	Done(ok, why)
 end
 
 local function InitCandidates(f, level)
@@ -1299,7 +1304,7 @@ end
 
 -- method: "ApproveQuarantined" | "DiscardQuarantined", once per author, up to the last row chosen.
 local function Decide(f, method, all)
-	if not f.decides or InCombat() then return end
+	if not f.decides or f.deciding or InCombat() then return end
 	local id = f.teamId
 	if not May(id, "roles.edit") then
 		ChangeFailed("not_allowed")
@@ -1313,14 +1318,19 @@ local function Decide(f, method, all)
 			upTo[row.a] = row.s
 		end
 	end
+	f.deciding = true
 	for _, a in ipairs(authors) do
-		local ok, why = PRM.Trust[method](PRM.Trust, id, a, upTo[a])
-		if not ok then ChangeFailed(why) end
+		PRM.Trust[method](PRM.Trust, id, a, upTo[a], function(ok, why)
+			if not ok then ChangeFailed(why) end
+		end)
 	end
 	f.upTo = {}
-	if PRM.Ops:IsPending(id) then PRM.Ops:MaterializeNow(id) end
-	Dialogs:RefreshMainUI(id)
-	if f:IsShown() then FillReview(f) end
+	-- FIFO: runs behind every decision above
+	PRM.Ops:WhenSettled(id, function()
+		f.deciding = nil
+		Dialogs:RefreshMainUI(id)
+		if f:IsShown() then FillReview(f) end
+	end)
 end
 
 local function DecisionButton(f, form, text, width, tone, method, all)

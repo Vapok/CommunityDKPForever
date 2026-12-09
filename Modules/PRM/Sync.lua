@@ -633,17 +633,26 @@ function Engine:MakeCheckpoint(teamId)
 	if not IAmOfficer(teamId) then return nil, "role" end
 	local st = State(teamId)
 	if st.lastCheckpoint and GetTime() - st.lastCheckpoint < CP_INTERVAL then return nil, "interval" end
-	PRM.Ops:MaterializeNow(teamId)
-	local team = PRM:ResolveTeam(teamId)
-	local vv = PRM.Ops:GetVV(teamId)
-	if team._pinRepair and next(team._pinRepair) then return nil, "repair_pending" end   -- vv does not describe bal
-	local bal = Balances(team)
-	if next(vv) == nil or next(bal) == nil then return nil, "empty" end
-	local op, why = PRM.Ops:Append(teamId, "CHECKPOINT", { vv = vv, bal = bal, sh = StateHash(vv, bal) })
-	if not op then return nil, why end
-	st.lastCheckpoint = GetTime()
-	PRM.Wire:Send(teamId, "CP", { op = op })                 -- without a channel it travels with a later sync
-	return op
+	if st.cpQueued then return nil, "queued" end
+	local function Body(drop)
+		st.cpQueued = nil
+		if drop then return nil, drop end
+		if not IAmOfficer(teamId) then return nil, "role" end
+		local team = PRM:ResolveTeam(teamId)
+		local vv = PRM.Ops:GetVV(teamId)
+		if team._pinRepair and next(team._pinRepair) then return nil, "repair_pending" end   -- vv does not describe bal
+		local bal = Balances(team)
+		if next(vv) == nil or next(bal) == nil then return nil, "empty" end
+		local op, why = PRM.Ops:Append(teamId, "CHECKPOINT", { vv = vv, bal = bal, sh = StateHash(vv, bal) })
+		if not op then return nil, why end
+		st.lastCheckpoint = GetTime()
+		PRM.Wire:Send(teamId, "CP", { op = op })             -- without a channel it travels with a later sync
+		return op
+	end
+	st.cpQueued = true
+	local ran, op, why = PRM.Ops:WhenSettled(teamId, Body)
+	if ran then return op, why end
+	return nil, "queued"
 end
 
 ------------------------------------------------
@@ -739,14 +748,8 @@ function PRM.Ops:Append(teamId, ok, x)
 	return op, why, ops
 end
 
-for _, name in ipairs({ "AuthorRoles", "ApproveQuarantined", "DiscardQuarantined" }) do
-	local author = PRM.Trust[name]
-	PRM.Trust[name] = function(self, teamId, ...)
-		local ok, why = author(self, teamId, ...)
-		if ok then Engine:ScheduleHead(teamId, true) end
-		return ok, why
-	end
-end
+-- Trust calls this on every successful AuthorRoles / ApproveQuarantined / DiscardQuarantined, sync or async (AD-64).
+function PRM.Trust:OnAuthored(teamId) Engine:ScheduleHead(teamId, true) end
 
 -- Called by the materializer right after it swaps the tables in: they are a pure fold at this moment.
 local refresh = PRM.RefreshTeamUI

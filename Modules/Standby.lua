@@ -39,10 +39,6 @@ local function PrintRosterFail(why)
 	CommDKP:Print((L["ROSTER_FAIL"] or "That roster change could not be made: %s."):format(tostring(why)))
 end
 
-local function Settle(teamId)
-	if CommDKP.PRM.Ops:IsPending(teamId) then CommDKP.PRM.Ops:MaterializeNow(teamId) end
-end
-
 -- BOSS_KILL can arrive while chat is still locked, and SendChat drops the line then: wait for it to open.
 local function AnnounceWhenOpen(record, msg, retries)
 	if teamOptIn ~= record then return end			-- superseded by a newer boss kill
@@ -74,10 +70,11 @@ local function TeamAnnounce(bossName)
 		return										-- not recorded: no opt-in
 	end
 	for _, built in ipairs(ops or { op }) do PRM.Wire:Send(ctx.teamId, "OP", built) end
-	Settle(ctx.teamId)
-	if PRM:SameContext(PRM:GetActiveContext(), ctx) and CommDKP.FilterDKPTable then
-		CommDKP:FilterDKPTable(core.currentSort, "reset")
-	end
+	PRM.Ops:WhenSettled(ctx.teamId, function(drop)				-- AD-64: no synchronous rebuild; normally runs now
+		if not drop and PRM:SameContext(PRM:GetActiveContext(), ctx) and CommDKP.FilterDKPTable then
+			CommDKP:FilterDKPTable(core.currentSort, "reset")
+		end
+	end)
 
 	local record = { ctx = ctx }
 	teamOptIn = record
@@ -101,37 +98,45 @@ local function TeamWhisper(text, sender)
 	local named = arg ~= "nil" and arg ~= ""
 	local target = PRM.Store.CanonicalName(named and arg or sender)
 
-	Settle(teamId)
-	local rowName
-	if target then
-		local want = target:lower()
-		for _, row in ipairs(CommDKP:GetTable(CommDKP_DKPTable, true)) do
-			if type(row.player) == "string" and row.player:lower() == want then
-				rowName = row.player
-				break
-			end
-		end
-	end
-
-	local resp;
-	if not rowName then
-		resp = named and "STANDBYWHISPERRESP3" or "STANDBYWHISPERRESP6"
-	else
-		local ok, why = PRM.Roster:SetStandby(teamId, { rowName }, true)
-		if not ok then
-			-- a refused append is already reported by PRM.Roster; report its earlier refusals here
-			if why == "no_team" or why == "not_allowed" or why == "readonly" then PrintRosterFail(why) end
+	PRM.Ops:WhenSettled(teamId, function(drop)
+		if drop then
+			if drop == "no_team" or drop == "readonly" then PrintRosterFail(drop) end
 			return
 		end
-		if why == "same" then
-			resp = named and "STANDBYWHISPERRESP2" or "STANDBYWHISPERRESP5"
-		else
-			resp = named and "STANDBYWHISPERRESP1" or "STANDBYWHISPERRESP4"
+		if not TeamEligible() then return end						-- may have changed while waiting
+		local rowName
+		if target then
+			local want = target:lower()
+			for _, row in ipairs(CommDKP:GetTable(CommDKP_DKPTable, true)) do
+				if type(row.player) == "string" and row.player:lower() == want then
+					rowName = row.player
+					break
+				end
+			end
 		end
-	end
 
-	local response = "CommunityDKP: "..(named and (rowName or arg).." " or "")..L[resp]
-	CommDKP:SendChat(response, "WHISPER", nil, CommDKP:NormalizeName(sender) or sender)
+		local function Reply(resp)
+			local response = "CommunityDKP: "..(named and (rowName or arg).." " or "")..L[resp]
+			CommDKP:SendChat(response, "WHISPER", nil, CommDKP:NormalizeName(sender) or sender)
+		end
+
+		if not rowName then
+			Reply(named and "STANDBYWHISPERRESP3" or "STANDBYWHISPERRESP6")
+			return
+		end
+		PRM.Roster:SetStandby(teamId, { rowName }, true, function(ok, why)
+			if not ok then
+				-- a refused append is already reported by PRM.Roster; report its earlier refusals here
+				if why == "no_team" or why == "not_allowed" or why == "readonly" then PrintRosterFail(why) end
+				return
+			end
+			if why == "same" then
+				Reply(named and "STANDBYWHISPERRESP2" or "STANDBYWHISPERRESP5")
+			else
+				Reply(named and "STANDBYWHISPERRESP1" or "STANDBYWHISPERRESP4")
+			end
+		end)
+	end)
 end
 
 -- D-38.15 (BR-38.88): closes the Guild opt-in. Always run under PRM:RunGM, whatever context is viewed.

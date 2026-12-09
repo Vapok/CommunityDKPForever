@@ -90,8 +90,10 @@ end
 ------------------------------------------------
 -- AD-43 §2: common rules for every mutator
 ------------------------------------------------
-local function Settle(teamId)
-	if PRM.Ops:IsPending(teamId) then PRM.Ops:MaterializeNow(teamId) end
+-- AD-64 (64D): done(value, why) is called exactly once; Finish also returns value, why.
+local function Finish(done, value, why)
+	if done then xpcall(done, geterrorhandler(), value, why) end
+	return value, why
 end
 
 -- One op kind, authored and sent. true, nil, firstOp or false, why. Runs inside the team context. quiet: no chat line.
@@ -109,26 +111,40 @@ local function Author(job, kind, payload, quiet)
 end
 
 -- Checks permission, runs body(job) in the team context, then rebuilds and redraws if anything was appended.
--- Returns what body returns (value, why), or nil, why when refused.
-local function Mutate(teamId, needsStandby, body)
+-- AD-64 (64D): returns what body returns (value, why) when everything completed now, else nil, "queued"; done(value, why)
+-- is called exactly once either way. A body that took over done sets job.delegated = true.
+local function Mutate(teamId, needsStandby, body, done)
 	local ctx = PRM:TeamContext(teamId)
-	if not (ctx and PRM:ResolveTeam(teamId)) then return nil, "no_team" end
+	if not (ctx and PRM:ResolveTeam(teamId)) then return Finish(done, nil, "no_team") end
 	if not CommDKP:CanManage("roster.edit", nil, ctx)
 		or (needsStandby and not CommDKP:CanManage("standby.edit", nil, ctx)) then
-		return nil, "not_allowed"
+		return Finish(done, nil, "not_allowed")
 	end
-	if PRM.Store.readOnly then return nil, "readonly" end
+	if PRM.Store.readOnly then return Finish(done, nil, "readonly") end
 
-	Settle(teamId)                                               -- decide against the current op log
-	local job = { teamId = teamId }
-	local value, why = PRM:WithContext(ctx, body, job)
-	if job.wrote then
-		Settle(teamId)
-		if PRM:SameContext(PRM:GetActiveContext(), ctx) and CommDKP.FilterDKPTable then
-			PRM:WithContext(ctx, function() CommDKP:FilterDKPTable(core.currentSort, "reset") end)
+	-- decide against the settled op log; team and context are resolved again when this runs (I-64.5 / I-64.6)
+	local ran, value, why = PRM.Ops:WhenSettled(teamId, function(drop)
+		if drop then return Finish(done, nil, drop) end
+		local rctx = PRM:TeamContext(teamId)
+		if not (rctx and CommDKP:CanManage("roster.edit", nil, rctx)
+			and (not needsStandby or CommDKP:CanManage("standby.edit", nil, rctx))) then
+			return Finish(done, nil, "not_allowed")           -- roles may have changed while waiting
 		end
-	end
-	return value, why
+		local job = { teamId = teamId }
+		local v, w = body(job)                                -- already in the team context
+		if job.delegated then return v, w end
+		if not job.wrote then return Finish(done, v, w) end
+		local now, v2, w2 = PRM.Ops:WhenSettled(teamId, function(drop2)
+			if not drop2 and PRM:SameContext(PRM:GetActiveContext(), PRM:TeamContext(teamId)) and CommDKP.FilterDKPTable then
+				CommDKP:FilterDKPTable(core.currentSort, "reset")
+			end
+			return Finish(done, v, w)
+		end)
+		if now then return v2, w2 end
+		return nil, "queued"
+	end)
+	if ran then return value, why end
+	return nil, "queued"
 end
 
 -- The team's standby list as a new array; the rows themselves are copied unchanged by the op.
@@ -168,10 +184,21 @@ local function SourceOf(entry, name)
 end
 
 -- entries = { { player, class?, src? } }; opts = { standby = boolean }
-function Roster:Add(teamId, entries, opts)
+function Roster:Add(teamId, entries, opts, done)
 	local standby = opts ~= nil and opts.standby == true
 	local sent = {}                                              -- [name] = the src that was sent
-	local result, why = Mutate(teamId, standby, function(job)
+	local function Recount(result, why)
+		if result then
+			-- AD-43 §13.2: the counts describe the settled rows, which may keep a flag other than the one sent
+			for _, name in ipairs(result.names) do
+				local row = self:Row(teamId, name)
+				local src = row and Roster.Flag(row) or sent[name]
+				result[src] = result[src] + 1
+			end
+		end
+		return Finish(done, result, why)
+	end
+	return Mutate(teamId, standby, function(job)
 		local result = { added = 0, addon = 0, bid = 0, standby = 0, already = 0, invalid = 0, names = {} }
 		local rows, seen = {}, {}
 		for _, entry in ipairs(type(entries) == "table" and entries or {}) do
@@ -207,20 +234,12 @@ function Roster:Add(teamId, entries, opts)
 			end
 		end
 		return result
-	end)
-	if not result then return nil, why end
-	-- AD-43 §13.2: the counts describe the settled rows, which may keep a flag other than the one sent
-	for _, name in ipairs(result.names) do
-		local row = self:Row(teamId, name)
-		local src = row and Roster.Flag(row) or sent[name]
-		result[src] = result[src] + 1
-	end
-	return result, why
+	end, Recount)
 end
 
 -- Everyone in the group who is not on the roster, added as active players.
-function Roster:AddCurrentRaid(teamId)
-	return Mutate(teamId, false, function()
+function Roster:AddCurrentRaid(teamId, done)
+	return Mutate(teamId, false, function(job)
 		if not IsInGroup() then return nil, "no_group" end
 		local inRaid = IsInRaid()
 		local units = {}
@@ -244,13 +263,15 @@ function Roster:AddCurrentRaid(teamId)
 			end
 		end
 
-		local result, why = self:Add(teamId, entries, { standby = false })
-		if result then result.invalid = result.invalid + unreadable end
-		return result, why
-	end)
+		job.delegated = true                                     -- Add's done reports the final result
+		return self:Add(teamId, entries, { standby = false }, function(result, why)
+			if result then result.invalid = result.invalid + unreadable end
+			return Finish(done, result, why)
+		end)
+	end, done)
 end
 
-function Roster:SetStandby(teamId, names, on)
+function Roster:SetStandby(teamId, names, on, done)
 	return Mutate(teamId, true, function(job)
 		local found = ActiveNames(teamId, names)
 		local list, listed = StandbyList(teamId)
@@ -275,11 +296,11 @@ function Roster:SetStandby(teamId, names, on)
 		local sent, whyNot = Author(job, "STANDBY", { list = list })
 		if not sent then return nil, whyNot end
 		return true
-	end)
+	end, done)
 end
 
 -- Archives the rows (and takes them off standby); balances are sums of ops and keep accruing.
-function Roster:Remove(teamId, names)
+function Roster:Remove(teamId, names, done)
 	return Mutate(teamId, false, function(job)
 		local pl = {}
 		for _, e in ipairs(ActiveNames(teamId, names)) do pl[#pl + 1] = e.name end
@@ -287,11 +308,11 @@ function Roster:Remove(teamId, names)
 		local sent, whyNot = Author(job, "ROSTER_DEL", { pl = pl })
 		if not sent then return nil, whyNot end
 		return true
-	end)
+	end, done)
 end
 
 -- A "!bid only" player was seen with the addon: flip the flag and fill in a missing class. The op, or nil.
-function Roster:FlipToAddon(teamId, name, cl)
+function Roster:FlipToAddon(teamId, name, cl, done)
 	local op = Mutate(teamId, false, function(job)
 		local n = FullName(name)
 		local row = n and self:Row(teamId, n)
@@ -300,7 +321,7 @@ function Roster:FlipToAddon(teamId, name, cl)
 		if Roster.Flag(row) == Roster.FLAG_ADDON and not class then return nil end
 		local ok, _, built = Author(job, "ROSTER_ADD", { rows = { { player = n, src = Roster.FLAG_ADDON, class = class } } })
 		return ok and built or nil
-	end)
+	end, done)
 	return op
 end
 
@@ -310,10 +331,10 @@ end
 local tried = {}   -- [teamId] = { [name] = true }; Lua session only, never saved or sent
 
 -- sightings = { [canonicalName] = token }. At most one ROSTER_ADD per call. Silent: never prints.
-function Roster:BackfillClasses(teamId, sightings)
+function Roster:BackfillClasses(teamId, sightings, done)
 	local ctx = PRM:TeamContext(teamId)
-	if not ctx or PRM.Store.readOnly or InCombatLockdown() then return nil end
-	if not CommDKP:CanManage("roster.edit", nil, ctx) then return nil end   -- cheap pre-check; Mutate checks again
+	if not ctx or PRM.Store.readOnly or InCombatLockdown() then return Finish(done, nil) end
+	if not CommDKP:CanManage("roster.edit", nil, ctx) then return Finish(done, nil) end   -- cheap pre-check; Mutate checks again
 	return (Mutate(teamId, false, function(job)
 		local done, rows = tried[teamId] or {}, {}
 		tried[teamId] = done
@@ -329,7 +350,7 @@ function Roster:BackfillClasses(teamId, sightings)
 		table.sort(rows, function(a, b) return a.player < b.player end)      -- deterministic op bytes
 		local ok, _, built = Author(job, "ROSTER_ADD", { rows = rows }, true) -- quiet
 		return ok and built or nil
-	end))
+	end, done))
 end
 
 -- The team ids to backfill: the active Community Team, plus the raid's resolved team.

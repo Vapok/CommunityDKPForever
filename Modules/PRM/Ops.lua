@@ -925,6 +925,20 @@ function Ops:NewestCheckpoint(t)
 	return idx.newest, idx.groups[idx.newest]
 end
 
+-- AD-65 R-65G.1: { [headH] = group } of the session index (read-only: do not modify), nil without an index.
+function Ops:CheckpointGroups(t)
+	local team = AsTeam(t)
+	local idx = team and cpIndex[team]
+	return idx and idx.groups or nil
+end
+
+-- AD-65 R-65G.3: per-team count of finished full Commits (bumped by Run right after Commit; Commit itself is unchanged).
+local commitGen = setmetatable({}, { __mode = "k" })
+function Ops:CommitGen(t)
+	local team = AsTeam(t)
+	return team and commitGen[team] or 0
+end
+
 -- { [headH] = true }: complete groups whose result is not yet decided (session table: do not modify).
 function Ops:PendingCheckpoints(t)
 	local team = AsTeam(t)
@@ -993,7 +1007,7 @@ local function ComputeFloor(team, index)
 	for _, op in ipairs(index.cuts) do
 		local g = ValidCut(team, index, op)
 		if g and (not best or FoldOrder(best.key, op.x.key)) then
-			best = { vv = g.vv, key = op.x.key, source = "cut" }
+			best = { vv = g.vv, key = op.x.key, source = "cut", op = op }
 		end
 	end
 	return best
@@ -1552,6 +1566,7 @@ local function Run(teamId, tick)
 	Probe("fullRun")
 	Commit(team, state, rows, quarantine, vv, repair, waiting,              -- 5
 		lastOpKey, histBy, lootBy)
+	commitGen[team] = (commitGen[team] or 0) + 1                            -- AD-65 R-65G.3
 	cpIndex[team] = index                                                   -- AD-65 §6.3: the fresh index replaces the old
 	if PRM.Meta and PRM.Meta.HydrateTeam then pcall(PRM.Meta.HydrateTeam, PRM.Meta, team) end   -- AD-53 D-53.5: fill-only, local display data
 	if PRM.RefreshTeamUI then PRM:RefreshTeamUI(team.meta.id) end

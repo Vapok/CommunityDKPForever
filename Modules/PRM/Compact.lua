@@ -103,14 +103,14 @@ local cutTried = setmetatable({}, weak)       -- [team] = { [compactH or "K:"..h
 local lastCut = setmetatable({}, weak)        -- [team] = server time of my last COMPACT
 local building = setmetatable({}, weak)       -- [team] = true while a BuildBase for it is in flight
 local lastGen = setmetatable({}, weak)        -- [team] = fullRun counter seen
-local cutCache = setmetatable({}, weak)       -- [team] = { [keyString] = compact op }
+local lastScan = setmetatable({}, weak)       -- [team] = { t = server time, gen = CommitGen } of the last group scan
 
 local RETRYABLE = { not_held = true, wait_roles = true }
 local TRANSIENT = { busy = true, moved = true }
 
--- not_held / wait_roles are retried after the next full Commit: a full run bumps the fullRun probe.
+-- not_held / wait_roles are retried after the next full Commit: Run bumps the per-team CommitGen (R-65G.3).
 local function Refresh(team)
-	local gen = core.PRMProbe and core.PRMProbe.fullRun or 0
+	local gen = Ops():CommitGen(team)
 	if lastGen[team] == gen then return end
 	lastGen[team] = gen
 	local t = cutTried[team]
@@ -169,11 +169,30 @@ function Compact:Consider(teamId)
 	local now = Now()
 	if lastCut[team] and now - lastCut[team] < C().CUT_INTERVAL then return false end
 	if not Ops():IsSettled(teamId) then return false end
-	local headH, K = Ops():NewestCheckpoint(team)
-	if not (headH and K) then return false end
+	-- R-65G.1: newest eligible complete group (head.L desc, then lowest head.h); scan throttled to 1/60 s per team
+	local gen = Ops():CommitGen(team)
+	local ls = lastScan[team]
+	if ls and ls.gen == gen and now - ls.t < 60 then return false end
+	lastScan[team] = { t = now, gen = gen }
+	local groups = Ops():CheckpointGroups(team)
+	if not groups then return false end
+	local list = {}
+	for headH, g in pairs(groups) do
+		if type(g) == "table" and g.complete == true and type(g.head) == "table" and not (cutTried[team] and cutTried[team]["K:" .. headH]) then
+			list[#list + 1] = { h = headH, g = g, L = IsInt(g.head.L) and g.head.L or 0 }
+		end
+	end
+	sort(list, function(p, q)
+		if p.L ~= q.L then return p.L > q.L end
+		return tostring(p.h) < tostring(q.h)
+	end)
+	local headH, K
+	for _, e in ipairs(list) do
+		if Eligible(teamId, team, e.g, now) then headH, K = e.h, e.g break end
+	end
+	if not K then return false end
+	lastScan[team] = nil
 	local tag = "K:" .. headH
-	if cutTried[team] and cutTried[team][tag] then return false end
-	if not Eligible(teamId, team, K, now) then return false end
 
 	local B = team.base
 	local before = Ops():TailCount(team)
@@ -207,22 +226,6 @@ function Compact:Consider(teamId)
 	return true
 end
 
-local function FindCut(team, key)
-	local keyStr = key.L .. ":" .. key.a .. ":" .. key.s
-	local cache = cutCache[team]
-	if not cache then cache = {}; cutCache[team] = cache end
-	if cache[keyStr] then return cache[keyStr] end
-	for _, chain in pairs(team.log) do
-		for _, op in pairs(chain) do
-			if type(op) == "table" and op.ok == "COMPACT" and type(op.x) == "table" and KeyEq(op.x.key, key) then
-				cache[keyStr] = op
-				return op
-			end
-		end
-	end
-	return nil
-end
-
 -- Called after every full rebuild (RefreshTeamUI): adopt a base for a valid COMPACT beyond my base.
 function Compact:OnCut(teamId)
 	local team = PRM:ResolveTeam(teamId)
@@ -233,8 +236,8 @@ function Compact:OnCut(teamId)
 	if not (f and f.source == "cut" and IsKey(f.key)) or building[team] then return false end
 	local B = team.base
 	if type(B) == "table" and B.v == 2 and IsKey(B.key) and not Less(B.key, f.key) then return false end
-	local cutOp = FindCut(team, f.key)
-	if not cutOp or (cutTried[team] and cutTried[team][cutOp.h]) then return false end
+	local cutOp = f.op
+	if type(cutOp) ~= "table" or type(cutOp.x) ~= "table" or (cutTried[team] and cutTried[team][cutOp.h]) then return false end
 	local K = Ops():CheckpointGroup(team, cutOp.x.k)
 	if not (K and K.complete) then return false end
 	building[team] = true
@@ -627,14 +630,15 @@ end
 -- The BASE pages end where the BATCH tail of the same transfer begins (BASE's `more` stays true then).
 local prevBatch = HANDLERS.BATCH
 HANDLERS.BATCH = function(team, env, from, dist)
+	local ok = prevBatch(team, env, from, dist)                  -- R-65G.4: mark complete only if the batch was accepted
 	local st = staged[env.t]
 	local d = env.d
-	if st and not st.complete and not IsSecret(from) and from == st.from and type(d) == "table"
+	if ok and st and not st.complete and not IsSecret(from) and from == st.from and type(d) == "table"
 		and not IsSecret(d.id) and not IsSecret(d.pg) and d.id == st.id and d.pg == st.nextPg then
 		st.complete, st.at = true, Now()
 		Probe("baseStaged")
 	end
-	return prevBatch(team, env, from, dist)
+	return ok
 end
 
 -- Every ingest batch of the team may have brought the COMPACT and its group (the tail above the base).

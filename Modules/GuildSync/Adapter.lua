@@ -137,6 +137,7 @@ function A:AuthorOnce(prefix, data, targetTeam)
 		if self.RecordSettingsDiff then
 			self:RecordSettingsDiff{ scope = "guild", source = "broadcast",
 				tables = { [self.SETTINGS_PREFIX[prefix]] = true },
+				force = true,                                -- AD-68 D-68.3: Broadcast/Save re-asserts
 				items = (prefix ~= "CommDKPDKPModes") and type(data) == "table" and data[2] or nil }
 		end
 		return
@@ -521,7 +522,7 @@ end
 
 -- Changed price items of group g ("min"|"max") per team vs the per-item LWW value.
 -- Returns { { team = "1", items = { { gid, key, v }, ... } }, ... }, items sorted by gid.
-local function PriceChanges(g, list)
+local function PriceChanges(g, list, force)
 	local st = GS.Journal:Get()
 	local lww = st and st.lww or {}
 	local teams = {}
@@ -537,7 +538,7 @@ local function PriceChanges(g, list)
 				if gid then
 					local key = g == "min" and tostring(v.itemID ~= nil and v.itemID or k) or nil
 					local e = lww[gid]
-					if not (type(e) == "table" and e.v ~= nil and SameValue(v, e.v)) then
+					if force or not (type(e) == "table" and e.v ~= nil and SameValue(v, e.v)) then
 						rows[#rows + 1] = { gid = gid, key = key, v = v }
 					end
 				end
@@ -553,9 +554,9 @@ end
 
 -- Packs changed items into PRICES ops under the MAX_OP budget. Every items table is built fresh from the
 -- sorted rows (contiguous array for max, string-keyed map for min): never a filtered copy of a sparse table.
-function A:RecordPrices(g, list, ct)
+function A:RecordPrices(g, list, ct, opts)
 	local J, E = GS.Journal, GS.Engine
-	local teams = PriceChanges(g, list)
+	local teams = PriceChanges(g, list, type(opts) == "table" and opts.force or false)
 	if #teams == 0 then return 0 end
 	local budget = (C().MAX_OP or 2000) - 700
 	local n = 0
@@ -563,7 +564,7 @@ function A:RecordPrices(g, list, ct)
 
 	local function Flush()
 		if d and count > 0 then
-			local op, why, text = J:Author("PRICES", ct, { g = g, d = d, ct = ct, tt = ct })
+			local op, why, text = J:Author("PRICES", ct, { g = g, d = d, ct = ct, tt = ct }, { hlc = type(opts) == "table" and opts.hlc or false })
 			if not op then
 				RecordedFail("PRICES", why)
 			else
@@ -598,7 +599,51 @@ function A:RecordPrices(g, list, ct)
 	return n
 end
 
--- ev = { scope, source, tables, items }. Idempotent: one op per changed group (nothing changed -> 0 ops).
+-- AD-68 D-68.4 publish gate. kind = "save" | "broadcast". Returns true, or false, reasonKey, arg.
+local PUB_PEER_WINDOW = 120
+function A:CanPublishSettings(kind)
+	local PRM = CommDKP.PRM
+	if PRM and PRM.routing then return true end
+	local inGuild = IsInGuild and IsInGuild()
+	if kind == "broadcast" and not inGuild then return false, "GSYNC_PUB_NOGUILD" end
+	if not CommDKP:CanManage("settings.edit") then return false, "GSYNC_PUB_NOTOFFICER" end
+	if inGuild and not GS.Journal:Ready() then return false, "GSYNC_PUB_NOTREADY" end
+	if inGuild then
+		local E = GS.Engine
+		local missing = E and E.Missing and E:Missing() or 0
+		if type(missing) == "number" and missing > 0 and E.peers then
+			local now = GetTime()
+			for _, p in pairs(E.peers) do
+				if type(p) == "table" and type(p.at) == "number" and now - p.at <= PUB_PEER_WINDOW then
+					return false, "GSYNC_PUB_CATCHUP", missing
+				end
+			end
+		end
+	end
+	if type(A.applyPending) == "number" and A.applyPending > 0 then
+		return false, "GSYNC_PUB_CATCHUP", A.applyPending
+	end
+	return true
+end
+
+local PUB_FALLBACK = {
+	GSYNC_PUB_NOGUILD = "Guild settings were not sent: you are not in a guild.",
+	GSYNC_PUB_NOTOFFICER = "Guild settings were not sent: only officers can publish guild settings.",
+	GSYNC_PUB_NOTREADY = "Guild settings were not sent: Guild Sync is not ready yet. Try again in a moment.",
+	GSYNC_PUB_CATCHUP = "Guild settings were not sent: Guild Sync is still catching up (%d changes). Your edits are kept; try again in a moment.",
+}
+function CommDKP:CanPublishGuildSettings(kind)
+	if not (GS and A.CanPublishSettings) then return true end
+	local ok, key, arg = A:CanPublishSettings(kind)
+	if ok then return true end
+	local L = core.L
+	local msg = (L and rawget(L, key)) or PUB_FALLBACK[key] or key
+	if arg ~= nil and msg:find("%%d") then msg = msg:format(arg) end
+	self:Print(msg)
+	return false
+end
+
+-- ev = { scope, source, tables, items, force }. Idempotent unless force: one op per changed group (nothing changed -> 0 ops).
 function A:RecordSettingsDiff(ev)
 	ev = type(ev) == "table" and ev or {}
 	local J, E = GS.Journal, GS.Engine
@@ -625,12 +670,13 @@ function A:RecordSettingsDiff(ev)
 				cur = { Copy(core.DB and core.DB[g == "min" and "MinBidBySlot" or "MaxBidBySlot"]) or {}, {} }
 			end
 			local e = st and st.lww and st.lww[g]
-			if not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
+			if ev.force or not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
 				local k = g == "modes" and "SET_MODES" or (g == "min" and "SET_MIN" or "SET_MAX")
-				local op, why, text = J:Author(k, "*", { d = cur, ct = ct, tt = ct })
+				local op, why, text = J:Author(k, "*", { d = cur, ct = ct, tt = ct }, { hlc = ev.source ~= "bootstrap" })
 				if not op then
 					RecordedFail(k, why)
 				else
+					Trace("gsync: settings %s authored L=%d force=%s src=%s", g, op.L, tostring(ev.force), tostring(ev.source))
 					J:SetLWW(g, op, cur)           -- same value shape the receiver stores (x.d)
 					self.lastOwn[g] = { L = op.L, at = GetTime() }
 					if E and E.BroadcastOp then E:BroadcastOp(op, text) end
@@ -642,7 +688,7 @@ function A:RecordSettingsDiff(ev)
 	end
 	if ev.items ~= nil then
 		for _, g in ipairs({ "min", "max" }) do
-			if want[g] then n = n + self:RecordPrices(g, ev.items, ct) end
+			if want[g] then n = n + self:RecordPrices(g, ev.items, ct, { force = ev.force, hlc = ev.source ~= "bootstrap" }) end
 		end
 	end
 	if n > 0 and E and E.ScheduleHead then E:ScheduleHead("authored") end

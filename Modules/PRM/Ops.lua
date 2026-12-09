@@ -161,6 +161,38 @@ local function Probe(key)
 	p[key] = (p[key] or 0) + 1
 end
 
+-- AD-65 §3.1: compaction constants. Tests may override fields; production never does.
+Ops.C = {
+	COMPACT_AT = 5000, MAX_TAIL = 4000, CUT_MIN_AGE = 86400, CUT_INTERVAL = 3600, MAX_SHARDS = 512,
+	RAW_BUDGET = floor(((PRM.Wire and PRM.Wire.MAX_OP or 2000) - 16) * 3 / 4), SHARD_SLACK = 24,
+	BASE_STAGE_TTL = 300, MAX_BASE_UNITS = 400000, CPOK_KEEP = 32,
+}
+
+-- AD-65 §3.4/§5.4: session-only, weak-keyed by team table
+local topSeq = setmetatable({}, { __mode = "k" })             -- [team] = { [author] = highest stored s }
+
+local function BaseSeq(team, a)
+	local vv = type(team.base) == "table" and type(team.base.vv) == "table" and team.base.vv or nil
+	local e = vv and vv[a]
+	if type(e) == "table" and IsInt(e.s) then return e end
+	return { s = 0, h = PRM.Hash.ZERO }
+end
+
+local function TopSeq(team, a)
+	local t = topSeq[team]
+	if not t then
+		t = {}
+		topSeq[team] = t
+	end
+	if t[a] == nil then t[a] = NewestSeq(team.log and team.log[a]) end   -- one scan per author per session
+	return t[a]
+end
+
+local function NoteSeq(team, a, s)
+	local t = topSeq[team]
+	if t and t[a] ~= nil and s > t[a] then t[a] = s end
+end
+
 local RebuildNow   -- AD-64 §3.3: assigned in the slicer section; used by the Append clock-ceiling path
 -- AD-64 §4.4/§4.6: assigned after the fold tables; used by Append and Ingest.
 local TryPatch, FlushOwed
@@ -502,8 +534,9 @@ function Ops:Append(teamId, ok, x)
 	end
 
 	local chain = team.log[a]
-	local top = NewestSeq(chain)
-	local s, p = top + 1, top > 0 and chain[top].h or PRM.Hash.ZERO
+	local bs = BaseSeq(team, a)                              -- AD-65 §5.3: never write under the base
+	local top = math.max(NewestSeq(chain), bs.s)
+	local s, p = top + 1, (chain and chain[top] and chain[top].h) or (top == bs.s and bs.s > 0 and bs.h) or PRM.Hash.ZERO
 	local ts, rv = GetServerTime(), team.roles.rv
 
 	local plan = PLANS[ok] and PLANS[ok](own, a .. "-" .. ts)
@@ -537,6 +570,7 @@ function Ops:Append(teamId, ok, x)
 	local patching = not legacyAuthoring
 	for _, op in ipairs(built) do
 		chain[op.s] = op
+		NoteSeq(team, a, op.s)
 		team.lamport = op.L
 		if patching then patching = TryPatch(team, teamId, op) end
 	end
@@ -619,6 +653,9 @@ function Ops:Ingest(teamId, op, via)
 	record._d = via == nil
 	record._via = via
 
+	-- AD-65 D-65.12: a slot at or below the base lives in the base; nothing stored, no clock, no rebuild
+	if op.s <= BaseSeq(team, op.a).s then return "below_base" end
+
 	-- AD-41 §2.3: a slot the pins determine takes that op only, even into an empty slot; it never moves the clock
 	local exp = self:Expected(team, op.a, op.s)
 	if exp ~= nil and op.h ~= exp then
@@ -647,6 +684,7 @@ function Ops:Ingest(teamId, op, via)
 		result = "equiv_replaced"
 	end
 	chain[op.s] = record
+	NoteSeq(team, op.a, op.s)
 	-- AD-38 §15 MF-1b: only a newly stored op that applies may move the clock. A dup schedules no rebuild, and a
 	-- quarantined or rejected op is not part of the fold, so neither may leave a value behind.
 	if self:Classify(team, record) == "apply" then
@@ -669,6 +707,7 @@ local fold = setmetatable({}, { __mode = "k" })           -- [team] = cache (see
 function Ops:InvalidateFold(teamId)
 	local team = PRM:ResolveTeam(teamId)
 	if team then fold[team] = nil end
+	Probe("invalidate")
 	return self:ScheduleMaterialize(teamId)
 end
 
@@ -683,6 +722,7 @@ end
 -- A prefix ends before a stored op that the pins show to be the wrong one; the second result names those authors
 -- ({ [author] = true }, or nil).
 local function WalkChains(team, visit, tick)
+	Probe("logScan")                                          -- AD-65 AC-59.4: one whole-log sweep
 	local base = type(team.base) == "table" and team.base or nil
 	local baseVV = base and type(base.vv) == "table" and base.vv or {}
 	local seen, authors = {}, {}
@@ -763,6 +803,24 @@ local function NewestFirst(p, q)
 	return p._s < q._s
 end
 
+-- AD-65 §5.1: linear merge of two lists sorted by less (a strict total order); tick() per element.
+local function Merge(xs, ys, less, tick)
+	if #xs == 0 then return ys end
+	if #ys == 0 then return xs end
+	local out, i, j, nx, ny = {}, 1, 1, #xs, #ys
+	for k = 1, nx + ny do
+		if i <= nx and (j > ny or not less(ys[j], xs[i])) then
+			out[k] = xs[i]
+			i = i + 1
+		else
+			out[k] = ys[j]
+			j = j + 1
+		end
+		tick()
+	end
+	return out
+end
+
 -- Materialized view of a history or loot op: the legacy entry in display units plus the op fields.
 local function Entry(op)
 	Probe("entry")
@@ -841,7 +899,8 @@ local function FoldLoot(state, op)
 	b.ls = b.ls + op.x.cost
 	state.loot[#state.loot + 1] = Entry(op)
 	if op.ok == "DEL_LOOT" and type(op.x.deletes) == "string" then
-		state.lootDeletes[#state.lootDeletes + 1] = { target = op.x.deletes, by = state.loot[#state.loot].index }
+		state.lootDeletes[#state.lootDeletes + 1] = { target = op.x.deletes, by = state.loot[#state.loot].index,
+			L = op.L, a = op.a, s = op.s }
 	end
 end
 
@@ -892,7 +951,7 @@ local FOLD = {
 		local e = Entry(op)
 		state.history[#state.history + 1] = e
 		if type(op.x.deletes) == "string" then
-			state.histDeletes[#state.histDeletes + 1] = { target = op.x.deletes, by = e.index }
+			state.histDeletes[#state.histDeletes + 1] = { target = op.x.deletes, by = e.index, L = op.L, a = op.a, s = op.s }
 		end
 	end,
 	LOOT = FoldLoot,
@@ -1081,6 +1140,19 @@ local function Run(teamId, tick)
 	if base and type(base.bal) == "table" then
 		for player, b in pairs(base.bal) do state.balances[player] = { dkp = b.dkp, lg = b.lg, ls = b.ls } end
 	end
+	-- AD-65 §5.1: a v2 base also seeds the rest of the state with copies; history/loot stay out and are merged later
+	local baseHist, baseLoot, seedHby, seedLby, baseKey = {}, {}, nil, nil, nil
+	if base and base.v == 2 then
+		state.roster, state.supplied = Copy(base.roster or {}), Copy(base.sup or {})
+		state.standby, state.minBids, state.maxBids = Copy(base.standby or {}), Copy(base.minBids or {}), Copy(base.maxBids or {})
+		for i, row in ipairs(state.maxBids) do
+			if type(row) == "table" and row.item ~= nil then state.maxByItem[row.item] = i end
+		end
+		state.db, state.allowDkpOthers = Copy(base.db or {}), base.dkpOthers
+		for i, e in ipairs(base.hist or {}) do baseHist[i] = Copy(e) end
+		for i, e in ipairs(base.loot or {}) do baseLoot[i] = Copy(e) end
+		seedHby, seedLby, baseKey = Copy(base.hby or {}), Copy(base.lby or {}), base.key
+	end
 
 	local apply, quarantine, waiting = {}, {}, false
 	local vv, repair = WalkChains(team, function(op)                        -- 2 and 3
@@ -1112,22 +1184,26 @@ local function Run(teamId, tick)
 		tick()
 	end
 
-	state.history = SlicedSort(state.history, NewestFirst, tick)
-	state.loot = SlicedSort(state.loot, NewestFirst, tick)
-	local function Link(entries, deletes)
-		local by = {}
+	state.history = Merge(baseHist, SlicedSort(state.history, NewestFirst, tick), NewestFirst, tick)
+	state.loot = Merge(baseLoot, SlicedSort(state.loot, NewestFirst, tick), NewestFirst, tick)
+	-- AD-65 §5.2: the delete that is last in fold order wins; a seed carries the winners already folded into the base
+	local function Link(entries, deletes, seed)
+		local by = seed or {}
 		for _, d in ipairs(deletes) do
-			by[d.target] = d.by
+			local cur = by[d.target]
+			if not cur or FoldOrder(cur, d) then by[d.target] = { by = d.by, L = d.L, a = d.a, s = d.s } end
 			tick()
 		end
+		local flat = {}                                    -- the fold cache (Patch) keeps target -> index
+		for target, rec in pairs(by) do flat[target] = rec.by end
 		for _, e in ipairs(entries) do
-			if by[e.index] then e.deletedby = by[e.index] end
+			if flat[e.index] then e.deletedby = flat[e.index] end
 			tick()
 		end
-		return by
+		return flat
 	end
-	local histBy = Link(state.history, state.histDeletes)
-	local lootBy = Link(state.loot, state.lootDeletes)
+	local histBy = Link(state.history, state.histDeletes, seedHby)
+	local lootBy = Link(state.loot, state.lootDeletes, seedLby)
 
 	local names, listed = {}, {}
 	for _, source in ipairs({ state.balances, state.roster }) do
@@ -1160,9 +1236,13 @@ local function Run(teamId, tick)
 		TopL(team, PRM.Store.CanonicalName(CommDKP:GetPlayerName())),
 		base and IsInt(base.L) and base.L or 0)
 	local lastOp = apply[#apply]
+	local lastOpKey = lastOp and { L = lastOp.L, a = lastOp.a, s = lastOp.s } or nil
+	if baseKey and (not lastOpKey or FoldOrder(lastOpKey, baseKey)) then   -- AD-65 §5.1: c.last = MaxKey(B.key, last)
+		lastOpKey = { L = baseKey.L, a = baseKey.a, s = baseKey.s }
+	end
 	Probe("fullRun")
 	Commit(team, state, rows, quarantine, vv, repair, waiting,              -- 5
-		lastOp and { L = lastOp.L, a = lastOp.a, s = lastOp.s } or nil, histBy, lootBy)
+		lastOpKey, histBy, lootBy)
 	if PRM.Meta and PRM.Meta.HydrateTeam then pcall(PRM.Meta.HydrateTeam, PRM.Meta, team) end   -- AD-53 D-53.5: fill-only, local display data
 	if PRM.RefreshTeamUI then PRM:RefreshTeamUI(team.meta.id) end
 end
@@ -1601,6 +1681,7 @@ function Ops:WaitingForRoles(teamId)
 end
 
 -- Every stored op beyond vv, ordered by (a, s). The records are the stored ones: do not modify them.
+-- AD-65 §5.4: slots at or below team.base.vv are never offered (they live in the base); authors only are sorted.
 function Ops:Missing(teamId, vv)
 	local out = {}
 	local team = PRM:ResolveTeam(teamId)
@@ -1608,11 +1689,26 @@ function Ops:Missing(teamId, vv)
 	for _, a in ipairs(SortedKeys(team.log)) do
 		local have = type(vv) == "table" and type(vv[a]) == "table" and vv[a].s
 		if not IsInt(have) then have = 0 end
-		for _, s in ipairs(SortedKeys(team.log[a])) do
-			if type(s) == "number" and s > have then out[#out + 1] = team.log[a][s] end
+		local chain, from = team.log[a], math.max(have, BaseSeq(team, a).s) + 1
+		for s = from, TopSeq(team, a) do
+			local op = chain[s]
+			if op then out[#out + 1] = op end
 		end
 	end
 	return out
+end
+
+-- AD-65 §5.4: true if vv lacks something only team.base holds.
+function Ops:NeedsBase(teamId, vv)
+	local team = PRM:ResolveTeam(teamId)
+	local bvv = team and type(team.base) == "table" and type(team.base.vv) == "table" and team.base.vv
+	if not bvv then return false end
+	for a, e in pairs(bvv) do
+		local have = type(vv) == "table" and type(vv[a]) == "table" and vv[a].s
+		if not IsInt(have) then have = 0 end
+		if type(e) == "table" and IsInt(e.s) and e.s > have then return true end
+	end
+	return false
 end
 
 ------------------------------------------------
@@ -1814,6 +1910,12 @@ function Ops:RecordedSettings(teamId)
 	end)
 	sort(apply, FoldOrder)
 	local state = { db = {} }
+	local B = type(team.base) == "table" and team.base.v == 2 and type(team.base.db) == "table" and team.base.db or nil
+	if B then                                                -- AD-65 §5.5: the base's folded settings seed the fold
+		for _, k in ipairs({ "modes", "DKPBonus", "MinBidBySlot", "MaxBidBySlot" }) do
+			if B[k] ~= nil then state.db[k] = Copy(B[k]) end
+		end
+	end
 	for _, op in ipairs(apply) do
 		local x = op.x
 		if x.g ~= "modes" then x = { g = x.g, v = { x.v[1] } } end    -- slot defaults only: item prices are not compared

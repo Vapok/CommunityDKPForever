@@ -53,45 +53,59 @@ end
 ------------------------------------------------
 -- Session caches (memory only, FIFO-capped)
 ------------------------------------------------
-local byGuid, guidOrder = {}, {}
-local byNpc, npcOrder = {}, {}
+local byGuid, byNpc = {}, {}
+local guidRing = { buf = {}, head = 1, n = 0, cap = 0 }   -- AD-66 (66C): FIFO rings, no table.remove
+local npcRing = { buf = {}, head = 1, n = 0, cap = 0 }
 local lastEnc = nil
 local memo = nil
 
 local function KindOf(guid) return guid:match("^(%a+)%-") end
 local function NpcOf(guid) return guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-") end
 
+-- Append key (known absent from map); evicts the oldest keys from map (FIFO) when over cap.
+local function Push(ring, key, cap, map)
+	if ring.cap ~= cap then   -- cap changed (tests only): re-linearize once, dropping the oldest beyond the new cap
+		local buf, head, n, oldCap = ring.buf, ring.head, ring.n, ring.cap
+		local nb, kept = {}, 0
+		local drop = n > cap and (n - cap) or 0
+		for i = 1, n do
+			local k = buf[(head + i - 2) % oldCap + 1]
+			if i <= drop then map[k] = nil else kept = kept + 1; nb[kept] = k end
+		end
+		ring.buf, ring.head, ring.n, ring.cap = nb, 1, kept, cap
+	end
+	if ring.n < cap then
+		ring.buf[(ring.head + ring.n - 1) % cap + 1] = key
+		ring.n = ring.n + 1
+	else
+		local old = ring.buf[ring.head]
+		ring.buf[ring.head] = key
+		ring.head = ring.head % cap + 1
+		map[old] = nil
+	end
+end
+
 local function Store(guid, name)
 	local kind = KindOf(guid)
 	if kind ~= "Creature" and kind ~= "Vehicle" then return end
-	if byGuid[guid] == nil then
-		guidOrder[#guidOrder + 1] = guid
-		if #guidOrder > LS.GUID_CAP then
-			local old = table.remove(guidOrder, 1)
-			byGuid[old] = nil
-		end
-	end
+	if byGuid[guid] == nil then Push(guidRing, guid, LS.GUID_CAP, byGuid) end
 	byGuid[guid] = name
 	local npc = NpcOf(guid)
 	if npc then
-		if byNpc[npc] == nil then
-			npcOrder[#npcOrder + 1] = npc
-			if #npcOrder > LS.NPC_CAP then
-				local old = table.remove(npcOrder, 1)
-				byNpc[old] = nil
-			end
-		end
+		if byNpc[npc] == nil then Push(npcRing, npc, LS.NPC_CAP, byNpc) end
 		byNpc[npc] = name
 	end
 end
 
+local function LearnUnit(unit)
+	if not UnitExists(unit) then return end
+	local g, n = GoodStr(UnitGUID(unit)), GoodStr(UnitName(unit))
+	if g and n then Store(g, n) end
+end
+
 function LS:Learn(unit)
 	if type(unit) ~= "string" or IsSecret(unit) then return end
-	pcall(function()
-		if not UnitExists(unit) then return end
-		local g, n = GoodStr(UnitGUID(unit)), GoodStr(UnitName(unit))
-		if g and n then Store(g, n) end
-	end)
+	pcall(LearnUnit, unit)
 end
 
 function LS:NoteEncounter(name)
@@ -228,9 +242,7 @@ function CommDKP:RecordKilledNPC(name)
 	local list = core.DB and core.DB.bossargs and core.DB.bossargs.LastKilledNPC
 	if not list or CommDKP:Table_Search(list, name) then return end
 	table.insert(list, 1, name)
-	for i = #list, 16, -1 do
-		table.remove(list, i)
-	end
+	for i = #list, 16, -1 do list[i] = nil end   -- trim from the tail (no table.remove)
 end
 
 local byCtx = {}
@@ -254,22 +266,21 @@ end
 ------------------------------------------------
 -- Events (read-only on unit data)
 ------------------------------------------------
+local BOSS_UNITS = { "boss1", "boss2", "boss3", "boss4", "boss5" }
+
+local HANDLERS = {   -- built once: no per-event closures
+	PLAYER_TARGET_CHANGED = function() LS:Learn("target") end,
+	UPDATE_MOUSEOVER_UNIT = function() LS:Learn("mouseover") end,
+	NAME_PLATE_UNIT_ADDED = function(a1) if GoodStr(a1) then LS:Learn(a1) end end,
+	INSTANCE_ENCOUNTER_ENGAGE_UNIT = function() for i = 1, 5 do LS:Learn(BOSS_UNITS[i]) end end,
+	BOSS_KILL = function(_, a2) LS:NoteEncounter(a2) end,
+	ENCOUNTER_END = function(_, a2, a5) if a5 == 1 then LS:NoteEncounter(a2) end end,
+	LOOT_CLOSED = function() LS:Reset() end,
+}
+
 function LS:OnEvent(event, a1, a2, a5)
-	if event == "PLAYER_TARGET_CHANGED" then
-		LS:Learn("target")
-	elseif event == "UPDATE_MOUSEOVER_UNIT" then
-		LS:Learn("mouseover")
-	elseif event == "NAME_PLATE_UNIT_ADDED" then
-		if GoodStr(a1) then LS:Learn(a1) end
-	elseif event == "INSTANCE_ENCOUNTER_ENGAGE_UNIT" then
-		for i = 1, 5 do LS:Learn("boss" .. i) end
-	elseif event == "BOSS_KILL" then
-		LS:NoteEncounter(a2)
-	elseif event == "ENCOUNTER_END" then
-		if a5 == 1 then LS:NoteEncounter(a2) end
-	elseif event == "LOOT_CLOSED" then
-		LS:Reset()
-	end
+	local h = HANDLERS[event]
+	if h then h(a1, a2, a5) end
 end
 
 if type(CreateFrame) == "function" then

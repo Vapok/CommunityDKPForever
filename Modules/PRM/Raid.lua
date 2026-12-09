@@ -920,6 +920,24 @@ local function OnRoster()
 	rosterRead = true
 end
 
+-- AD-66 (66C, H-64.6): trailing debounce; a leave still resets immediately (D-66.6). Sync.lua's roster handler is untouched.
+Raid.ROSTER_DEBOUNCE = 0.5
+local rosterDue = false                                         -- a timer is armed and owes one OnRoster
+
+local function RunRoster()                                      -- pre-built: no closure per event
+	if not rosterDue then return end                            -- a leave already ran it, or an earlier timer did
+	rosterDue = false
+	OnRoster()
+end
+
+local function RequestRoster()
+	if not IsInGroup() then rosterDue = false; return OnRoster() end
+	if rosterDue then return end
+	if not (C_Timer and C_Timer.After) then return OnRoster() end   -- headless fallback: synchronous
+	rosterDue = true
+	C_Timer.After(Raid.ROSTER_DEBOUNCE, RunRoster)
+end
+
 if CreateFrame then
 	local frame = CreateFrame("Frame")
 	frame:RegisterEvent("GROUP_ROSTER_UPDATE")
@@ -928,7 +946,7 @@ if CreateFrame then
 	frame:RegisterEvent("PLAYER_REGEN_ENABLED")
 	frame:SetScript("OnEvent", function(_, event)
 		if event == "PLAYER_REGEN_ENABLED" and not rebuildOwed then return end
-		OnRoster()
+		RequestRoster()
 	end)
 end
 

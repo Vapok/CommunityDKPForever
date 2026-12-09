@@ -84,18 +84,31 @@ local function Trim(s)
 	return (s:match("^%s*(.-)%s*$"))
 end
 
+local CANON_CAP = 4096
+local canonMemo, canonCount, canonRealm = {}, 0, nil        -- AD-66 §4.1, session only: [input] = canonical | false
+
+function Store._CanonMemoCount() return canonCount end       -- test-only
+
 function Store.CanonicalName(name)
-	if type(name) ~= "string" or (issecretvalue and issecretvalue(name)) then return nil end
+	if type(name) ~= "string" or (issecretvalue and issecretvalue(name)) then return nil end   -- before any lookup (I-66.5)
+	local home = (type(GetRealmName) == "function" and GetRealmName()) or ""
+	if home ~= canonRealm then canonMemo, canonCount, canonRealm = {}, 0, home end
+	local hit = canonMemo[name]
+	if hit ~= nil then return hit or nil end
 	local n = Trim(name):gsub("%s+", " ")
-	if n == "" then return nil end
-	if n:sub(-1) == "-" then
+	if n == "" then
+		n = nil
+	elseif n:sub(-1) == "-" then
 		n = Trim(n:sub(1, -2))
 	else
 		local base, sfx = n:match("^(.+)%-([^%-]+)$")
-		local home = GetRealmName() or ""
 		if base and home ~= "" and sfx:gsub("%s", ""):lower() == home:gsub("%s", ""):lower() then n = Trim(base) end
 	end
-	return n ~= "" and n or nil                               -- server casing preserved
+	if n == "" then n = nil end                              -- server casing preserved
+	if canonCount >= CANON_CAP then canonMemo, canonCount = {}, 0 end
+	canonMemo[name] = n or false
+	canonCount = canonCount + 1
+	return n
 end
 
 function CommDKP:CanonicalName(name)

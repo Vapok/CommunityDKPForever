@@ -931,6 +931,85 @@ function CB:Refresh()
 	self:LayerTabs()
 	CB.PaintTrim(holder.Trim)
 	self:Layout()
+	CB.SigRecord()                                               -- AD-66 §6.1: the next tick has nothing to do
+end
+
+------------------------------------------------
+-- AD-66 §6.1-6.2 (P2-L-5): 1 s ticker work only when an input of Refresh changed. All reads allocation-free.
+------------------------------------------------
+local sig = {}
+
+local function HasRows(entry)
+	if not (entry and type(entry.member) == "table") then return false end
+	for id in pairs(entry.member) do
+		local team = PRM:ResolveTeam(id)
+		if team and type(team.meta) == "table" then return true end
+	end
+	return false
+end
+
+local function Signature(out)
+	local f = CB.f
+	out.mode, out.isPRM, out.empty = PRM.uiMode, f.cdkpIsPRM, f.cdkpEmpty
+	out.guildTip, out.communityTip = CB:LockState()
+	local ctx = PRM:GetActiveContext()
+	local team, teamId
+	if PRM:IsPRMContext(ctx) then teamId = ctx.teamId; team = PRM:ResolveTeam(teamId) end
+	out.ctx, out.team = ctx, team
+	local meta = team and team.meta
+	out.name, out.teamState = meta and meta.name, meta and meta.state
+	local entry = CB:Entry()
+	local member = entry and type(entry.member) == "table" and teamId and entry.member[teamId]
+	out.memberState = type(member) == "table" and member.state or nil
+	local roles = team and team.roles
+	out.roles, out.rv = roles, type(roles) == "table" and roles.rv or nil
+	out.hasRows = HasRows(entry)
+	local pip = PipTeam(f)
+	out.pip = pip
+	if pip and PRM.Trust then
+		out.pipState, out.missing = PRM.Trust:StateCode(pip)
+	else
+		out.pipState, out.missing = nil, nil
+	end
+	out.wide = f:GetWidth() >= PIP_LABEL_MIN_W
+	out.tray = PRM.Toasts ~= nil and PRM.Toasts:Count() > 0
+end
+
+local scratch = {}
+local SIG_KEYS = { "mode", "isPRM", "empty", "guildTip", "communityTip", "ctx", "team", "name", "teamState",
+	"memberState", "roles", "rv", "hasRows", "pip", "pipState", "missing", "wide", "tray" }
+
+local function SigChanged()
+	Signature(scratch)
+	local changed = false
+	for i = 1, #SIG_KEYS do
+		local k = SIG_KEYS[i]
+		if sig[k] ~= scratch[k] then changed = true end
+		sig[k] = scratch[k]
+	end
+	return changed
+end
+
+function CB.SigRecord()
+	if CB.f and CB.f.ModeTabs then Signature(sig) end
+end
+
+local function LocksChanged()
+	local mode, g, c = PRM.uiMode, CB:LockState()
+	local changed = sig.mode ~= mode or sig.guildTip ~= g or sig.communityTip ~= c
+	sig.mode, sig.guildTip, sig.communityTip = mode, g, c
+	return changed
+end
+
+local function Tick()
+	local f = CB.f
+	if not (f and f:IsVisible()) then return end                 -- hidden (incl. a hidden parent): zero work
+	if PRM.uiMode ~= "PRM" then                                  -- Guild Mode: the bar is hidden
+		if LocksChanged() then return CB:Refresh() end
+		if CommDKP.PaintGuildPip then CommDKP:PaintGuildPip() end   -- D-66.4: the Guild pip's only expiry path
+		return
+	end
+	if SigChanged() then CB:Refresh() end                        -- looked up at call time: goes through the Toasts wrapper
 end
 
 ------------------------------------------------
@@ -971,7 +1050,7 @@ end
 ------------------------------------------------
 local function OnWindowShow()
 	CB:Refresh()
-	if not CB.ticker then CB.ticker = C_Timer.NewTicker(1, function() CB:Refresh() end) end   -- the only polling path
+	if not CB.ticker then CB.ticker = C_Timer.NewTicker(1, Tick) end   -- the only polling path
 	CB:ShowIntro()
 end
 

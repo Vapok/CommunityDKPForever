@@ -23,7 +23,7 @@ local NEED_SPREAD = 3              -- delay = 3 * sqrt(u): within 0-3 s, skewed 
 local NEED_RETRIES = 2
 local PAGE_WAIT = 10               -- no page this long after a NEED: ask again
 local REFILL_BYTES = 254           -- one addon message per second per prefix
-local SIZE_SLACK = 8               -- two encodes of one page may differ by a few bytes
+local SIZE_SLACK = 8               -- pacing headroom
 local WINDOW = 4                   -- NEEDs collected before an officer answers
 local NEED_COOLDOWN = 30           -- a served requester must show something new to be answered again sooner
 local PEER_SECONDS = 60
@@ -181,7 +181,6 @@ SendHead = function(teamId)
 	local H = PRM.Hash
 	local vv = PRM.Ops:GetVV(teamId)
 	local d = { vv = vv, hd = H.H32_SHA(H.CanonicalEncode(vv)), cp = PRM.Ops:NewestCheckpoint(team),   -- named field: drops the 2nd return (group)
-		
 		rh = RolesHash(team, team.roles.rv) }
 	if PRM.Wire:Send(teamId, "HEAD", d) then st.lastHead = GetTime() end
 end
@@ -285,33 +284,71 @@ local function Slice(list, first, n)
 	return out
 end
 
--- The most items from list[first] on that encode within one page (at least one), and that page's size.
-local function FitPage(teamId, kind, list, first, data)
-	local count = #list - first + 1
-	local sizes = {}
-	local function Size(n)
-		if not sizes[n] then
-			local env = PRM.Wire:BuildEnvelope(teamId, kind, data(n))
-			local text = env and PRM.Wire:Encode(env)
-			sizes[n] = text and #text or (PRM.Wire.MAX_PAGE + 1)
+local PAGE_FILL, GROW_FILL, GROW_BELOW = 0.92, 0.98, 0.85
+local WHOLE_SLACK = 1.35         -- a remainder up to this much over the estimate is probed whole first: Deflate is sublinear, so a small backlog usually still fits one page
+local ENV_RAW, KEY_RAW = 96, 6       -- raw bytes for the envelope + data fields, and per list slot (^N<i>) -- estimates
+local RHO0 = 0.10                    -- first-ever guess of (sent bytes / raw bytes) for a kind
+local rho = {}                       -- [kind] = learned ratio, session only (survives across transfers)
+
+-- Largest n >= 1 (<= remaining) with ENV_RAW + sum(len_i + KEY_RAW) <= budget, and that raw sum. Measures each item once.
+local function Count(t, kind, list, first, budget)
+	local lens = t.len[kind]
+	local remaining = #list - first + 1
+	local n, raw = 0, ENV_RAW
+	while n < remaining do
+		local i = first + n
+		local l = lens[i]
+		if not l then l = PRM.Wire:RawLen(list[i]) or PRM.Wire.MAX_PAGE * 4; lens[i] = l end
+		if n >= 1 and raw + l + KEY_RAW > budget then break end
+		raw, n = raw + l + KEY_RAW, n + 1
+	end
+	return n, raw
+end
+
+-- ENV_RAW + sum(len_i + KEY_RAW) for items first .. first + n - 1; all already measured (no RawLen call).
+local function Prefix(t, kind, first, n)
+	local lens, raw = t.len[kind], ENV_RAW
+	for i = first, first + n - 1 do raw = raw + lens[i] + KEY_RAW end
+	return raw
+end
+
+local function Learn(kind, text, raw)
+	rho[kind] = max(0.05, min(2.0, #text / raw))
+end
+
+-- n, text  (text may exceed MAX_PAGE only when n == 1: a single oversized item)   or   nil, reason
+local function FitPage(teamId, t, kind, list, first, data)
+	local MAX = PRM.Wire.MAX_PAGE
+	local remaining = #list - first + 1
+	local budget = PAGE_FILL * MAX / (rho[kind] or RHO0)
+	local n, raw = Count(t, kind, list, first, budget * WHOLE_SLACK)
+	if n < remaining then n, raw = Count(t, kind, list, first, budget) end   -- measured lengths are cached
+	local text, why = PRM.Wire:EncodePage(teamId, kind, data(n))          -- probe 1
+	if not text then return nil, why end
+	Learn(kind, text, raw)
+	if #text <= MAX then
+		if #text < GROW_BELOW * MAX and n < remaining then                -- under-filled: one grow probe
+			local n2, raw2 = Count(t, kind, list, first, GROW_FILL * MAX / rho[kind])
+			if n2 > n then
+				local text2 = PRM.Wire:EncodePage(teamId, kind, data(n2))  -- probe 2
+				if text2 and #text2 <= MAX then Learn(kind, text2, raw2); return n2, text2 end
+			end
 		end
-		return sizes[n]
+		return n, text
 	end
-	local lo, hi = 1, count + 1                              -- lo is taken, hi is known not to fit
-	while lo < count do
-		local probe = min(lo * 2, count)
-		if Size(probe) <= PRM.Wire.MAX_PAGE then
-			lo = probe
-		else
-			hi = probe
-			break
-		end
+	-- over-filled: shrink. The first shrink uses the measured ratio; later ones (pathological input) halve.
+	local shrinks = 0
+	while n > 1 do
+		local n2
+		if shrinks == 0 then n2 = min(n - 1, (Count(t, kind, list, first, PAGE_FILL * MAX / rho[kind])))
+		else n2 = max(1, floor(n / 2)) end
+		shrinks = shrinks + 1
+		text = PRM.Wire:EncodePage(teamId, kind, data(n2))
+		if not text then return nil, "encode" end
+		n = n2
+		if #text <= MAX then Learn(kind, text, Prefix(t, kind, first, n2)); return n, text end
 	end
-	while hi <= count and hi - lo > 1 do
-		local mid = floor((lo + hi) / 2)
-		if Size(mid) <= PRM.Wire.MAX_PAGE then lo = mid else hi = mid end
-	end
-	return lo, Size(lo)
+	return 1, text                                                        -- single oversized item (I-66.3)
 end
 
 local SendPage, StartPush
@@ -370,15 +407,13 @@ SendPage = function(teamId)
 		end
 		return { ops = Slice(list, first, n), more = first + n - 1 < #list, pg = t.pg, id = t.id }
 	end
-	local n, size = FitPage(teamId, kind, list, first, Data)
-	local ok, why = PRM.Wire:Send(teamId, kind, Data(n), dist, t.target)
-	while not ok and why == "too_large" and n > 1 do
-		n = n - 1
-		ok, why = PRM.Wire:Send(teamId, kind, Data(n), dist, t.target)
-	end
+	local n, text = FitPage(teamId, t, kind, list, first, Data)
+	if not n then return EndTransfer(teamId) end             -- "encode" / unknown team
+	local ok, why = PRM.Wire:SendText(teamId, kind, text, dist, t.target)
 	if not ok and why ~= "too_large" then                    -- a single oversized item is skipped, not retried
 		return EndTransfer(teamId)
 	end
+	local size = #text
 	if kind == "ROLES" then
 		t.nextRop = first + n
 	elseif kind == "BASE" then
@@ -405,7 +440,7 @@ end
 
 local function NewTransfer(st, rops, ops, target, base)
 	st.serial = (st.serial or 0) + 1
-	return { rops = rops, ops = ops, nextRop = 1, nextOp = 1, nextBase = 1, pg = 1, target = target, base = base,
+	return { len = { ROLES = {}, BASE = {}, BATCH = {} }, rops = rops, ops = ops, nextRop = 1, nextOp = 1, nextBase = 1, pg = 1, target = target, base = base,
 		id = format("%06x-%d", math.random(0, 16777215), st.serial) }
 end
 

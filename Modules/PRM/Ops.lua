@@ -1586,6 +1586,7 @@ local function Step(job)
 	if not ran then
 		PRM:Trace("ops: job failed (%s)", tostring(err))
 		if geterrorhandler then geterrorhandler()(err) end
+		if job.onError then pcall(job.onError, err) end                  -- AD-65 65D: a failed job still owes its done()
 	end
 	return job.co == co and coroutine.status(co) == "dead"
 end
@@ -2049,7 +2050,12 @@ function Ops:AppendCheckpoint(teamId, vv, bal, key, done)
 	end
 	if PendingKind(teamId, "author") then return Fail("busy") end
 
-	Enqueue({ kind = "author", teamId = teamId, body = function(tick)
+	local finished = false
+	local rawDone = done
+	done = function(op, why) finished = true if rawDone then rawDone(op, why) end end
+	Enqueue({ kind = "author", teamId = teamId, onError = function()
+		if not finished then done(nil, "error") end
+	end, body = function(tick)
 		local chain = team.log[a]
 		local bs = BaseSeq(team, a)
 		local top = math.max(NewestSeq(chain), bs.s)
@@ -2080,7 +2086,7 @@ end
 ------------------------------------------------
 -- AD-65 §7.2: BuildBase. A sliced partial fold of everything up to the checkpoint group K (a "compact" job).
 -- done(base) or done(nil, why); why is one of no_team, readonly, no_group, busy, bad_base, not_held, pinned,
--- wait_roles, unsettled, classify, mismatch, moved.
+-- wait_roles, unsettled, classify, mismatch, moved, error.
 ------------------------------------------------
 local function SameVV(a, b)
 	for k, e in pairs(a) do
@@ -2094,7 +2100,9 @@ local function SameVV(a, b)
 end
 
 function Ops:BuildBase(teamId, K, cutOp, done)
+	local finished = false
 	local function Fin(base, why)
+		finished = true
 		if base then
 			Probe("compactBuild")
 		else
@@ -2115,7 +2123,10 @@ function Ops:BuildBase(teamId, K, cutOp, done)
 	end
 	if PendingKind(teamId, "compact") then Fin(nil, "busy") return false end
 
-	Enqueue({ kind = "compact", teamId = teamId, body = function(tick)
+	Enqueue({ kind = "compact", teamId = teamId, onError = function()
+		if finished then return end
+		Fin(nil, "error")                                -- Fin probes compactAbort_error
+	end, body = function(tick)
 		local B = team.base
 		if B ~= nil and not (type(B) == "table" and B.v == 2 and ValidBase(B)) then return Fin(nil, "bad_base") end
 		local state, baseHist, baseLoot, seedHby, seedLby, baseKey = SeedState(B)
@@ -2151,6 +2162,7 @@ function Ops:BuildBase(teamId, K, cutOp, done)
 		local floorK = { vv = K.vv, key = K.key, source = "cut" }
 		local apply = {}
 		for _, op in ipairs(walked) do
+			-- the floorOf[team] swap below must stay non-yielding and pcall-wrapped
 			local saved = floorOf[team]
 			floorOf[team] = floorK
 			local ran, verdict = pcall(Ops.Classify, Ops, team, op)

@@ -154,9 +154,11 @@ function Wire:SetPrintSafe(on)
 	if prefs then prefs.wirePrintSafe = on and true or false end
 end
 
-local function EncodeWith(env, printSafe)
+Wire.PAGE_LEVEL = 6                                      -- R-66.2: BATCH / ROLES / BASE; everything else stays at 9
+
+local function EncodeWith(env, printSafe, level)         -- level nil = 9
 	local ok, text = pcall(function()
-		local compressed = LibDeflate:CompressDeflate(AceSerializer:Serialize(env), { level = 9 })
+		local compressed = LibDeflate:CompressDeflate(AceSerializer:Serialize(env), { level = level or 9 })
 		if printSafe then return LibDeflate:EncodeForPrint(compressed) end
 		return LibDeflate:EncodeForWoWAddonChannel(compressed)
 	end)
@@ -173,6 +175,21 @@ end
 
 function Wire:Encode(env)
 	return EncodeWith(env, self:UsePrintSafe())
+end
+
+-- Raw (pre-Deflate) length of v as the envelope serializer writes it; nil if it does not serialize. No Deflate.
+function Wire:RawLen(v)
+	local ok, s = pcall(AceSerializer.Serialize, AceSerializer, v)
+	return ok and type(s) == "string" and #s or nil
+end
+
+-- Sendable text of a PAGED kind for teamId, or nil, reason ("bad_kind" | "encode"). One Serialize + one Deflate.
+function Wire:EncodePage(teamId, k, d)
+	if not PAGED[k] then return nil, "bad_kind" end
+	local env = self:BuildEnvelope(teamId, k, d)
+	local text = env and EncodeWith(env, self:UsePrintSafe(), Wire.PAGE_LEVEL)
+	if not text then return nil, "encode" end
+	return text
 end
 
 local function Inflate(decoded)
@@ -263,39 +280,59 @@ end
 ------------------------------------------------
 -- AD-38 §4.5: send path
 ------------------------------------------------
--- ok, reason: "sent"|"deferred"|"dropped_lockdown"|"no_gate"|"no_channel"|"not_full_name"|"too_large"|
--- "bad_kind"|"readonly"|"encode"
-function Wire:Send(teamId, k, d, dist, target)
-	if PRM.Store.readOnly then return false, "readonly" end
+-- The checks shared by Send and SendText (I-66.4: same reasons, same order).
+-- prefix, dist, target, restricted   or   nil, reason
+local function Gate(k, dist, target, textOnly)
+	if PRM.Store.readOnly then return nil, "readonly" end
 	local prefix = k ~= nil and Wire.KINDS[k] or nil
-	if not prefix then return false, "bad_kind" end
+	if not prefix or (textOnly and not PAGED[k]) then return nil, "bad_kind" end
 	if not (CommDKP.IsCommGateInstalled and CommDKP:IsCommGateInstalled()) then   -- BR-PR19: never bypass the gate
 		PRM:Trace("wire: %s refused, CommGate not installed", k)
-		return false, "no_gate"
+		return nil, "no_gate"
 	end
 	dist = dist or CommDKP:GetGroupCommChannel(false)
-	if not (dist and Wire.GROUP_DIST[dist]) then return false, "no_channel" end
+	if not (dist and Wire.GROUP_DIST[dist]) then return nil, "no_channel" end
 	if dist == "WHISPER" then
 		target = PRM.Store.CanonicalName(target)
-		if not PRM.Store.IsFullName(target) then return false, "not_full_name" end   -- E-2
+		if not PRM.Store.IsFullName(target) then return nil, "not_full_name" end   -- E-2
 	else
 		target = nil
 	end
 	local restricted = CommDKP:IsMessagingRestricted()
-	if restricted and Wire.DROP_IN_LOCKDOWN[k] then return false, "dropped_lockdown" end
-	local env = self:BuildEnvelope(teamId, k, d)
-	local text = env and self:Encode(env)
-	if not text then return false, "encode" end
+	if restricted and Wire.DROP_IN_LOCKDOWN[k] then return nil, "dropped_lockdown" end
+	return prefix, dist, target, restricted
+end
+
+local function Deliver(k, prefix, text, dist, target, restricted)
 	if PAGED[k] and #text > Wire.MAX_PAGE then
 		PRM:Trace("wire: %s page too large (%d)", k, #text)
 		return false, "too_large"
 	end
 	if SHORT[k] and #text > Wire.MAX_CTL then PRM:Trace("wire: %s is multi-chunk (%d)", k, #text) end
-	if dist == "WHISPER" then self:NoteWhisper(target) end
+	if dist == "WHISPER" then Wire:NoteWhisper(target) end
 	local prio = Wire.PRIO[prefix]
 	CommDKP.Sync:SendCommMessage(prefix, text, dist, target, prio)
 	if Wire.SendHook then Wire.SendHook(prefix, text, dist, target, prio) end
 	return true, restricted and "deferred" or "sent"
+end
+
+-- ok, reason: "sent"|"deferred"|"dropped_lockdown"|"no_gate"|"no_channel"|"not_full_name"|"too_large"|
+-- "bad_kind"|"readonly"|"encode"
+function Wire:Send(teamId, k, d, dist, target)
+	local prefix, dist2, target2, restricted = Gate(k, dist, target)
+	if not prefix then return false, dist2 end
+	local env = self:BuildEnvelope(teamId, k, d)
+	local text = env and EncodeWith(env, self:UsePrintSafe(), PAGED[k] and Wire.PAGE_LEVEL or nil)   -- R-66.3
+	if not text then return false, "encode" end
+	return Deliver(k, prefix, text, dist2, target2, restricted)
+end
+
+-- A page whose text was already built by EncodePage. PAGED kinds only; no encode.
+function Wire:SendText(teamId, k, text, dist, target)   -- teamId: symmetry only, the envelope is inside text
+	local prefix, dist2, target2, restricted = Gate(k, dist, target, true)
+	if not prefix then return false, dist2 end
+	if type(text) ~= "string" or text == "" or text:find("\0", 1, true) then return false, "encode" end
+	return Deliver(k, prefix, text, dist2, target2, restricted)
 end
 
 ------------------------------------------------

@@ -46,6 +46,7 @@ Ops.KINDS = {
 		groups = { modes = "settings.edit", minbid = "price.edit", maxbid = "price.edit", team = "settings.edit" } },
 	PRICE      = { class = "state", action = "price.edit" },
 	CHECKPOINT = { class = "marker", action = "any.officer" },
+	COMPACT    = { class = "marker", action = "team.compact" },   -- AD-65 D-65.1: Creator-only cut marker
 }
 local KINDS = Ops.KINDS
 
@@ -171,6 +172,8 @@ Ops.C = {
 -- AD-65 §3.4/§5.4: session-only, weak-keyed by team table
 local topSeq = setmetatable({}, { __mode = "k" })             -- [team] = { [author] = highest stored s }
 
+-- Deliberately not gated on base.v == 2: WalkChains skips every slot <= base.vv regardless of base.v, so BaseSeq,
+-- Append, Ingest, Missing and NeedsBase must agree with it.
 local function BaseSeq(team, a)
 	local vv = type(team.base) == "table" and type(team.base.vv) == "table" and team.base.vv or nil
 	local e = vv and vv[a]
@@ -191,6 +194,18 @@ end
 local function NoteSeq(team, a, s)
 	local t = topSeq[team]
 	if t and t[a] ~= nil and s > t[a] then t[a] = s end
+end
+
+-- AD-65 §3.4/§6.3: session checkpoint index and floor, weak-keyed by team table
+local cpIndex = setmetatable({}, { __mode = "k" })            -- [team] = index (see NewIndex)
+local floorOf = setmetatable({}, { __mode = "k" })            -- [team] = { vv, key, source } | false (set by Run)
+local floorStale = setmetatable({}, { __mode = "k" })         -- [team] = true once a COMPACT was stored (next Run recomputes)
+
+-- Store paths only mark that something changed; the Run or Patch that follows is authoritative (I-65.5). O(1).
+local function IndexStored(team, op)
+	local idx = cpIndex[team]
+	if idx then idx.dirty = true end
+	if op.ok == "COMPACT" then floorStale[team] = true end
 end
 
 local RebuildNow   -- AD-64 §3.3: assigned in the slicer section; used by the Append clock-ceiling path
@@ -329,8 +344,30 @@ local PAYLOAD = {
 		if type(x.v) ~= "table" then return "value" end
 		return nil
 	end,
+	COMPACT = function(x)                          -- AD-65 §3.2
+		if not (IsHash(x.k) and IsName(x.ka) and IsInt(x.ks) and x.ks >= 1) then return "compact" end
+		if not (IsInt(x.n) and x.n >= 1 and x.n <= Ops.C.MAX_SHARDS) then return "compact" end
+		local k = x.key
+		if type(k) ~= "table" or not (IsInt(k.L) and k.L >= 0 and IsText(k.a, MAX_NAME) and IsInt(k.s) and k.s >= 0) then
+			return "compact"
+		end
+		return nil
+	end,
 	CHECKPOINT = function(x)
-		if type(x.vv) ~= "table" or type(x.bal) ~= "table" or not IsHash(x.sh) then return "checkpoint" end
+		if type(x.vv) ~= "table" or type(x.bal) ~= "table" then return "checkpoint" end
+		if x.v == 2 then                              -- AD-65 §3.2: sharded v2 (no whole-state hash)
+			if not (IsInt(x.i) and IsInt(x.n) and x.i >= 1 and x.i <= x.n and x.n <= Ops.C.MAX_SHARDS) then return "checkpoint" end
+			local k = x.key
+			if x.i == 1 then
+				if type(k) ~= "table" or not (IsInt(k.L) and k.L >= 0 and IsText(k.a, MAX_NAME) and IsInt(k.s) and k.s >= 0) then
+					return "checkpoint"
+				end
+			elseif k ~= nil then
+				return "checkpoint"
+			end
+		elseif x.v ~= nil or not IsHash(x.sh) then          -- v1 (D-65.4): unchanged rule
+			return "checkpoint"
+		end
 		for _, e in pairs(x.vv) do
 			if type(e) ~= "table" or not IsInt(e.s) or not IsHash(e.h) then return "version_vector" end
 		end
@@ -571,6 +608,7 @@ function Ops:Append(teamId, ok, x)
 	for _, op in ipairs(built) do
 		chain[op.s] = op
 		NoteSeq(team, a, op.s)
+		if op.ok == "CHECKPOINT" or op.ok == "COMPACT" then IndexStored(team, op) end
 		team.lamport = op.L
 		if patching then patching = TryPatch(team, teamId, op) end
 	end
@@ -685,6 +723,7 @@ function Ops:Ingest(teamId, op, via)
 	end
 	chain[op.s] = record
 	NoteSeq(team, op.a, op.s)
+	if op.ok == "CHECKPOINT" or op.ok == "COMPACT" then IndexStored(team, op) end
 	-- AD-38 §15 MF-1b: only a newly stored op that applies may move the clock. A dup schedules no rebuild, and a
 	-- quarantined or rejected op is not part of the fold, so neither may leave a value behind.
 	if self:Classify(team, record) == "apply" then
@@ -794,6 +833,165 @@ local function FoldOrder(p, q)
 	if p.L ~= q.L then return p.L < q.L end
 	if p.a ~= q.a then return p.a < q.a end
 	return p.s < q.s
+end
+
+-- AD-65 §4.3: pure; exported for Trust (late-op rule). true when op sorts after key in fold order.
+function Ops.FoldAfter(key, op)
+	return FoldOrder(key, op)
+end
+
+local function KeyEq(p, q)
+	return type(p) == "table" and type(q) == "table" and p.L == q.L and p.a == q.a and p.s == q.s
+end
+
+------------------------------------------------
+-- AD-65 §6.3: checkpoint index. Built by every full Run from the ops it walks, kept exact by Patch; the store
+-- paths only mark it dirty (IndexStored). Notes are O(1) (plus O(units) once, when a group completes); no log scans.
+------------------------------------------------
+local function NewIndex()
+	return { groups = {}, slots = {}, pending = {}, cuts = {}, newest = nil, dirty = false }
+end
+
+-- Decide a group once all its shards are held: build the vv/bal unions (a duplicate key makes it malformed).
+local function GroupFinish(index, team, g)
+	if g.complete ~= nil or not g.head or g.have < g.n then return end
+	local vv, bal = {}, {}
+	for i = 1, g.n do
+		local sh = g.shards[i]
+		if not sh then return end
+	end
+	for i = 1, g.n do
+		local x = g.shards[i].x
+		for k, e in pairs(x.vv) do
+			if vv[k] ~= nil then g.complete = false return end
+			vv[k] = e
+		end
+		for k, e in pairs(x.bal) do
+			if bal[k] ~= nil then g.complete = false return end
+			bal[k] = e
+		end
+	end
+	g.vv, g.bal, g.key, g.complete = vv, bal, g.head.x.key, true
+	local head = g.head
+	if not (team.cpOk and team.cpOk[head.h] ~= nil) then index.pending[head.h] = true end
+	local cur = index.newest and index.groups[index.newest].head
+	if not cur or head.L > cur.L or (head.L == cur.L and head.h < cur.h) then index.newest = head.h end
+end
+
+local function IndexNote(index, team, op)
+	if op.ok == "COMPACT" then
+		local cuts, at = index.cuts, #index.cuts + 1
+		for i, c in ipairs(cuts) do
+			if c == op then return end
+			if FoldOrder(op, c) then at = i break end
+		end
+		table.insert(cuts, at, op)
+		return
+	end
+	local x = op.x
+	if op.ok ~= "CHECKPOINT" or x.v ~= 2 then return end   -- v1 checkpoints are never indexed (D-65.4)
+	local s0 = op.s - x.i + 1
+	if s0 < 1 then return end
+	local gk = op.a .. ":" .. s0 .. ":" .. x.n
+	local g = index.slots[gk]
+	if not g then
+		g = { a = op.a, s0 = s0, n = x.n, have = 0, shards = {} }
+		index.slots[gk] = g
+	end
+	if g.shards[x.i] == nil then g.have = g.have + 1 end
+	g.shards[x.i] = op
+	if x.i == 1 then
+		g.head = op
+		index.groups[op.h] = g
+	end
+	GroupFinish(index, team, g)
+end
+
+local function AsTeam(t)
+	if type(t) == "string" then return PRM:ResolveTeam(t) end
+	return t
+end
+
+-- headH of the newest complete v2 group, then the group. O(1).
+function Ops:NewestCheckpoint(t)
+	local team = AsTeam(t)
+	local idx = team and cpIndex[team]
+	if not (idx and idx.newest) then return nil end
+	return idx.newest, idx.groups[idx.newest]
+end
+
+-- { [headH] = true }: complete groups whose result is not yet decided (session table: do not modify).
+function Ops:PendingCheckpoints(t)
+	local team = AsTeam(t)
+	local idx = team and cpIndex[team]
+	return idx and idx.pending or {}
+end
+
+function Ops:CheckpointGroup(t, headH)
+	local team = AsTeam(t)
+	local idx = team and cpIndex[team]
+	return idx and idx.groups[headH] or nil
+end
+
+-- A copy of the last applied key of the committed fold, nil with no cache.
+function Ops:LastKey(t)
+	local team = AsTeam(t)
+	local c = team and fold[team]
+	local k = c and c.last
+	return k and { L = k.L, a = k.a, s = k.s } or nil
+end
+
+-- Walked tail ops: sum over vvCache (O(authors), never TopSeq).
+function Ops:TailCount(t)
+	local team = AsTeam(t)
+	local vv = team and vvCache[team]
+	local n = 0
+	if vv then
+		for a, e in pairs(vv) do
+			local d = e.s - BaseSeq(team, a).s
+			if d > 0 then n = n + d end
+		end
+	end
+	return n
+end
+
+-- AD-65 §4.1: O(1). { vv, key, source } or false. Falls back to the base alone before the first Run.
+function Ops:FloorOf(t)
+	local team = AsTeam(t)
+	if not team then return false end
+	local f = floorOf[team]
+	if f ~= nil then return f end
+	local b = team.base
+	if type(b) == "table" and b.v == 2 and type(b.vv) == "table" and type(b.key) == "table" then
+		return { vv = b.vv, key = b.key, source = "base" }
+	end
+	return false
+end
+
+-- AD-65 §3.2 valid COMPACT: the group it names is complete and walked, its head hash and shard-1 key match, and the
+-- op classifies "apply" (so its author was the Creator at op.rv). Returns the group or nil.
+local function ValidCut(team, index, op)
+	local x = op.x
+	local g = index.groups[x.k]
+	if not (g and g.complete and g.a == x.ka and g.s0 == x.ks and g.n == x.n and KeyEq(g.key, x.key)) then return nil end
+	if Ops:Classify(team, op) ~= "apply" then return nil end
+	return g
+end
+
+-- Floor = the greater (FoldOrder) of team.base and the newest valid COMPACT. Called with floorOf[team] == false.
+local function ComputeFloor(team, index)
+	local best = false
+	local b = team.base
+	if type(b) == "table" and b.v == 2 and type(b.vv) == "table" and type(b.key) == "table" then
+		best = { vv = b.vv, key = b.key, source = "base" }
+	end
+	for _, op in ipairs(index.cuts) do
+		local g = ValidCut(team, index, op)
+		if g and (not best or FoldOrder(best.key, op.x.key)) then
+			best = { vv = g.vv, key = op.x.key, source = "cut" }
+		end
+	end
+	return best
 end
 
 local function NewestFirst(p, q)
@@ -1024,6 +1222,7 @@ local FOLD = {
 		if id then state.minBids[id] = Copy(v) end
 	end,
 	CHECKPOINT = function() end,                          -- a marker: never changes balances
+	COMPACT = function() end,                             -- AD-65: a marker; the cut itself is applied by AdoptBase
 }
 
 function Ops:Classify(team, op)
@@ -1154,8 +1353,10 @@ local function Run(teamId, tick)
 		seedHby, seedLby, baseKey = Copy(base.hby or {}), Copy(base.lby or {}), base.key
 	end
 
-	local apply, quarantine, waiting = {}, {}, false
-	local vv, repair = WalkChains(team, function(op)                        -- 2 and 3
+	-- AD-65 §4.1: pass 1 walks and collects (and indexes checkpoints/cuts), the floor is resolved, pass 2 classifies
+	local walked, apply, quarantine, waiting = {}, {}, {}, false
+	local index = NewIndex()
+	local vv, repair = WalkChains(team, function(op)                        -- 2
 		if op.ok == "ROSTER_ADD" then
 			for _, row in ipairs(op.x.rows) do
 				local fields = state.supplied[row.player] or {}
@@ -1168,6 +1369,14 @@ local function Run(teamId, tick)
 				end
 			end
 		end
+		if op.ok == "CHECKPOINT" or op.ok == "COMPACT" then IndexNote(index, team, op) end
+		walked[#walked + 1] = op
+	end, tick)
+
+	floorOf[team] = false                                                   -- cut validation classifies without a floor
+	floorOf[team] = ComputeFloor(team, index)
+	floorStale[team] = nil
+	for _, op in ipairs(walked) do                                          -- 3
 		local verdict = Ops:Classify(team, op)
 		if verdict == "apply" then
 			apply[#apply + 1] = op
@@ -1176,7 +1385,8 @@ local function Run(teamId, tick)
 		elseif verdict == "wait_roles" then
 			waiting = true
 		end
-	end, tick)
+		tick()
+	end
 
 	apply = SlicedSort(apply, FoldOrder, tick)                              -- 4. fold in (L, a, s) order
 	for _, op in ipairs(apply) do
@@ -1243,6 +1453,7 @@ local function Run(teamId, tick)
 	Probe("fullRun")
 	Commit(team, state, rows, quarantine, vv, repair, waiting,              -- 5
 		lastOpKey, histBy, lootBy)
+	cpIndex[team] = index                                                   -- AD-65 §6.3: the fresh index replaces the old
 	if PRM.Meta and PRM.Meta.HydrateTeam then pcall(PRM.Meta.HydrateTeam, PRM.Meta, team) end   -- AD-53 D-53.5: fill-only, local display data
 	if PRM.RefreshTeamUI then PRM:RefreshTeamUI(team.meta.id) end
 end
@@ -1473,7 +1684,8 @@ local function Patch(team, teamId, op)
 		Refill(team.mat.MinBids[BUCKET], c.minBids)
 	end
 	vvCache[team][op.a] = { s = op.s, h = op.h }
-	c.last = { L = op.L, a = op.a, s = op.s }
+	if op.ok == "CHECKPOINT" and cpIndex[team] then IndexNote(cpIndex[team], team, op) end   -- AD-65 §6.3
+	c.last ={ L = op.L, a = op.a, s = op.s }
 	Wipe(s.history); Wipe(s.loot); Wipe(s.histDeletes); Wipe(s.lootDeletes)
 	Probe("patch")
 	owed[teamId] = true

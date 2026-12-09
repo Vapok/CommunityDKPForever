@@ -494,10 +494,10 @@ core.RaidZoneIndex = { BARROWDEEPS = 1, HYJALSUMMIT = 2, ONYXIA = 3, WORLD = 4 }
 core.RaidMenuOrder = { "BARROWDEEPS", "HYJALSUMMIT", "ONYXIA", "WORLD" }
 
 core.CommDKPUI = nil   -- set only by the deferred build (init.lua) once CreateMenu succeeds; read via CommDKP:GetMainWindow()
-core.MonVersion = "1.2.2-beta.1";
-core.BuildNumber = 1020191;  -- AD-50: X*1000000 + Y*10000 + Z*100 (AD-19 epoch legacy <= 10200). Numeric literal (test_regression.lua:89).
+core.MonVersion = "1.2.2-beta.2";
+core.BuildNumber = 1020192;  -- AD-50: X*1000000 + Y*10000 + Z*100 (AD-19 epoch legacy <= 10200). Numeric literal (test_regression.lua:89).
 core.defaultTable = "__default";
-core.SemVer = "v1.2.2-beta.1";      -- PM-12.2: no -r suffix. Display sites use SemVer, never MonVersion.
+core.SemVer = "v1.2.2-beta.2";      -- PM-12.2: no -r suffix. Display sites use SemVer, never MonVersion.
 core.UpgradeSchema = false;
 -- UX §11.1.3: 26 rows (18*26+3 = 471 px). The native 24 px title bar + corner medallion push the roster header
 -- down to y -47, so 27 rows would no longer leave room for the bottom strip (seed / search / counter / team).

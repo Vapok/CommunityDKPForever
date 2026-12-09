@@ -80,40 +80,45 @@ local BONUS_KEYS = { "OnTimeBonus", "BossKillBonus", "CompletionBonus", "NewBoss
 local SLOT_KEYS = { "Head", "Neck", "Shoulders", "Cloak", "Chest", "Bracers", "Hands", "Belt", "Legs", "Boots", "Ring",
   "Trinket", "OneHanded", "TwoHanded", "OffHand", "Range", "Other" }
 
-local function ReadSharedBoxes()
+-- AD-69 §3.3: live = true while the user is typing, so a keystroke never rewrites the box under the cursor.
+local function ReadSharedBoxes(live)
   -- AD-44 §3.2: the boxes exist for every user, so the write needs the permission, not just the box
   local tab4 = CommDKP.ConfigTab4
   if S and tab4 and CommDKP:CanManage("settings.edit") and tab4.default and tab4.default[1] then
-    -- a box is written only if the user typed in it (untouched boxes never create phantom diffs)
-    local function typed(box) return box and box:GetText() ~= box.cdkpPainted end
-    local bonus = S:Working("DKPBonus")
+    -- a box is staged only if the user typed in it (untouched boxes never create phantom diffs); cdkpTyped also
+    -- covers typing the painted value back, which must clear the staged value (AD-69 D-69.3)
+    local function typed(box) return box and (box.cdkpTyped or box:GetText() ~= box.cdkpPainted) end
+    local any = false
+    local function stage(path, v)
+      if S:StageLeaf(path, v) then any = true end
+    end
     for i, key in ipairs(BONUS_KEYS) do
       local box = tab4.default[i]
       if typed(box) then
         local v = box:GetNumber()
         if key == "DecayPercentage" then
           v = math.abs(v)                       -- stored as its absolute value
-          box:SetNumber(v)
-          box.cdkpPainted = box:GetText()
+          if live ~= true then
+            box:SetNumber(v)
+            box.cdkpPainted = box:GetText()
+          end
         end
-        bonus[key] = v
+        stage("DKPBonus." .. key, v)
       end
     end
-    if typed(tab4.bidTimer) then bonus.BidTimer = tab4.bidTimer:GetNumber() end
+    if typed(tab4.bidTimer) then stage("DKPBonus.BidTimer", tab4.bidTimer:GetNumber()) end
 
-    local minBids = S:Working("MinBidBySlot")
     for i, key in ipairs(SLOT_KEYS) do
       local box = tab4.DefaultMinBids.SlotBox[i]
-      if typed(box) then minBids[key] = box:GetNumber() end
+      if typed(box) then stage("MinBidBySlot." .. key, box:GetNumber()) end
     end
     if IsMaxBidMode(core.DB.modes) then            -- saved modes (card visibility follows saved rules)
-      local maxBids = S:Working("MaxBidBySlot")
       for i, key in ipairs(SLOT_KEYS) do
         local box = tab4.DefaultMaxBids.SlotBox[i]
-        if typed(box) then maxBids[key] = box:GetNumber() end
+        if typed(box) then stage("MaxBidBySlot." .. key, box:GetNumber()) end
       end
     end
-    S:Changed("dkp")
+    if any then S:Changed("dkp") end
   end
 end
 
@@ -211,7 +216,7 @@ function CommDKP:RefreshOptionsUI()
   if S then S:Rebase() end
   -- N-34.3 (AD-34.8): guarded writes; an older sender with missing keys must not raise inside a comm handler.
   local function put(box, v)
-    if box and v ~= nil then box:SetText(tostring(v)); box.cdkpPainted = box:GetText() end
+    if box and v ~= nil then box:SetText(tostring(v)); box.cdkpPainted = box:GetText(); box.cdkpTyped = nil end
   end
   local bonusView = S and S:View("DKPBonus") or core.DB.DKPBonus
   local minView = S and S:View("MinBidBySlot") or core.DB.MinBidBySlot
@@ -794,26 +799,13 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.BroadcastMinBids:SetPoint("BOTTOMRIGHT", minBody, "BOTTOMRIGHT", -W.PAD, W.PAD)
       CommDKP.ConfigTab4.BroadcastMinBids:SetSize(140, W.H)
       CommDKP.ConfigTab4.BroadcastMinBids:SetScript("OnClick", function()
-        if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68 D-68.4 (supersedes AD-20.2.5 silent gate)
-        if S and S:Count("dkp", { flush = true }) > 0 then                     -- AD-47 §4.5: broadcasts send saved values only
-          CommDKP:Print(rawget(L, "GSYNC_PUB_UNSAVED") or "Save or discard your pending changes first. Broadcast sends saved values only.")
-          return
+        StaticPopupDialogs["SEND_MINBIDS"] = SD.BroadcastDialog("dkp", L["BCASTMINBIDCONFIRM"], { CommDKPMinBid = true }, function()
+          CommDKP.Sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min"))   -- AD-36.1.1
+          CommDKP:Print(L["MINBIDVALUESSENT"])
+        end)
+        if StaticPopupDialogs["SEND_MINBIDS"] then   -- AD-69 §4: nil = refused or invalid (reason already shown)
+          StaticPopup_Show ("SEND_MINBIDS")
         end
-        StaticPopupDialogs["SEND_MINBIDS"] = {
-          text = L["BCASTMINBIDCONFIRM"],
-          button1 = L["YES"],
-          button2 = L["NO"],
-          OnAccept = function()
-            if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68: state may change while popup is open
-            CommDKP.Sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min"))   -- AD-36.1.1
-            CommDKP:Print(L["MINBIDVALUESSENT"])
-          end,
-          timeout = 0,
-          whileDead = true,
-          hideOnEscape = true,
-          preferredIndex = 3,
-        }
-        StaticPopup_Show ("SEND_MINBIDS")
       end);
       CommDKP.ConfigTab4.BroadcastMinBids:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -1014,26 +1006,13 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.BroadcastMaxBids:SetPoint("BOTTOMRIGHT", maxBody, "BOTTOMRIGHT", -W.PAD, W.PAD)
       CommDKP.ConfigTab4.BroadcastMaxBids:SetSize(140, W.H)
       CommDKP.ConfigTab4.BroadcastMaxBids:SetScript("OnClick", function()
-        if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68 D-68.4 (supersedes AD-20.2.5 silent gate)
-        if S and S:Count("dkp", { flush = true }) > 0 then                     -- AD-47 §4.5: broadcasts send saved values only
-          CommDKP:Print(rawget(L, "GSYNC_PUB_UNSAVED") or "Save or discard your pending changes first. Broadcast sends saved values only.")
-          return
+        StaticPopupDialogs["SEND_MAXBIDS"] = SD.BroadcastDialog("dkp", L["BCASTMAXBIDCONFIRM"], { CommDKPMaxBid = true }, function()
+          CommDKP.Sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max"))   -- AD-36.1.1
+          CommDKP:Print(L["MAXBIDVALUESSENT"])
+        end)
+        if StaticPopupDialogs["SEND_MAXBIDS"] then   -- AD-69 §4: nil = refused or invalid (reason already shown)
+          StaticPopup_Show ("SEND_MAXBIDS")
         end
-        StaticPopupDialogs["SEND_MAXBIDS"] = {
-          text = L["BCASTMAXBIDCONFIRM"],
-          button1 = L["YES"],
-          button2 = L["NO"],
-          OnAccept = function()
-            if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68: state may change while popup is open
-            CommDKP.Sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max"))   -- AD-36.1.1
-            CommDKP:Print(L["MAXBIDVALUESSENT"])
-          end,
-          timeout = 0,
-          whileDead = true,
-          hideOnEscape = true,
-          preferredIndex = 3,
-        }
-        StaticPopup_Show ("SEND_MAXBIDS")
       end);
       CommDKP.ConfigTab4.BroadcastMaxBids:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -1745,6 +1724,19 @@ function CommDKP:Options()
   end
   if S then S:RegisterFlusher("dkp", ReadSharedBoxes) end
 
+  -- AD-69 §3.3: typing stages immediately. Only real keystrokes (userInput) stage; SetText/SetNumber paints never do.
+  local function LiveStage(self, userInput)
+    if not userInput or not S or S.discarding then return end
+    self.cdkpTyped = true
+    ReadSharedBoxes(true)
+  end
+  for i = 1, 6 do tab4.default[i]:HookScript("OnTextChanged", LiveStage) end
+  tab4.bidTimer:HookScript("OnTextChanged", LiveStage)
+  for i = 1, 17 do
+    tab4.DefaultMinBids.SlotBox[i]:HookScript("OnTextChanged", LiveStage)
+    tab4.DefaultMaxBids.SlotBox[i]:HookScript("OnTextChanged", LiveStage)
+  end
+
   -- AD-47 §5.4: card badges, sticky Save footer, unsaved pill, and the dkp staging painter
   local menu = CommDKP.UIConfig and CommDKP.UIConfig.TabMenu
   if S and SD and menu then
@@ -1819,8 +1811,6 @@ function CommDKP:Options()
       local n = live and S:Count("dkp") or 0
       tab4.UnsavedPill:SetCount(n)
       SD.StyleSave(tab4.SaveButton, n > 0, S:Scope().name, "dkp")
-      SD.GateBroadcast(tab4.BroadcastMinBids, n > 0)
-      SD.GateBroadcast(tab4.BroadcastMaxBids, n > 0)
     end
     S:OnUIChange(tab4.PaintDKPStaging)
     tab4:HookScript("OnShow", function() tab4.LayoutSaveFooter(); tab4.AnchorUnsavedPill(); tab4.PaintDKPStaging() end)

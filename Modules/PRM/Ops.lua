@@ -1276,10 +1276,10 @@ local function ValidBase(base, fresh)
 		return ok, why
 	end
 	if base.v ~= 2 then return Verdict(false, "version") end
-	if type(base.vv) ~= "table" or not IsKey(base.key) then return Verdict(false, "vv_key") end
+	if type(base.vv) ~= "table" or not IsKey(base.key) then return Verdict(false, "base_vv_key") end
 	for a, e in pairs(base.vv) do
 		if type(a) ~= "string" or type(e) ~= "table" or not IsInt(e.s) or e.s < 0 or not IsHash(e.h) then
-			return Verdict(false, "vv")
+			return Verdict(false, "base_vv")
 		end
 	end
 	if base.bal ~= nil then

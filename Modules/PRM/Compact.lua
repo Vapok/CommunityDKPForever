@@ -611,10 +611,10 @@ function Compact:TryAdoptStaged(teamId)
 		if base.rv ~= g.head.rv then return nil, "rv" end
 		for a, e in pairs(g.vv) do
 			local o = base.vv[a]
-			if not (o and o.s == e.s and o.h == e.h) then return nil, "vv" end
+			if not (o and o.s == e.s and o.h == e.h) then return nil, "base_vv" end
 		end
 		for a in pairs(base.vv) do
-			if g.vv[a] == nil then return nil, "vv" end
+			if g.vv[a] == nil then return nil, "base_vv" end
 		end
 		tick()
 		for p, b in pairs(base.bal) do

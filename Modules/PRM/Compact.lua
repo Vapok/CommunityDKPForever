@@ -515,6 +515,69 @@ local function Expire(teamId, st)
 	end
 end
 
+local function Noop() end
+
+-- R-65G.5 (AD-65 §8.4): build the checkpoint group from the HELD shards of the COMPACT op (no walk needed).
+-- Same shape and union rule as Ops' GroupFinish. Returns { head, shards, vv, bal, key } or nil, "group".
+local function AssembleHeld(team, op, tick)
+	tick = tick or Noop
+	local x = op and op.x
+	if type(x) ~= "table" or not IsName(x.ka) or not IsInt(x.ks) or not IsInt(x.n) or x.n < 1 then return nil, "group" end
+	local chain = type(team.log) == "table" and team.log[x.ka]
+	if type(chain) ~= "table" then return nil, "group" end
+	local shards, vv, bal = {}, {}, {}
+	for i = 1, x.n do
+		local sh = chain[x.ks + i - 1]
+		if type(sh) ~= "table" or sh.ok ~= "CHECKPOINT" or sh.a ~= x.ka or sh.s ~= x.ks + i - 1
+			or type(sh.x) ~= "table" or sh.x.v ~= 2 or sh.x.i ~= i or sh.x.n ~= x.n
+			or type(sh.x.vv) ~= "table" or type(sh.x.bal) ~= "table" or not Ops():ValidateShape(sh, false) then
+			return nil, "group"
+		end
+		if i > 1 and sh.p ~= shards[i - 1].h then return nil, "group" end
+		shards[i] = sh
+		for k, e in pairs(sh.x.vv) do
+			if vv[k] ~= nil then return nil, "group" end
+			vv[k] = e
+		end
+		for k, e in pairs(sh.x.bal) do
+			if bal[k] ~= nil then return nil, "group" end
+			bal[k] = e
+		end
+		tick()
+	end
+	local head = shards[1]
+	if head.h ~= x.k or not KeyEq(head.x.key, x.key) then return nil, "group" end
+	return { head = head, shards = shards, vv = vv, bal = bal, key = head.x.key }
+end
+Compact.AssembleHeld = AssembleHeld
+
+-- Chain proof from the staged base (WalkChains' linking rules): true, or nil, "group" / "wait".
+local function ProveChain(team, base, op, tick)
+	local x = op.x
+	local need = { [x.ka] = x.ks + x.n - 1 }
+	if op.a == x.ka then
+		need[x.ka] = math.max(need[x.ka], op.s)
+	else
+		need[op.a] = op.s
+	end
+	if (base.vv[x.ka] and base.vv[x.ka].s or 0) >= x.ks then return nil, "group" end
+	if (base.vv[op.a] and base.vv[op.a].s or 0) >= op.s then return nil, "group" end
+	for a, top in pairs(need) do
+		local e = base.vv[a] or { s = 0, h = PRM.Hash.ZERO }
+		local prev = e.h
+		local chain = type(team.log) == "table" and team.log[a]
+		for s = e.s + 1, top do
+			local o = type(chain) == "table" and chain[s]
+			if not (type(o) == "table" and o.a == a and o.s == s and o.p == prev and Ops():ValidateShape(o, false)) then return nil, "wait" end
+			local exp = Ops():Expected(team, a, s)
+			if exp ~= nil and exp ~= o.h then return nil, "wait" end
+			prev = o.h
+			tick()
+		end
+	end
+	return true
+end
+
 function Compact:TryAdoptStaged(teamId)
 	local st = staged[teamId]
 	if not st then return false end
@@ -524,23 +587,26 @@ function Compact:TryAdoptStaged(teamId)
 	if not team or PRM.Store.readOnly then Drop(teamId, "no_team") return false end
 	local cut = st.cut
 	local op = type(team.log) == "table" and type(team.log[cut.a]) == "table" and team.log[cut.a][cut.s] or nil
-	if not (type(op) == "table" and op.h == cut.h and op.ok == "COMPACT" and type(op.x) == "table") then return false end
+	if not (type(op) == "table" and op.h == cut.h and op.ok == "COMPACT" and type(op.x) == "table" and Ops():ValidateShape(op, false)) then return false end
 	local x = op.x
 	if not (st.k.a == x.ka and st.k.s == x.ks and st.k.h == x.k and st.k.n == x.n) then Reject(teamId, st, "anchor") return false end
-	local g = Ops():CheckpointGroup(team, x.k)
-	if not (g and g.complete) then return false end        -- the tail has not been walked yet: OnCut asks again
 	local verdict = Ops():Classify(team, op)
 	if verdict == "wait_roles" then return false end
 	if verdict ~= "apply" then Reject(teamId, st, "classify") return false end
-	if not (g.a == x.ka and g.s0 == x.ks and g.n == x.n and KeyEq(g.key, x.key) and g.head and g.head.h == x.k) then
-		Reject(teamId, st, "group")
-		return false
+	local kchain = type(team.log[x.ka]) == "table" and team.log[x.ka] or nil
+	if not kchain then return false end
+	for i = 1, x.n do
+		if type(kchain[x.ks + i - 1]) ~= "table" then return false end   -- tail not held yet
 	end
 	st.verifying = true
 	local cur = type(team.base) == "table" and team.base or nil
+	local g
 	Run(function(tick)
 		local base, why = Decode(st.units, st, tick)
 		if not base then return nil, why end
+		local gerr
+		g, gerr = AssembleHeld(team, op, tick)
+		if not g then return nil, gerr end
 		if not KeyEq(base.key, x.key) then return nil, "key" end
 		if base.rv ~= g.head.rv then return nil, "rv" end
 		for a, e in pairs(g.vv) do
@@ -560,12 +626,24 @@ function Compact:TryAdoptStaged(teamId)
 			if not b and (o.dkp ~= 0 or o.lg ~= 0 or o.ls ~= 0) then return nil, "bal" end
 		end
 		if cur and IsKey(cur.key) and not Less(cur.key, base.key) then return nil, "stale" end
+		local ok, perr = ProveChain(team, base, op, tick)
+		if not ok then return nil, perr end
 		return base
 	end, function(base, why)
 		if staged[teamId] ~= st then return end
 		st.verifying = nil
-		if not base then Reject(teamId, st, why or "verify") return end
+		if not base then
+			if why == "wait" then Probe("baseWait") return end       -- keep the stage; not a contradiction
+			Reject(teamId, st, why or "verify")
+			return
+		end
 		if PRM:ResolveTeam(teamId) ~= team then Reject(teamId, st, "moved") return end
+		-- slot identities unchanged since the job began (ingest / prune may have run between slices)
+		local same = team.log[cut.a] and team.log[cut.a][cut.s] == op
+		for i = 1, x.n do
+			if not (team.log[x.ka] and team.log[x.ka][x.ks + i - 1] == g.shards[i]) then same = false end
+		end
+		if not same or Ops():Classify(team, op) ~= "apply" then Probe("baseWait") return end
 		local ok, why2 = Ops():AdoptBase(teamId, base, op)
 		if ok then
 			staged[teamId] = nil

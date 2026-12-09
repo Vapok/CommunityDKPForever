@@ -13,36 +13,27 @@ Community Teams give you a second way to run DKP for any group you put together 
 
 ---
 
-## What's New in 1.2.1 Beta 2
+## What's New in 1.2.1
 
-This is a Beta release. Your saved data carries over as it is.
+Your saved data carries over as it is.
 
-- **Bid confirmation.** `Submit Bid` and `Loot Drops` now show `Bid accepted: N DKP` or `Roll accepted: N (lo-hi)` once your bid or roll goes through. It only shows your own, works in every mode (sealed bids and roll auctions included), and clears on Cancel, Pass, a denied bid or `Bidding closed`.
-- **Real mob names on loot.** Master Looter loot shows the name of the corpse that was looted, in `Loot Drops` (`Name (+N more)` for several corpses), `Bidding`, `Submit Bid` and `Loot History`.
+- **Loot Drops window.** When a boss drops loot, a window opens with the items as links. It uses your Guild or Community Team theme and shows the Master Looter. Officers get **Open Bidding** and **Skip** buttons per item, and **DE** works right away. Bids show a live countdown, items nobody wanted show **No bids**, and the window closes 10 seconds after the last item is settled.
+- **Master Loot needed.** The window opens by itself, and the Raid/Party announcements go out, only when your group is on Master Loot and you are the Master Looter. A 5-man on Group Loot won't pop it open. Any officer can still start bidding with `/dkp bid`, Alt+Shift or **Open Bidding**, and `/dkp loottest` works for a practice run.
+- **Reopen it any time.** Right-click the minimap button and pick **Loot Drops**, or type `/dkp loot`. You'll see your last boss's drops for the Guild or Team you're in, until the next boss drops something.
+- **Optional raid/party loot announcements.** Turn it on in Looting Modes (off by default) and the drops get posted for players who don't run the addon. Raid members who do run it don't see the duplicate lines.
+- **Bid confirmation.** `Submit Bid` and `Loot Drops` show `Bid accepted: N DKP` or `Roll accepted: N (lo-hi)` once your bid or roll goes through. It only shows your own, and works in every mode, sealed bids and roll auctions included.
+- **Real mob names on loot.** Loot shows the name of the corpse that was looted, in `Loot Drops` (`Name (+N more)` for several corpses), `Bidding`, `Submit Bid` and `Loot History`.
 - **Dungeons record themselves.** Kill a boss in a new 5-man dungeon or raid and the instance and its bosses are saved to your boss lists. Regular mobs stay in `Recent Kills`.
+- **One minimap menu.** Right-click the minimap button for **Open DKP Window**, **General Options**, **Looting Modes**, **Loot Drops**, and **Pending Invites** when you have some.
+- **Looting Modes.** `Modes` is now **Looting Modes**. The top strip shows the rules that are active and whether you have unsaved changes. Officer edits wait behind **Save** and **Discard**, and a popup confirms they were **Shared with Guild** or **Shared with Team**.
+- **Clearer Options.** A short "Shared rules vs Only-you" note, **Shared with Guild** / **Shared with Team** badges, and Community Teams options hidden while you're in Guild Mode.
+- **Guild Mode catch-up.** DKP history fills in from other online guildmates, officer Looting Modes changes sync between officers, and a sync indicator shows if you're up to date. No Discord bot or outside server needed.
 - **Team Rank in Community Teams.** The roster `Rank` column and bidder lists show `Leader`, `Officer` or `Member`. Hover for the exact role, like `Co-Leader` or `Master Looter`.
 - **Spec, Role and Version sync.** Grouped Community Team members share their `Spec`, `Role` and addon `Version` automatically, and it sticks through reloads.
 
 The [CHANGELOG](CHANGELOG.md) has the full list.
 
 ---
-
-## What's New in 1.2.1 Beta 1
-
-This is a Beta release. Your saved data carries over as it is.
-
-- **Loot Drops window.** When a boss drops loot, a window opens with the items as links. It uses your Guild or Community Team theme and shows the Master Looter. Officers get **Open Bidding** and **Skip** buttons per item, and **DE** works right away. Bids show a live countdown, items nobody wanted show **No bids**, and the window closes 10 seconds after the last item is settled.
-- **Reopen it any time.** Right-click the minimap button and pick **Loot Drops**, or type `/dkp loot`. You'll see your last boss's drops for the Guild or Team you're in, until the next boss drops something.
-- **Optional raid/party loot announcements.** Turn it on in Looting Modes (off by default) and the drops get posted for players who don't run the addon. Raid members who do run it don't see the duplicate lines.
-- **One minimap menu.** Right-click the minimap button for **Open DKP Window**, **General Options**, **Looting Modes**, **Loot Drops**, and **Pending Invites** when you have some.
-- **Looting Modes.** `Modes` is now **Looting Modes**. The top strip shows the rules that are active and whether you have unsaved changes. Officer edits wait behind **Save** and **Discard**.
-- **Clearer Options.** A short "Shared rules vs Only-you" note, **Shared with Guild** / **Shared with Team** badges, and Community Teams options hidden while you're in Guild Mode.
-- **Guild Mode catch-up.** DKP history fills in from other online guildmates, and officer Looting Modes changes sync between officers. No Discord bot or outside server needed.
-
-The [CHANGELOG](CHANGELOG.md) has the full list.
-
----
-
 ## What's New in 1.2.0
 
 - **Zero Sum Roll.** Zero Sum has a new **Roll** bid method. Players roll against their DKP balance, the highest roll wins, and only the winner pays the item's flat DKP value into the Zero Sum bank. Losing rolls cost nothing. It works in Guild Mode and in Community Teams.
@@ -95,6 +86,8 @@ When a boss drops loot, the Loot Drops window opens by itself.
 To see it again, right-click the minimap button and pick **Loot Drops**, or type `/dkp loot`. It shows your last boss's drops for your current Guild or Team until the next boss drops something.
 
 Loot shows the real name of the mob that dropped it. When you kill a boss in a dungeon or raid the addon hasn't seen before, it saves the instance and its bosses to your boss lists for you. Regular mobs stay in `Recent Kills`. Once your bid or roll is accepted, `Submit Bid` and `Loot Drops` show `Bid accepted: N DKP` or `Roll accepted: N (lo-hi)`.
+
+The window and the announcements only work when the group is on Master Loot and you are the Master Looter. Any officer can still start bidding with `/dkp bid`, Alt+Shift or **Open Bidding**.
 
 If you want players without the addon to see the drops too, turn on **Raid/Party Loot Announcements** in Looting Modes. It's off by default, and addon users don't get the duplicate chat lines.
 

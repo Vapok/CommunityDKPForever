@@ -3,6 +3,56 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.2.1] - 2026-12-09
+
+Version 1.2.1 adds a live Loot Drops window, one menu on the minimap button, a clearer Looting Modes screen, guildmate-to-guildmate history catch-up for Guild Mode, and a few quality-of-life fixes for loot and Community Teams. Your saved data carries over as it is.
+
+### Added
+
+- **Loot Drops window.** When a boss drops loot, a window opens by itself with the items as clickable links.
+  - It picks up the Guild or Community Team theme you're raiding under, shows a badge in the header, and shows a Master Looter bar.
+  - Officers get **Open Bidding** and **Skip** buttons on each item. **DE** also works straight away, even if you never clicked Start Bid.
+  - Live bid countdowns run on each item. Items nobody bid on show **No bids**.
+  - Once every item is settled, the window closes itself after 10 seconds.
+  - **It needs Master Loot.** The window opens on its own only when your group is on Master Loot and you are the Master Looter. A 5-man on Group Loot won't pop it open.
+  - Officers can still start bidding the usual ways with `/dkp bid`, **Alt+Shift** on an item, or **Open Bidding**, whether or not they are the Master Looter. `/dkp loottest` still works for a practice run.
+- **Reopen the last drops.** Missed the window, or closed it too early? Right-click the minimap button and pick **Loot Drops**, or type `/dkp loot` (`/dkp lootdrops` works too). You'll see your last boss's drops for the Guild or Community Team you're in, until the next boss drops something. With nothing to show, the menu entry is greyed out and says "No loot drops yet".
+- **Raid/Party Loot Announcements (optional).** A new setting in Looting Modes posts the boss drops to raid or party chat so players without the addon can see them.
+  - It is off by default and is a shared setting.
+  - Like the window, it only posts when the group is on Master Loot and you are the Master Looter.
+  - Raid members who run the addon don't see the duplicate chat lines. The addon hides them for you.
+- **Bid confirmation in `Submit Bid` and `Loot Drops`.** Once your bid or roll is accepted, both windows show it, so you know it went through.
+  - You'll see `Bid accepted: N DKP` or `Roll accepted: N (lo-hi)`. Only your own bid or roll is shown, never anyone else's.
+  - It works in every mode, including sealed and blind bids and roll auctions. Officers who bid on their own auction get it too.
+  - It clears when you Cancel, Pass, an officer denies the bid, or you see `Bidding closed`.
+- **Dungeons and raids record themselves.** Kill a boss in a 5-man dungeon or raid the addon hasn't seen before, and the instance and its bosses are saved to your boss lists on their own. Regular mobs stay in `Recent Kills`.
+- **One right-click menu on the minimap button.** It holds **Open DKP Window**, **General Options**, **Looting Modes**, **Loot Drops**, and **Pending Invites** when you have invites waiting.
+- **Clearer Options.**
+  - A short **Shared rules vs Only-you** explainer at the top of Options.
+  - **Open Looting Modes** in the Actions section.
+  - **Shared with Guild** or **Shared with Team** badges on settings everyone in the group uses. Settings with no badge only affect you.
+  - Community Teams options are hidden while you're looking at Guild Mode.
+- **Looting Modes header strip.** The top of Looting Modes shows the rules that are active right now, plus a marker when you have unsaved changes. Click it to jump to the right place.
+- **Guild Mode history catch-up between players.** If you were offline, your DKP history now fills in from other online guildmates. No Discord bot or outside server is needed. Officer changes to Looting Modes sync the same way in Guild Mode, even when two officers edit at once. A five-state sync indicator shows whether you're up to date or still catching up.
+- **Team Rank in Community Teams.** The roster `Rank` column and the bidder lists in `Bidding` and `Submit Bid` now show `Leader`, `Officer` or `Member` instead of a guild rank. Hover a rank to see the exact role, such as `Co-Leader` or `Master Looter`.
+- **Spec, Role and Version sync in Community Teams.** Team members who are grouped together now share their `Spec`, `Role` and addon `Version` with each other automatically. These survive a reload and a roster rebuild.
+
+### Changed
+
+- **Modes is now Looting Modes.** `Modes` and `DKP Modes` were renamed everywhere. `/dkp modes` still works, and `/dkp lootmodes` opens the same screen.
+- **Officer changes to Looting Modes are saved on purpose.** Edits wait behind **Save** and **Discard** buttons. After you click Save, a popup tells you it was **Shared with Guild** or **Shared with Team**, so you know it went out.
+
+### Fixed
+
+- **Real mob names on Master Looter loot.** Loot now shows the name of the corpse that was actually looted instead of an old boss from earlier. You'll see it in `Loot Drops` (with `Name (+N more)` when several corpses dropped loot), in `Bidding` and `Submit Bid`, and in `Loot History`.
+
+### Upgrade and Mixed-Version Notes
+
+- **Everyone should be on v1.2.1.** Guild history catch-up works between players on v1.2.1. A change made by an officer on an older version only spreads if an officer on v1.2.1 was online to pick it up.
+- **Loot Drops, the new menu, bid confirmation, Team Rank, and shared Spec, Role and Version are per player.** Each person needs v1.2.1 to see them on their own screen.
+
+---
+
 ## [v1.2.1-beta.2] - 2026-12-08
 
 This is a Beta. It builds on Beta 1 with a bid confirmation line, real mob names on loot, automatic dungeon boss recording, and clearer Community Team rosters. Your saved data carries over as it is. If you hit anything odd, please report it.

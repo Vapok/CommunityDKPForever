@@ -10,6 +10,7 @@ local W = CommDKP.Widgets
 -- touched by build-time normalisation (tagged "AD-47 normalize") and by SettingsStaging:Commit.
 -- SettingsStaging.lua always loads first in-game (headless loaders must load it too).
 local S = CommDKP.SettingsStaging
+local SD = CommDKP.SettingsDialogs        -- AD-69 §4: Broadcast Settings prompt (TOC loads it first)
 local function M() return S:Working("modes") end
 
 -- UX §12.4.4 Modes pane: 4 cards, 456 wide (the pane's right 10 px lane holds the rail), two field columns of 205
@@ -1013,6 +1014,7 @@ f.DKPModesMain.RollContainer.rollMax.cdkpPainted = f.DKPModesMain.RollContainer.
           f.DKPModesMain.RollContainer.rollMax:SetNumber(100)
           M().rolls.max = 100
           f.DKPModesMain.RollContainer.rollMax.cdkpPainted = f.DKPModesMain.RollContainer.rollMax:GetText()
+          f.DKPModesMain.RollContainer.rollMax.cdkpTyped = nil
         end
         PlaySound(808);
       end)
@@ -1153,38 +1155,26 @@ if core.DB.modes.rolls.maxKarma == nil then
 
   -- Broadcast DKP Modes Button
   -- AD-47 §5.2/§4.5: normal tone, 136 wide, BOTTOMLEFT of the content area (Save/Discard take the right side).
-  -- ONE button and ONE handler on BOTH tabs. Disabled while edits are pending (SD.GateBroadcast); it sends SAVED values.
+  -- ONE button and ONE handler on BOTH tabs. Clickable while edits are pending: asks Save and Broadcast / Cancel (AD-69 §4).
   f.DKPModesMain.BroadcastSettings = self:CreateButton("BOTTOMLEFT", f.Content, "BOTTOMLEFT", 0, 0, L["BROADCASTSETTINGS"]);
   f.DKPModesMain.BroadcastSettings:SetSize(136, W.H)
   W.StyleButton(f.DKPModesMain.BroadcastSettings, "normal")
   f.DKPModesMain.BroadcastSettings:Show()
   f.DKPModesMain.BroadcastSettings:SetScript("OnClick", function()
-    if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68 §4.5: officer / guild / sync-ready gate
-    if CommDKP.SettingsStaging and CommDKP.SettingsStaging:Count("looting", { flush = true }) > 0 then
-      CommDKP:Print(rawget(L, "GSYNC_PUB_UNSAVED") or "Save or discard your pending changes first. Broadcast sends saved values only."); return
+    StaticPopupDialogs["SEND_MODES"] = SD.BroadcastDialog("looting", L["AREYOUSUREBROADCAST"],
+      { CommDKPDKPModes = true, CommDKPMinBid = true, CommDKPMaxBid = true }, function()
+      local temptable1 = {}
+      table.insert(temptable1, core.DB.modes)
+      table.insert(temptable1, core.DB.DKPBonus)
+      table.insert(temptable1, core.DB.raiders)
+      CommDKP.Sync:SendData("CommDKPDKPModes", temptable1)
+      CommDKP.Sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min"))   -- AD-36.1.1 (BR-28.1, CM-01)
+      CommDKP.Sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max"))
+      CommDKP:Print(L["DKPMODESENTCONF"])
+    end)
+    if StaticPopupDialogs["SEND_MODES"] then   -- AD-69 §4: nil = refused or invalid (reason already shown)
+      StaticPopup_Show ("SEND_MODES")
     end
-
-    StaticPopupDialogs["SEND_MODES"] = {
-      text = L["AREYOUSUREBROADCAST"],
-      button1 = L["YES"],
-      button2 = L["NO"],
-      OnAccept = function()
-        if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68 §4.5: state may change while popup is open
-        local temptable1 = {}
-        table.insert(temptable1, core.DB.modes)
-        table.insert(temptable1, core.DB.DKPBonus)
-        table.insert(temptable1, core.DB.raiders)
-        CommDKP.Sync:SendData("CommDKPDKPModes", temptable1)
-        CommDKP.Sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min"))   -- AD-36.1.1 (BR-28.1, CM-01)
-        CommDKP.Sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max"))
-        CommDKP:Print(L["DKPMODESENTCONF"])
-      end,
-      timeout = 0,
-      whileDead = true,
-      hideOnEscape = true,
-      preferredIndex = 3,
-    }
-    StaticPopup_Show ("SEND_MODES")
   end);
   f.DKPModesMain.BroadcastSettings:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -1233,27 +1223,28 @@ if core.DB.modes.rolls.maxKarma == nil then
   LayoutModesMain()
   f.DKPModesMain:HookScript("OnShow", LayoutModesMain)
 
-  -- AD-47 §5.2: pending EditBox text -> the working copy. Only boxes whose text differs from what was last painted
-  -- (build / RefreshFromDB / Discard) are written, so an untouched box never overwrites a staged value.
+  -- AD-47 §5.2 / AD-69 §3.4: pending EditBox text -> the working copy. Only boxes the user typed in (or whose text
+  -- differs from what was last painted) are staged, so an untouched box never overwrites a staged value.
+  -- Returns true when any leaf was written.
   function f.DKPModesMain.FlushBoxes()
     local p = f.DKPModesMain
     local rc = p.RollContainer
-    if not rc then return end
-    local m
-    local function flush(box, apply)
-      if box and box:GetText() ~= box.cdkpPainted then
-        m = m or M()   -- only a real change starts a staging session
-        if not m then return end
-        if type(m.rolls) ~= "table" then m.rolls = {} end
-        apply(box:GetNumber())
+    if not rc then return false end
+    local any = false
+    local function flush(box, path, blankClears)
+      if box and (box.cdkpTyped or box:GetText() ~= box.cdkpPainted) then
+        local v
+        if not (blankClears and box:GetText() == "") then v = box:GetNumber() end
+        if S:StageLeaf(path, v) then any = true end
       end
     end
-    flush(rc.rollMin,  function(v) m.rolls.min = v end)
-    flush(rc.rollMax,  function(v) m.rolls.max = v end)
-    flush(rc.AddMax,   function(v) m.rolls.AddToMax = v end)
-    flush(rc.maxKarma, function(v) m.rolls.maxKarma = v end)
-    flush(p.AntiSnipe, function(v) m.AntiSnipe = v end)
-    flush(p.Inflation, function(v) m.Inflation = v end)
+    flush(rc.rollMin,  "modes.rolls.min")
+    flush(rc.rollMax,  "modes.rolls.max")
+    flush(rc.AddMax,   "modes.rolls.AddToMax")
+    flush(rc.maxKarma, "modes.rolls.maxKarma", true)
+    flush(p.AntiSnipe, "modes.AntiSnipe")
+    flush(p.Inflation, "modes.Inflation")
+    return any
   end
 
   -- AD-47 §5.1 WireStaging: every staged control tells the session something changed (no direct DB writes).
@@ -1275,6 +1266,12 @@ if core.DB.modes.rolls.maxKarma == nil then
     for _, box in ipairs({ p.AntiSnipe, p.Inflation, rc.rollMin, rc.rollMax, rc.AddMax, rc.maxKarma }) do
       for _, ev in ipairs({ "OnEnterPressed", "OnTabPressed", "OnEscapePressed" }) do box:HookScript(ev, changed) end
       box:HookScript("OnEditFocusLost", function() p.FlushBoxes(); changed() end)
+      -- AD-69 §3.4: typing stages immediately; paints (userInput false) never do.
+      box:HookScript("OnTextChanged", function(self, userInput)
+        if not userInput or S.discarding then return end
+        self.cdkpTyped = true
+        if p.FlushBoxes() then changed() end
+      end)
     end
     p.AntiSnipe:HookScript("OnKeyUp", changed)
   end
@@ -1284,7 +1281,7 @@ if core.DB.modes.rolls.maxKarma == nil then
   -- (:490-493, :534-537, :595-598, :655-681, :710-712, :737-739, :749-752, :1026-1031, :1098-1101) without their DB
   -- normalisation writes, then the existing LayoutModesMain re-fits the card stack (Roll card on/off).
   local function vis(o, on) if o then o:SetShown(on and true or false) end end
-  local function txt(box, v) if box then box:SetText(v ~= nil and tostring(v) or ""); box.cdkpPainted = box:GetText() end end
+  local function txt(box, v) if box then box:SetText(v ~= nil and tostring(v) or ""); box.cdkpPainted = box:GetText(); box.cdkpTyped = nil end end
   function f.DKPModesMain.RefreshFromDB()
     local p, m = f.DKPModesMain, S:View("modes") or {}
     local r = type(m.rolls) == "table" and m.rolls or {}

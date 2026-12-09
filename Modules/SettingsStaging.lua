@@ -396,9 +396,29 @@ function S:RegisterFlusher(surface, fn)
 	end
 end
 
+-- AD-69 §3.1: never re-entrant, and never while Discard is repainting the boxes.
 local function Flush(surface)
+	if S.flushing or S.discarding then return end
+	S.flushing = true
 	local geh = geterrorhandler and geterrorhandler() or function(e) return e end
 	for _, fn in ipairs(flushers[surface] or {}) do xpcall(fn, geh) end
+	S.flushing = nil
+end
+function S:Flush(surface) Flush(surface) end   -- AD-69: public for the SetUIMode wrapper and tests
+
+-- AD-69 §3.2: stage one owned leaf. Without a session (or across a context change) it starts one only when v differs
+-- from the saved value (BR-4). With a session it always writes, so typing the saved value back clears the diff.
+function S:StageLeaf(path, v)
+	if not P.Owner(path) then return false end
+	local sess = self.session
+	if not (sess and SameCtx(sess.ctx, ActiveCtx())) then
+		local _, saved = SavedTables(ActiveCtx())
+		if P.Same(GetPath(saved, path), v) then return false end
+	end
+	self:Working(path:match("^([^%.]+)"))           -- begins, or re-begins on a context change
+	if not self.session then return false end
+	P.WritePath(self.session.work, path, v)
+	return true
 end
 
 -- UI listeners only repaint: they must never call S:End() (or anything that ends the session) from inside Changed().
@@ -407,14 +427,13 @@ function S:OnUIChange(fn)
 end
 
 function S:Diff(surface, opts)
+	if opts and opts.flush then Flush(surface) end   -- AD-69 §3.1: typed-only text may start the session
 	local sess = self.session
 	if not sess then return {} end
-	if opts and opts.flush then Flush(surface) end
 	return P.Diff(sess.base, sess.work, surface)
 end
 
 function S:Count(surface, opts)
-	if not self.session then return 0 end
 	return #self:Diff(surface, opts)
 end
 
@@ -525,7 +544,10 @@ end
 ------------------------------------------------
 -- §3.6 Commit: the only writer of shared settings
 ------------------------------------------------
-function S:Commit(surface)
+-- opts.broadcast = { prefixes = { [prefix] = true }, send = fn } (AD-69 §4.3, optional): Save and Broadcast. The
+-- covered prefixes are skipped here and sent once by send(), before FireCommit, so each group authors one op.
+function S:Commit(surface, opts)
+	Flush(surface)
 	local sess = self.session
 	if not sess then return true, 0 end
 	if not (self:CheckAuthority() and SameCtx(ActiveCtx(), sess.ctx)) then
@@ -542,6 +564,8 @@ function S:Commit(surface)
 	if not isTeam and IsInGuild and IsInGuild() and not CommDKP:CanPublishGuildSettings("save") then return false end
 	local changed = {}
 	for _, row in ipairs(rows) do changed[row.path:match("^([^%.]+)")] = true end
+	local bc = opts and opts.broadcast
+	local covered = bc and bc.prefixes or {}
 
 	local before, after
 	InCtx(ctx, function()
@@ -554,11 +578,16 @@ function S:Commit(surface)
 		local sync = CommDKP.Sync
 		if IsInGuild and IsInGuild() and sync and sync.SendData then
 			local okSend, errSend = pcall(function()
-				if changed.modes or changed.DKPBonus then
+				if (changed.modes or changed.DKPBonus) and not covered.CommDKPDKPModes then
 					sync:SendData("CommDKPDKPModes", { core.DB.modes, core.DB.DKPBonus, core.DB.raiders })
 				end
-				if changed.MinBidBySlot then sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min")) end
-				if changed.MaxBidBySlot then sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max")) end
+				if changed.MinBidBySlot and not covered.CommDKPMinBid then
+					sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min"))
+				end
+				if changed.MaxBidBySlot and not covered.CommDKPMaxBid then
+					sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max"))
+				end
+				if bc then bc.send() end
 			end)
 			if not okSend then geterrorhandler()(errSend) end   -- core.DB is the Guild source of truth: carry on
 		end
@@ -576,6 +605,10 @@ function S:Commit(surface)
 				for _, row in ipairs(rows) do P.WritePath(core.DB, row.path, row.old) end
 			end)
 			return false   -- edits stay pending; ReportNotRecorded already printed
+		end
+		if bc then
+			local okB, errB = pcall(bc.send)
+			if not okB then geterrorhandler()(errB) end
 		end
 	end
 
@@ -623,8 +656,8 @@ end
 
 -- Returns true when the surface may proceed to the modal; on failure shows the existing message and returns false.
 function S:Validate(surface)
-	if not self.session then return true end
 	Flush(surface)
+	if not self.session then return true end
 	if surface == "looting" then
 		local rolls = self.session.work.modes and self.session.work.modes.rolls
 		if rolls and CommDKP.RollsInvalid and CommDKP.RollsInvalid(rolls) then
@@ -658,6 +691,7 @@ end
 -- proceed(): completes the leave. abort(): optional, restores the caller UI. Returns true when the caller may
 -- proceed synchronously (nothing pending, or no authority and the edits were already discarded).
 function S:GuardLeave(surfaces, proceed, abort)
+	for _, s in ipairs(surfaces or {}) do Flush(s) end
 	if not self.session then return true end
 	if not self:CheckAuthority() then return true end
 	local dirty = {}
@@ -718,6 +752,8 @@ if PRMo and CommDKP.SetUIMode then
 		opts = opts or {}
 		local interactive = not opts.force and opts.persist ~= false
 		local target = (mode == "GM") and PRMo.GM_CTX or (opts.teamId and PRMo:TeamContext(opts.teamId)) or nil
+		-- AD-69 §3.1: typed-only text must own a session before the leave check.
+		if interactive and core.Initialized and not PRMo:IsContextLocked() then Flush("looting"); Flush("dkp") end
 		local leaving = S.session and not (target and PRMo:SameContext(target, S.session.ctx))
 		if leaving and interactive then
 			if not PRMo:IsContextLocked() and core.Initialized then   -- a locked switch is refused downstream, no prompt

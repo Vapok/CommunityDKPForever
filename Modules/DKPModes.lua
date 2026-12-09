@@ -190,10 +190,8 @@ function CommDKP:DKPModesFrame_Create()
 		local n = S:Count("looting")
 		f.UnsavedPill:SetCount(n)
 		SD.StyleSave(f.SaveButton, n > 0, S:Scope().name, "looting")
-		SD.GateBroadcast(f.DKPModesMain.BroadcastSettings, n > 0)
 	end)
 	SD.StyleSave(f.SaveButton, false, "", "looting")
-	SD.GateBroadcast(f.DKPModesMain.BroadcastSettings, false)
 
 	return f;
 end

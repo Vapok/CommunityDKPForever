@@ -36,6 +36,7 @@ Modules/PRM/Gate.lua
 Modules/UI/Theme.lua
 Modules/UI/Widgets.lua
 Modules/UI/MinimapButton.lua
+Modules/PRM/Compact.lua
 Modules/Sync.lua
 Modules/comm.lua
 Modules/CommGate.lua

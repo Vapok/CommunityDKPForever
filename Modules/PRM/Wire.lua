@@ -28,17 +28,17 @@ Wire.PRIO = { [P.CTL] = "ALERT", [P.OP] = "NORMAL", [P.SYNC] = "BULK", [P.RAID] 
 Wire.KINDS = {                                              -- k -> prefix it may travel on
 	HEAD = P.CTL, NEED = P.CTL, PRES = P.CTL,               -- PRES: reserved, no CDKP-032 sender
 	OP = P.OP,
-	BATCH = P.SYNC, ROLES = P.SYNC, CP = P.SYNC,
+	BATCH = P.SYNC, ROLES = P.SYNC, BASE = P.SYNC,   -- AD-65: BASE added, CP retired
 	LIVE = P.RAID,
 	JOINREQ = P.CTL, JOINOK = P.CTL,                        -- AD-41 §5.1: join by code
 }
 Wire.TEAMLESS = { JOINREQ = true }                          -- may be built without a local team record
-Wire.DROP_IN_LOCKDOWN = { PRES = true, HEAD = true, NEED = true, BATCH = true }   -- AC-32.6
+Wire.DROP_IN_LOCKDOWN = { PRES = true, HEAD = true, NEED = true, BATCH = true, BASE = true }   -- AC-32.6
 Wire.MAX_PAGE = 2400          -- BR-32.12: one encoded BATCH/ROLES page
 Wire.MAX_OP = 2000            -- one op, encoded standalone
 Wire.MAX_CTL = 254            -- HEAD/NEED should stay single-chunk
 Wire.GROUP_DIST = { RAID = true, PARTY = true, WHISPER = true }
-local PAGED = { BATCH = true, ROLES = true, CP = true }
+local PAGED = { BATCH = true, ROLES = true, BASE = true }
 local SHORT = { HEAD = true, NEED = true }
 
 PRM.PrefixStatus = PRM.PrefixStatus or {}   -- [prefix] = { ok, code, err }

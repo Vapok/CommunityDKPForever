@@ -11,7 +11,7 @@ local PRM = CommDKP.PRM
 PRM.Store = PRM.Store or {}
 local Store = PRM.Store
 
-local SCHEMA = 1
+local SCHEMA = 2
 local REGISTER_MAX_TRIES, REGISTER_RETRY_SECONDS = 15, 2      -- the BR-18.8 budget (30 s)
 local ID_MAX_TRIES, ID_MAX_LENGTH, TEAM_NAME_MAX = 5, 40, 32
 local MEMBER_STATES = { active = true, left = true, archived = true, removed = true }
@@ -52,6 +52,25 @@ function Store:MigratePRM(db)
 	p.prefs = TableOr(p.prefs)
 	p.chars = TableOr(p.chars)
 	p.teams = TableOr(p.teams)
+	if p.schema < 2 then                                      -- AD-65 §9.2: forward-only, once
+		for id, team in pairs(p.teams) do
+			if not Store.IsReservedKey(id) and type(team) == "table" then
+				local base = rawget(team, "base")
+				if base ~= nil and not (type(base) == "table" and base.v == 2) then
+					rawset(team, "_baseV1", base)             -- preserve, never discard
+					rawset(team, "base", nil)
+				end
+				rawset(team, "cpOk", nil)                     -- v1 verdicts refer to v1 checkpoints (D-65.4)
+				local mat = rawget(team, "mat")
+				if type(mat) == "table" then
+					for _, name in ipairs({ "DKPHistory", "Loot" }) do
+						if type(rawget(mat, name)) == "table" then rawset(mat, name, { ["0"] = {} }) end   -- derived: rebuilt by the login hydrate
+					end
+				end
+			end
+		end
+		p.schema = 2
+	end
 	if self.AttachDefaultsProxy then                          -- metatables are not saved (§5.5, chunk 31B-2)
 		for _, team in pairs(p.teams) do self:AttachDefaultsProxy(team) end
 	end

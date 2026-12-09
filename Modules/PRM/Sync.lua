@@ -166,19 +166,6 @@ function Engine:ScheduleHead(teamId, urgent)
 	Arm(head, delay, function() SendHead(teamId) end)
 end
 
-local function NewestCheckpoint(team)
-	local best
-	for _, chain in pairs(team.log or {}) do
-		for _, op in pairs(chain) do
-			if type(op) == "table" and op.ok == "CHECKPOINT" and type(op.L) == "number" and type(op.h) == "string"
-				and (not best or op.L > best.L or (op.L == best.L and op.h < best.h)) then
-				best = op
-			end
-		end
-	end
-	return best and best.h or nil
-end
-
 SendHead = function(teamId)
 	local st = State(teamId)
 	if not (IsInGroup() and IAmOfficer(teamId)) or CommDKP:IsMessagingRestricted() then
@@ -193,7 +180,8 @@ SendHead = function(teamId)
 	local team = PRM:ResolveTeam(teamId)
 	local H = PRM.Hash
 	local vv = PRM.Ops:GetVV(teamId)
-	local d = { vv = vv, hd = H.H32_SHA(H.CanonicalEncode(vv)), cp = NewestCheckpoint(team),
+	local d = { vv = vv, hd = H.H32_SHA(H.CanonicalEncode(vv)), cp = PRM.Ops:NewestCheckpoint(team),   -- named field: drops the 2nd return (group)
+		
 		rh = RolesHash(team, team.roles.rv) }
 	if PRM.Wire:Send(teamId, "HEAD", d) then st.lastHead = GetTime() end
 end
@@ -355,9 +343,31 @@ SendPage = function(teamId)
 	end
 	local dist = t.target and "WHISPER" or nil
 	local kind, list, first = "ROLES", t.rops, t.nextRop
-	if first > #list then kind, list, first = "BATCH", t.ops, t.nextOp end
+	if first > #list then
+		if t.base and not t.baseUnits then                   -- ROLES -> BASE -> BATCH (AD-65 §8.1)
+			local units = PRM.Compact and PRM.Compact:BaseUnits(PRM:ResolveTeam(teamId))
+			if units == false or not PRM.Compact then
+				t.base = nil                                 -- nothing to serve: the BATCH tail goes alone
+			elseif not units then
+				Arm(t, BUSY_RETRY, function() SendPage(teamId) end)   -- the sliced BaseUnits job is still running
+				return
+			else
+				t.baseUnits = units
+			end
+		end
+		if t.base and t.nextBase <= #t.baseUnits then
+			kind, list, first = "BASE", t.baseUnits, t.nextBase
+		else
+			kind, list, first = "BATCH", t.ops, t.nextOp
+		end
+	end
 	local function Data(n)
 		if kind == "ROLES" then return { chain = Slice(list, first, n) } end
+		if kind == "BASE" then
+			-- more is false only on the last BASE page of a transfer with no BATCH tail
+			return { id = t.id, pg = t.pg, more = first + n - 1 < #list or #t.ops > 0,
+				cut = t.base.cut, k = t.base.k, u = Slice(list, first, n) }
+		end
 		return { ops = Slice(list, first, n), more = first + n - 1 < #list, pg = t.pg, id = t.id }
 	end
 	local n, size = FitPage(teamId, kind, list, first, Data)
@@ -371,10 +381,12 @@ SendPage = function(teamId)
 	end
 	if kind == "ROLES" then
 		t.nextRop = first + n
+	elseif kind == "BASE" then
+		t.nextBase, t.pg = first + n, t.pg + 1
 	else
 		t.nextOp, t.pg = first + n, t.pg + 1
 	end
-	if t.nextRop <= #t.rops or t.nextOp <= #t.ops then
+	if t.nextRop <= #t.rops or (t.base and (not t.baseUnits or t.nextBase <= #t.baseUnits)) or t.nextOp <= #t.ops then
 		Arm(t, ceil((size + SIZE_SLACK) / REFILL_BYTES), function() SendPage(teamId) end)
 	else
 		EndTransfer(teamId, true)
@@ -391,9 +403,9 @@ local function RolePages(team, fromRv)
 	return rops
 end
 
-local function NewTransfer(st, rops, ops, target)
+local function NewTransfer(st, rops, ops, target, base)
 	st.serial = (st.serial or 0) + 1
-	return { rops = rops, ops = ops, nextRop = 1, nextOp = 1, pg = 1, target = target,
+	return { rops = rops, ops = ops, nextRop = 1, nextOp = 1, nextBase = 1, pg = 1, target = target, base = base,
 		id = format("%06x-%d", math.random(0, 16777215), st.serial) }
 end
 
@@ -405,9 +417,10 @@ StartPush = function(teamId, target)
 	local team = PRM:ResolveTeam(teamId)
 	if not (team and IAmOfficer(teamId)) then return end
 	local rops, ops = RolePages(team, 2), PRM.Ops:Missing(teamId, {})
-	if #rops == 0 and #ops == 0 then return end
+	local base = type(team.base) == "table" and team.base or nil     -- a joiner holds nothing
+	if #rops == 0 and #ops == 0 and not base then return end
 	local st = State(teamId)
-	st.transfer = NewTransfer(st, rops, ops, target)
+	st.transfer = NewTransfer(st, rops, ops, target, base)
 	SendPage(teamId)
 end
 
@@ -525,17 +538,21 @@ local function Respond(teamId)
 	if Yields(teamId, team, mine, window.asking, fromRv ~= nil) then return end
 
 	local lowest = {}
-	for a in pairs(team.log or {}) do
+	local function Lowest(a)
 		for _, need in ipairs(window.needs) do
 			local s = Seq(need.vv, a)
 			if not lowest[a] or s < lowest[a].s then lowest[a] = { s = s } end
 		end
 	end
+	local log = team.log or {}
+	for a in pairs(log) do Lowest(a) end
+	for a in pairs(type(team.base) == "table" and type(team.base.vv) == "table" and team.base.vv or {}) do Lowest(a) end
 	local rops = RolePages(team, fromRv)
 	local ops = PRM.Ops:Missing(teamId, lowest)
-	if #rops == 0 and #ops == 0 then return end
+	local base = PRM.Ops:NeedsBase(teamId, lowest) and team.base or nil
+	if #rops == 0 and #ops == 0 and not base then return end
 
-	st.transfer = NewTransfer(st, rops, ops)
+	st.transfer = NewTransfer(st, rops, ops, nil, base)
 	MarkServed(st, team, window.needs)
 	SendPage(teamId)
 end
@@ -577,58 +594,96 @@ local function Balances(team)
 	return bal
 end
 
-local function StateHash(vv, bal)
-	local H = PRM.Hash
-	return H.H64(H.CanonicalEncode({ vv = vv, bal = bal }))
-end
-
--- Do I hold exactly what the checkpoint covered, apart from later markers (which change no balance)?
-local function AtCheckpoint(team, cpVV, mine)
-	for a, e in pairs(cpVV) do
-		local op = team.log[a] and team.log[a][e.s]
-		if Seq(mine, a) < e.s or (op and op.h ~= e.h) then return false end
+-- AD-65 §6.4: is my chain exactly the checkpoint group's, apart from later markers (which change no balance)?
+-- "at" | "wait" (I lack something it covers) | "never" (a non-marker op sits above it: it can no longer match).
+local function AtCheckpointV2(team, g, mine)
+	for a, e in pairs(g.vv) do
+		local have = Seq(mine, a)
+		if have < e.s then return "wait" end
+		local hash = mine[a].h
+		if have > e.s then
+			local op = team.log[a] and team.log[a][e.s]
+			hash = op and op.h
+		end
+		if hash ~= e.h then return "never" end
 	end
 	for a, e in pairs(mine) do
-		for s = Seq(cpVV, a) + 1, e.s do
+		for s = Seq(g.vv, a) + 1, e.s do
 			local op = team.log[a] and team.log[a][s]
-			if not (op and op.ok == "CHECKPOINT") then return false end
+			if not (op and (op.ok == "CHECKPOINT" or op.ok == "COMPACT")) then return "never" end
 		end
 	end
-	return true
+	return "at"
 end
 
--- Records team.cpOk[h] for every checkpoint my tables can be compared with right now. Balances are never changed.
--- Must run straight after a rebuild, or while none is pending.
+-- cpOk keeps the C.CPOK_KEEP newest verdicts (by head L; heads with no group rank lowest).
+local function TrimCpOk(team)
+	local keep, n = PRM.Ops.C.CPOK_KEEP, 0
+	for _ in pairs(team.cpOk) do n = n + 1 end
+	while n > keep do
+		local worst, wl
+		for h in pairs(team.cpOk) do
+			local g = PRM.Ops:CheckpointGroup(team, h)
+			local L = g and g.head and g.head.L or -1
+			if not wl or L < wl or (L == wl and h > worst) then worst, wl = h, L end
+		end
+		team.cpOk[worst] = nil
+		n = n - 1
+	end
+end
+
+-- Records team.cpOk[h] for every pending checkpoint group my tables can be compared with right now. O(#pending).
+-- Balances are never changed. Must run straight after a rebuild, or while none is pending.
 function Engine:VerifyCheckpoints(teamId)
 	if PRM.Store.readOnly then return end
 	local team = PRM:ResolveTeam(teamId)
 	if not (team and type(team.log) == "table" and type(team.roles) == "table") or PRM.Ops:WaitingForRoles(teamId) then
 		return
 	end
-	local mine, bal
-	for _, chain in pairs(team.log) do
-		for _, op in pairs(chain) do
-			if type(op) == "table" and op.ok == "CHECKPOINT" and type(op.h) == "string"
-				and not (team.cpOk and team.cpOk[op.h] ~= nil) then
+	local pending = PRM.Ops:PendingCheckpoints(team)
+	if next(pending) ~= nil then
+		local mine, bal
+		for headH in pairs(pending) do
+			local g = PRM.Ops:CheckpointGroup(team, headH)
+			if not (g and g.complete) or (team.cpOk and team.cpOk[headH] ~= nil) then
+				pending[headH] = nil
+			else
 				local ran, ok = pcall(function()
 					-- another roles version may classify ops differently: nothing can be concluded
-					if op.rv ~= team.roles.rv or PRM.Trust:Classify(team, op) ~= "apply" then return nil end
+					if g.head.rv ~= team.roles.rv or PRM.Trust:Classify(team, g.head) ~= "apply" then return nil end
 					mine = mine or PRM.Ops:GetVV(teamId)
-					if not AtCheckpoint(team, op.x.vv, mine) then return nil end
+					local probe = core.PRMProbe
+					if probe then probe.cpExamined = (probe.cpExamined or 0) + 1 end   -- test instrumentation
+					local at = AtCheckpointV2(team, g, mine)
+					if at == "wait" then return nil end
+					pending[headH] = nil                      -- decided, or unreachable (checked at compaction time)
+					if at == "never" then return nil end
 					bal = bal or Balances(team)
-					return StateHash(op.x.vv, bal) == op.x.sh and StateHash(op.x.vv, op.x.bal) == op.x.sh
+					for p, b in pairs(bal) do
+						local o = g.bal[p]
+						if b.dkp ~= (o and o.dkp or 0) or b.lg ~= (o and o.lg or 0) or b.ls ~= (o and o.ls or 0) then
+							return false
+						end
+					end
+					for p, o in pairs(g.bal) do
+						if not bal[p] and (o.dkp ~= 0 or o.lg ~= 0 or o.ls ~= 0) then return false end
+					end
+					return true
 				end)
 				if ran and ok ~= nil then
 					team.cpOk = team.cpOk or {}
-					team.cpOk[op.h] = ok
-					if not ok then PRM:Trace("sync: checkpoint %s does not match my balances", op.h) end
+					team.cpOk[headH] = ok
+					TrimCpOk(team)
+					if not ok then PRM:Trace("sync: checkpoint %s does not match my balances", headH) end
 				end
 			end
 		end
 	end
+	if PRM.Compact then PRM.Compact:Consider(teamId) end
 end
 
--- Officers only, at most once per 10 minutes per team. The op, or nil + why.
+-- Officers only, at most once per 10 minutes per team. The op, or nil + why ("queued": several shards are authored
+-- by a sliced job; the head is announced when it stores them).
 function Engine:MakeCheckpoint(teamId)
 	if not IAmOfficer(teamId) then return nil, "role" end
 	local st = State(teamId)
@@ -639,15 +694,18 @@ function Engine:MakeCheckpoint(teamId)
 		if drop then return nil, drop end
 		if not IAmOfficer(teamId) then return nil, "role" end
 		local team = PRM:ResolveTeam(teamId)
-		local vv = PRM.Ops:GetVV(teamId)
 		if team._pinRepair and next(team._pinRepair) then return nil, "repair_pending" end   -- vv does not describe bal
-		local bal = Balances(team)
+		local vv, bal, key = PRM.Ops:GetVV(teamId), Balances(team), PRM.Ops:LastKey(teamId)
+		if not key then return nil, "cold" end
 		if next(vv) == nil or next(bal) == nil then return nil, "empty" end
-		local op, why = PRM.Ops:Append(teamId, "CHECKPOINT", { vv = vv, bal = bal, sh = StateHash(vv, bal) })
-		if not op then return nil, why end
-		st.lastCheckpoint = GetTime()
-		PRM.Wire:Send(teamId, "CP", { op = op })             -- without a channel it travels with a later sync
-		return op
+		-- ScheduleHead wrapper (§6.2): this done() announces the head for both paths (the 1-shard path also passes
+		-- through the PRM.Ops:Append hook below; ScheduleHead is idempotent within its debounce).
+		return PRM.Ops:AppendCheckpoint(teamId, vv, bal, key, function(op)
+			if op then
+				st.lastCheckpoint = GetTime()
+				Engine:ScheduleHead(teamId, true)
+			end
+		end)
 	end
 	st.cpQueued = true
 	local ran, op, why = PRM.Ops:WhenSettled(teamId, Body)
@@ -703,14 +761,11 @@ HANDLERS.NEED = function(team, env, from, dist)
 	return true
 end
 
-local shellBatch = HANDLERS.BATCH
-HANDLERS.BATCH = function(team, env, from, dist)
-	if not shellBatch(team, env, from, dist) then return false end
-	local teamId = env.t
+-- A BATCH or BASE page arrived (AD-65 §8.3): someone is answering. More pages follow, or the transfer is complete.
+function Engine:OnTransferPage(teamId, more)
 	local st = State(teamId)
 	Cancel(st.window)                                        -- someone is already answering
 	st.window = nil
-	local more = not IsSecret(env.d.more) and env.d.more == true
 	if more then
 		if st.need then AwaitPages(teamId, st.need, PAGE_WAIT + ceil(PRM.Wire.MAX_PAGE / REFILL_BYTES)) end
 	else
@@ -718,6 +773,12 @@ HANDLERS.BATCH = function(team, env, from, dist)
 		PRM.Ops:ScheduleMaterialize(teamId)
 		Engine:ScheduleHead(teamId)
 	end
+end
+
+local shellBatch = HANDLERS.BATCH
+HANDLERS.BATCH = function(team, env, from, dist)
+	if not shellBatch(team, env, from, dist) then return false end
+	Engine:OnTransferPage(env.t, not IsSecret(env.d.more) and env.d.more == true)
 	return true
 end
 
@@ -727,15 +788,6 @@ HANDLERS.ROLES = function(team, env, from, dist)
 	local need = State(env.t).need
 	if need and not PRM.Ops:IsPending(env.t) and not Lacking(env.t, team, need.target) then DropNeed(State(env.t)) end
 	return result
-end
-
--- A checkpoint is an ordinary op: the same officer-direct acceptance applies.
-HANDLERS.CP = function(team, env, from, dist)
-	local op = env.d.op
-	if not IsTable(op) or IsSecret(op.ok) or op.ok ~= "CHECKPOINT" then return false end
-	if not HANDLERS.OP(team, { v = env.v, t = env.t, k = "OP", rv = env.rv, d = op }, from, dist) then return false end
-	if not PRM.Ops:IsPending(env.t) then Engine:VerifyCheckpoints(env.t) end
-	return true
 end
 
 ------------------------------------------------
@@ -755,6 +807,7 @@ function PRM.Trust:OnAuthored(teamId) Engine:ScheduleHead(teamId, true) end
 local refresh = PRM.RefreshTeamUI
 function PRM:RefreshTeamUI(teamId)
 	xpcall(function() Engine:VerifyCheckpoints(teamId) end, geterrorhandler())
+	if PRM.Compact then xpcall(function() PRM.Compact:OnCut(teamId) end, geterrorhandler()) end
 	return refresh(self, teamId)
 end
 

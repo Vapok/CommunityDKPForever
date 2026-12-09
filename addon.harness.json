@@ -55,6 +55,7 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp052_history_tabs_perf.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp053_roster_dirty_scheduler.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp054_bidding_award_perf.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp058_prm_incremental_fold.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp058_prm_incremental_fold.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp059_prm_compaction.lua"
   ]
 }

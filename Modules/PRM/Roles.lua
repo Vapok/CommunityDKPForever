@@ -17,7 +17,7 @@ PRM.ACTIONS = {
 	ROSTER_EDIT = "roster.edit", STANDBY_EDIT = "standby.edit", DKP_ADJUST = "dkp.adjust", DKP_DECAY = "dkp.decay",
 	LOOT_AWARD = "loot.award", BID_RUN = "bid.run", TIMER_RUN = "timer.run", HISTORY_DELETE = "history.delete",
 	PRICE_EDIT = "price.edit", SETTINGS_EDIT = "settings.edit", ROLES_EDIT = "roles.edit",
-	TEAM_TRANSFER = "team.transfer", TEAM_DISSOLVE = "team.dissolve", TEAM_RENAME = "team.rename",
+	TEAM_TRANSFER = "team.transfer", TEAM_COMPACT = "team.compact", TEAM_DISSOLVE = "team.dissolve", TEAM_RENAME = "team.rename",
 	ANY_OFFICER = "any.officer",      -- pseudo-action: "is an officer of the team" (context-derived core.IsOfficer)
 }
 local A = PRM.ACTIONS
@@ -38,6 +38,7 @@ Roles.MATRIX = {
 	[A.SETTINGS_EDIT]  = { CREATOR = true },
 	[A.ROLES_EDIT]     = { CREATOR = true },
 	[A.TEAM_TRANSFER]  = { CREATOR = true },
+	[A.TEAM_COMPACT]   = { CREATOR = true },   -- AD-65 D-65.1: only the root of trust may name a cut
 	[A.TEAM_DISSOLVE]  = { CREATOR = true },
 	[A.TEAM_RENAME]    = { CREATOR = true },
 	[A.ANY_OFFICER]    = { CREATOR = true, CO_LEADER = true, MASTER_LOOTER = true },

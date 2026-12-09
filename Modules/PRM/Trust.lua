@@ -518,6 +518,9 @@ local function HeldBy(c, op)
 	return nil
 end
 
+-- AD-65 D-65.3: state kinds whose fold is order-sensitive (commutative kinds and markers are exempt)
+local LATE_STATE = { ROSTER_ADD = true, ROSTER_DEL = true, STANDBY = true, SETTINGS = true, PRICE = true }
+
 -- "apply" | "quarantine" | "reject" | "wait_roles"
 function Trust:Classify(team, op)
 	local roles = team.roles
@@ -528,6 +531,15 @@ function Trust:Classify(team, op)
 	end
 	local action = PRM.Ops.ActionFor(op)
 	if not action or not PRM.Roles.Allows(PRM.Roles.RoleAt(team, op.a, op.rv), action) then return "reject" end
+	-- AD-65 §4.3 / §4.2: the floor (checkpoint base or newest valid cut). Forgery and role checks above still ran.
+	local floor = PRM.Ops.FloorOf and PRM.Ops:FloorOf(team)
+	if floor then
+		local e = floor.vv[op.a]
+		local covered = e ~= nil and op.s <= e.s
+		-- late order-sensitive state op below the cut in fold order: it cannot be folded in exactly
+		if LATE_STATE[op.ok] and not covered and not PRM.Ops.FoldAfter(floor.key, op) then return "reject" end
+		if covered then return "apply" end    -- revocation windows / decisions do not hold ops under the floor
+	end
 	local c = roles.cutoffs and roles.cutoffs[op.a]
 	local window = c and HeldBy(c, op)
 	if not window then return "apply" end
@@ -578,7 +590,12 @@ end
 local function TipHash(team, author, s)
 	if s == 0 then return PRM.Hash.ZERO end
 	local op = team.log and team.log[author] and team.log[author][s]
-	return op and op.h
+	if op then return op.h end
+	-- AD-65 §4.4: chain pruned below the base: the base vv carries the tip hash
+	local b = team.base
+	local e = type(b) == "table" and b.v == 2 and type(b.vv) == "table" and b.vv[author]
+	if e and e.s == s then return e.h end
+	return nil
 end
 
 -- Checks and fills the fields AuthorRoles derives itself. true, or false + why.
@@ -603,6 +620,13 @@ local PREPARE = {
 			fields.cutoff = seen and seen.s or 0
 			fields.th = fields.cutoff > 0 and seen.h or PRM.Hash.ZERO
 		end
+			-- AD-65 §4.4: an honest cutoff never lies under the floor
+			local fl = PRM.Ops.FloorOf and PRM.Ops:FloorOf(team)
+			local fe = fl and fl.vv[who]
+			if fe and fe.s > fields.cutoff then
+				fields.cutoff = fe.s
+				fields.th = TipHash(team, who, fe.s) or fe.h
+			end
 		return true
 	end,
 	TRANSFER = function(team, teamId, fields)
@@ -614,6 +638,8 @@ local PREPARE = {
 		for s in pairs(me and team.log and team.log[me] or {}) do
 			if type(s) == "number" and s == floor(s) and s > top then top = s end
 		end
+		local bv = type(team.base) == "table" and team.base.v == 2 and type(team.base.vv) == "table" and team.base.vv[me]
+		if bv and bv.s > top then top = bv.s end     -- AD-65 §4.4: own chain pruned below the base
 		local seen = me and PRM.Ops:GetVV(teamId)[me]
 		-- never sign a cutoff that leaves out an op I hold
 		if top > (seen and seen.s or 0) then return false, "own_chain_gap" end

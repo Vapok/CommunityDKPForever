@@ -287,7 +287,7 @@ end
 local PAGE_FILL, GROW_FILL, GROW_BELOW = 0.92, 0.98, 0.85
 local WHOLE_SLACK = 1.35         -- a remainder up to this much over the estimate is probed whole first: Deflate is sublinear, so a small backlog usually still fits one page
 local ENV_RAW, KEY_RAW = 96, 6       -- raw bytes for the envelope + data fields, and per list slot (^N<i>) -- estimates
-local RHO0 = 0.6                     -- first-ever guess of (sent bytes / raw bytes) for a kind
+local RHO0 = 0.10                    -- first-ever guess of (sent bytes / raw bytes) for a kind
 local rho = {}                       -- [kind] = learned ratio, session only (survives across transfers)
 
 -- Largest n >= 1 (<= remaining) with ENV_RAW + sum(len_i + KEY_RAW) <= budget, and that raw sum. Measures each item once.

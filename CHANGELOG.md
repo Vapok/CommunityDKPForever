@@ -3,6 +3,19 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.2.2-beta.2] - 2026-12-09
+
+Beta build that fixes Options and Looting Modes text boxes ignoring what you typed unless you pressed Enter or Tab, and **Broadcast Values** sending your old saved values instead of the new ones.
+
+### Fixed
+
+- Typing in any Options box (Minimum Bid, Maximum Bid, Award Values, Bid Timer) or Looting Modes box now lights up **Save DKP Settings** / **Save** right away. No need to press Enter or Tab.
+- Includes all the Guild Mode sync fixes from v1.2.2-beta.1. If your guild was hit by the v1.2.1 problem, one officer should still click **Broadcast Values (Min and Max)** and **Broadcast Settings** once.
+
+### Changed
+
+- Clicking **Broadcast Values (Min and Max)** or **Broadcast Settings** with unsaved edits now opens a **Save and Broadcast** / **Cancel** popup. **Save and Broadcast** does both in one step. **Cancel** or Escape sends nothing and leaves your edits unsaved. With nothing unsaved, you get the usual **Yes** / **No** popup.
+
 ## [v1.2.2-beta.1] - 2026-12-09
 
 Beta build that fixes the Guild Mode **Broadcast Values** and settings sync problem in v1.2.1. After updating, one officer should click **Broadcast Values (Min and Max)** in Options and **Broadcast Settings** in Looting Modes once. Officers still on v1.2.1 should update.

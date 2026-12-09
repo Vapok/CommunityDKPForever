@@ -177,11 +177,64 @@ function Meta.RowsOf(team)
 	return type(bucket) == "table" and bucket or {}
 end
 
+-- AD-66 §4.2: weak-keyed canonical name -> row index per team (session only). A record is trusted while (commit
+-- generation, bucket identity, #bucket, first row, last row) match (R-66.5); a hit is re-validated against row.player.
+local rowIdx = setmetatable({}, { __mode = "k" })
+
+local function Gen(team)
+	local ops = PRM.Ops                                        -- absent in test_cdkp046's stub world: gen 0
+	return (type(ops) == "table" and ops.CommitGen) and ops:CommitGen(team) or 0
+end
+
+-- Full build: one (memoized) CanonicalName per row; the first row wins a duplicate canonical name (I-66.6).
+function Meta.IndexRows(team)
+	local mat = type(team) == "table" and team.mat
+	local bucket = type(mat) == "table" and type(mat.DKPTable) == "table" and mat.DKPTable["0"]
+	if type(bucket) ~= "table" then
+		if type(team) == "table" then rowIdx[team] = nil end
+		return nil
+	end
+	local byName, nameOf, raw = {}, {}, {}
+	local n = #bucket
+	for i = 1, n do
+		local row = bucket[i]
+		if type(row) == "table" then
+			local c = Store.CanonicalName(row.player)
+			nameOf[row] = c or false
+			raw[row] = row.player
+			if c and byName[c] == nil then byName[c] = row end
+		end
+	end
+	local rec = { gen = Gen(team), bucket = bucket, n = n, first = bucket[1], last = bucket[n],
+		byName = byName, nameOf = nameOf, raw = raw }
+	rowIdx[team] = rec
+	return rec
+end
+
+local function Rec(team)
+	if type(team) ~= "table" then return nil end
+	local mat = team.mat
+	local bucket = type(mat) == "table" and type(mat.DKPTable) == "table" and mat.DKPTable["0"]
+	if type(bucket) ~= "table" then return nil end
+	local rec = rowIdx[team]
+	local n = #bucket
+	if rec and rec.bucket == bucket and rec.n == n and rec.first == bucket[1] and rec.last == bucket[n]
+		and rec.gen == Gen(team) then
+		return rec
+	end
+	return Meta.IndexRows(team)
+end
+
 -- The row of `name` (canonical) in `team`, or nil. Never creates one.
 function Meta.FindRow(team, name)
 	if not name then return nil end
-	for _, row in ipairs(Meta.RowsOf(team)) do
-		if type(row) == "table" and Store.CanonicalName(row.player) == name then return row end
+	for _ = 1, 2 do
+		local rec = Rec(team)
+		if not rec then return nil end
+		local row = rec.byName[name]
+		if row == nil then return nil end
+		if row.player == rec.raw[row] then return row end
+		rowIdx[team] = nil                                     -- in-place rename: rebuild once and retry
 	end
 	return nil
 end
@@ -243,9 +296,10 @@ end
 function Meta:HydrateTeam(team)
 	local changed, ownHydrated = false, false
 	local me = Store.CanonicalName(CommDKP:GetPlayerName())
+	local rec = Meta.IndexRows(team)                           -- the per-Commit build (D-66.5)
 	for _, row in ipairs(self.RowsOf(team)) do
 		if type(row) == "table" then
-			local name = Store.CanonicalName(row.player)
+			local name = rec and rec.nameOf[row] or nil
 			local meta = name and self.seen[name]
 			if name and me and name == me then
 				meta = { s = core.LastTalBuildSent, rd = core.LastTalRoleSent, v = core.SemVer }
@@ -370,11 +424,8 @@ end
 -- I-53.1: grouped AND another current group member is on this team's roster.
 local function HasGroupPeer(team, others)
 	if not InGroup() then return false end
-	for _, row in ipairs(Meta.RowsOf(team)) do
-		if type(row) == "table" then
-			local n = Store.CanonicalName(row.player)
-			if n and others[n] then return true end
-		end
+	for n in pairs(others) do
+		if Meta.FindRow(team, n) ~= nil then return true end
 	end
 	return false
 end

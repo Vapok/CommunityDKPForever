@@ -45,6 +45,7 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp047_team_rank.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp048_loot_source.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp046_spec_role_sync.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp049_bid_ack.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp049_bid_ack.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp063_settings_propagation.lua"
   ]
 }

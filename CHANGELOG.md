@@ -3,6 +3,20 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.2.2-beta.1] - 2026-12-09
+
+Beta build that fixes the Guild Mode **Broadcast Values** and settings sync problem in v1.2.1. After updating, one officer should click **Broadcast Values (Min and Max)** in Options and **Broadcast Settings** in Looting Modes once. Officers still on v1.2.1 should update.
+
+### Fixed
+
+- **Broadcast Values (Min/Max)** and **Broadcast Settings** now always re-send your saved values, even if they haven't changed on your end.
+- Old settings pushes from v1.2.0 officers no longer overwrite newer guild values, and the addon quietly brings v1.2.0 and v1.2.1 guildmates back into sync.
+- Save and Broadcast now tell you in chat when they can't send: unsaved edits, you're not an officer, you're not in a guild, or Guild Sync is still catching up. Before, they just did nothing.
+
+### Changed
+
+- Deliberate Save and Broadcast edits now settle conflicts by realm time, so newer values aren't overwritten when someone catches up. This works with v1.2.1 guildmates too.
+
 ## [v1.2.1] - 2026-12-09
 
 Version 1.2.1 adds a live Loot Drops window, one menu on the minimap button, a clearer Looting Modes screen, guildmate-to-guildmate history catch-up for Guild Mode, and a few quality-of-life fixes for loot and Community Teams. Your saved data carries over as it is.

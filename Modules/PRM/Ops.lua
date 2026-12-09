@@ -154,9 +154,22 @@ function Ops.CoreOf(op)
 	return { a = op.a, s = op.s, p = op.p, L = op.L, ts = op.ts, rv = op.rv, ok = op.ok, x = op.x }
 end
 
+-- AD-64 R-11: session-only test instrumentation. Never read by addon logic, never persisted.
+core.PRMProbe = core.PRMProbe or {}
+local function Probe(key)
+	local p = core.PRMProbe
+	p[key] = (p[key] or 0) + 1
+end
+
+local RebuildNow   -- AD-64 §3.3: assigned in the slicer section; used by the Append clock-ceiling path
+
+-- AD-64 §7: the hash of an already encoded core (Ingest encodes once and reuses the string).
+local function HashCore(teamId, raw)
+	return PRM.Hash.H64(teamId .. "|" .. raw)
+end
+
 function Ops:HashOp(teamId, op)
-	local H = PRM.Hash
-	return H.H64(teamId .. "|" .. H.CanonicalEncode(Ops.CoreOf(op)))
+	return HashCore(teamId, PRM.Hash.CanonicalEncode(Ops.CoreOf(op)))
 end
 
 ------------------------------------------------
@@ -301,7 +314,8 @@ local function FitsWire(op)
 	return #LibDeflate:EncodeForPrint(LibDeflate:CompressDeflate(raw, { level = 9 })) <= max
 end
 
-local function Shape(op)
+-- wire == true (AD-64 §7): a received op skips FitsWire; the author's Build already enforced it.
+local function Shape(op, wire)
 	if IsSecret(op) or type(op) ~= "table" then return "op" end
 	local a = op.a
 	if not IsName(a) or PRM.Store.CanonicalName(a) ~= a or not PRM.Store.IsFullName(a) then return "author" end
@@ -316,13 +330,13 @@ local function Shape(op)
 	if IsSecret(x) or type(x) ~= "table" then return "x" end
 	local why = CheckTree(x, 1, { nodes = 0 }, true) or PAYLOAD[op.ok](x)
 	if why then return why end
-	if not FitsWire(op) then return "size" end
+	if wire ~= true and not FitsWire(op) then return "size" end
 	return nil
 end
 
 -- ok, why. Shape, types and limits only; the hash needs the team id and is checked by Ingest.
-function Ops:ValidateShape(op)
-	local ran, why = pcall(Shape, op)
+function Ops:ValidateShape(op, wire)
+	local ran, why = pcall(Shape, op, wire)
 	if not ran then return false, "malformed" end
 	if why then return false, why end
 	return true
@@ -479,7 +493,7 @@ function Ops:Append(teamId, ok, x)
 	-- AD-38 §15 MF-1: never behind my own chain; a clock at the ceiling is recomputed once before refusing
 	local L = math.max(team.lamport or 0, TopL(team, a)) + 1
 	if L > MAX_INT then
-		self:MaterializeNow(teamId)
+		RebuildNow(teamId)
 		L = math.max(team.lamport or 0, TopL(team, a)) + 1
 	end
 
@@ -584,9 +598,11 @@ end
 function Ops:Ingest(teamId, op, via)
 	local team, whyTeam = WritableTeam(teamId)
 	if not team then return "invalid", whyTeam end
-	local valid, why = self:ValidateShape(op)
+	local valid, why = self:ValidateShape(op, true)       -- AD-64 §7: no FitsWire on a received op
 	if not valid then return "invalid", why end
-	local hashed, h = pcall(self.HashOp, self, teamId, op)
+	local encoded, raw = pcall(function() return PRM.Hash.CanonicalEncode(Ops.CoreOf(op)) end)   -- one encode per op
+	if not encoded then return "invalid", "hash" end
+	local hashed, h = pcall(HashCore, teamId, raw)
 	if not hashed or h ~= op.h then return "invalid", "hash" end
 
 	-- only the hashed fields are taken: any local bookkeeping a sender attached is ignored
@@ -1150,25 +1166,14 @@ local function Remove(job)
 	end
 end
 
-local function OnUpdate()
-	sliceStart = Clock()
-	while jobs[1] do
-		local job = jobs[1]
-		if not Step(job) then break end                   -- budget spent, or waiting for its swap frame
-		Remove(job)
-		if Clock() - sliceStart > SLICE_MS then break end
-	end
-	if not jobs[1] then driver:Hide() end
+local OnUpdate
+local function MaterializeJob(teamId)
+	return { kind = "materialize", teamId = teamId, body = function(tick) Run(teamId, tick) end }
 end
 
-local function Enqueue(job)
-	if not driver then
-		driver = CreateFrame("Frame")
-		driver:SetScript("OnUpdate", OnUpdate)
-	end
-	jobs[#jobs + 1] = job
-	driver:Show()
-end
+local waiters = {}                                        -- AD-64 §3.2: [teamId] = FIFO of { fn, team, seen }
+local MAX_WAITERS = 32
+local MAX_SEEN = 2                                       -- D-64.7 starvation bound
 
 local function PendingMaterialize(teamId)
 	for _, job in ipairs(jobs) do
@@ -1177,27 +1182,132 @@ local function PendingMaterialize(teamId)
 	return nil
 end
 
-local function MaterializeJob(teamId)
-	return { kind = "materialize", teamId = teamId, body = function(tick) Run(teamId, tick) end }
+local function PendingSettle(teamId)
+	for _, job in ipairs(jobs) do
+		if job.kind == "settle" and job.teamId == teamId then return job end
+	end
+	return nil
 end
 
--- Coalesced: a pending rebuild of the same team starts over instead of being queued twice.
+local function Enqueue(job, front)
+	if not driver then
+		driver = CreateFrame("Frame")
+		driver:SetScript("OnUpdate", OnUpdate)
+	end
+	if front then table.insert(jobs, 1, job) else jobs[#jobs + 1] = job end
+	driver:Show()
+end
+
+local function ErrHandler(err)
+	if geterrorhandler then return geterrorhandler()(err) end
+	return err
+end
+
+-- AD-64 §3.2 rule 3: resolve the team and its context at run time, never from the active context.
+local function RunBound(teamId, team, fn)
+	if PRM:ResolveTeam(teamId) ~= team or not PRM:TeamContext(teamId) then return fn("no_team") end
+	if PRM.Store.readOnly then return fn("readonly") end
+	return PRM:WithContext(PRM:TeamContext(teamId), fn, nil)
+end
+
+local function QueueSettle(teamId)
+	if PendingSettle(teamId) then return end
+	Enqueue({ kind = "settle", teamId = teamId, body = function(tick)
+		while true do
+			local list = waiters[teamId]
+			local w = list and list[1]
+			if not w then break end
+			if PendingMaterialize(teamId) and w.seen < MAX_SEEN then break end   -- stay queued until the next commit
+			table.remove(list, 1)
+			local team = w.team
+			xpcall(function() return RunBound(teamId, team, w.fn) end, ErrHandler)
+			Probe("waitRun")
+			tick()
+		end
+		if waiters[teamId] and not waiters[teamId][1] then waiters[teamId] = nil end
+	end }, true)
+end
+
+-- AD-64 §3.1/§3.2: a materialize job ended (finished or failed). Owes at most one follow-up, then wakes waiters.
+local function NoteCommit(teamId)
+	local list = waiters[teamId]
+	if not (list and list[1]) then return end
+	for _, w in ipairs(list) do w.seen = w.seen + 1 end
+	if PendingMaterialize(teamId) == nil or list[1].seen >= MAX_SEEN then QueueSettle(teamId) end
+end
+
+local function AfterJob(job)
+	if job.kind ~= "materialize" then return end
+	if job.again then Enqueue(MaterializeJob(job.teamId)); Probe("followup") end
+	NoteCommit(job.teamId)
+end
+
+function OnUpdate()
+	sliceStart = Clock()
+	while jobs[1] do
+		local job = jobs[1]
+		if not Step(job) then break end                   -- budget spent, or waiting for its swap frame
+		Remove(job)
+		AfterJob(job)
+		if Clock() - sliceStart > SLICE_MS then break end
+	end
+	if not jobs[1] then driver:Hide() end
+end
+
+-- AD-64 R-6: a queued rebuild has not read the log yet and absorbs the op; a running one keeps its progress and
+-- owes exactly one follow-up. Never discards a coroutine (I-64.9).
 function Ops:ScheduleMaterialize(teamId)
 	local job = PendingMaterialize(teamId)
 	if job then
-		job.co = nil
+		if job.co ~= nil then job.again = true; Probe("again") end
 		return
 	end
 	Enqueue(MaterializeJob(teamId))
 end
 
-function Ops:MaterializeNow(teamId)
+function Ops:IsSettled(teamId) return PendingMaterialize(teamId) == nil end
+
+-- Returns true, fn's results when fn ran now; false, "queued" otherwise (AD-64 R-7).
+function Ops:WhenSettled(teamId, fn)
+	local list = waiters[teamId]
+	if PendingMaterialize(teamId) == nil and not (list and list[1]) then
+		local team = PRM:ResolveTeam(teamId)
+		return true, RunBound(teamId, team, fn)
+	end
+	if not list then list = {}; waiters[teamId] = list end
+	if #list >= MAX_WAITERS then
+		Probe("waitDropped")
+		return true, fn("busy")
+	end
+	list[#list + 1] = { fn = fn, team = PRM:ResolveTeam(teamId), seen = 0 }
+	Probe("waitQueued")
+	if PendingMaterialize(teamId) == nil then QueueSettle(teamId) end
+	return false, "queued"
+end
+
+-- Test helper / ceiling path: drops any pending rebuild and runs a fresh one to completion. Does not run waiters
+-- synchronously; unless noNote, it wakes them through the driver like a finished job.
+function RebuildNow(teamId, noNote)
 	local pending = PendingMaterialize(teamId)
 	if pending then Remove(pending) end
 	local job = MaterializeJob(teamId)
 	repeat
 		sliceStart = Clock()
 	until Step(job)
+	if not noNote then NoteCommit(teamId) end
+end
+
+-- AD-64 R-8: kept for the sims; also drains the team's waiters synchronously, FIFO and isolated.
+function Ops:MaterializeNow(teamId)
+	RebuildNow(teamId, true)
+	local list = waiters[teamId]
+	while list and list[1] do
+		local w = table.remove(list, 1)
+		xpcall(function() return RunBound(teamId, w.team, w.fn) end, ErrHandler)
+		Probe("waitRun")
+		if PendingMaterialize(teamId) then RebuildNow(teamId, true) end   -- the action appended an F op: settle before the next
+	end
+	waiters[teamId] = nil
 end
 
 -- AD-41 §2.3: a copy ordered by (author, seq descending), stable, so a pinned tip is stored before its ancestors and

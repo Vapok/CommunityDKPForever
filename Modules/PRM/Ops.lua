@@ -162,6 +162,10 @@ local function Probe(key)
 end
 
 local RebuildNow   -- AD-64 §3.3: assigned in the slicer section; used by the Append clock-ceiling path
+-- AD-64 §4.4/§4.6: assigned after the fold tables; used by Append and Ingest.
+local TryPatch, FlushOwed
+local batchDepth = 0                                       -- > 0 while ScheduleIngest runs a batch (R-10)
+local legacyAuthoring = false                              -- R-4: set by Record (chunk 64C) around its Append call
 
 -- AD-64 §7: the hash of an already encoded core (Ingest encodes once and reuses the string).
 local function HashCore(teamId, raw)
@@ -528,11 +532,15 @@ function Ops:Append(teamId, ok, x)
 		chain = {}
 		team.log[a] = chain
 	end
+	-- AD-64 §4.6: store and patch one slice at a time, so condition 8 holds per slice; any slice that is not
+	-- patched leaves one rebuild to schedule at the end.
+	local patching = not legacyAuthoring
 	for _, op in ipairs(built) do
 		chain[op.s] = op
 		team.lamport = op.L
+		if patching then patching = TryPatch(team, teamId, op) end
 	end
-	self:ScheduleMaterialize(teamId)
+	if not patching then self:ScheduleMaterialize(teamId) end
 	return built[1], nil, built
 end
 
@@ -644,6 +652,7 @@ function Ops:Ingest(teamId, op, via)
 	if self:Classify(team, record) == "apply" then
 		team.lamport = math.max(team.lamport or 0, record.L)
 	end
+	if result == "new" and TryPatch(team, teamId, record) then return result end   -- AD-64 §4.6
 	self:ScheduleMaterialize(teamId)
 	return result
 end
@@ -1237,6 +1246,176 @@ local function ErrHandler(err)
 	return err
 end
 
+------------------------------------------------
+-- AD-64 §4.2-§4.6: incremental fold. A newly stored in-order op is applied onto the committed tables (P);
+-- everything else takes a full rebuild (F).
+------------------------------------------------
+local FAST = { AWARD = true, ADJUST = true, DECAY = true, DEL_HIST = true, LOOT = true, DEL_LOOT = true,
+	STANDBY = true, PRICE = true, CHECKPOINT = true }
+local LOOT_KIND = { LOOT = true, DEL_LOOT = true }
+local PLAYERS_KIND = { AWARD = true, ADJUST = true, DECAY = true, DEL_HIST = true }
+local DUP = {}                                             -- sentinel: two entries share one index
+
+-- { [index] = entry } for a bucket, or DUP where two entries share an index. Built lazily, kept by IdxAdd.
+local function EnsureIdx(c, isLoot)
+	local key = isLoot and "lootIdx" or "histIdx"
+	local idx = c[key]
+	if idx then return idx end
+	idx = {}
+	for _, e in ipairs(isLoot and c.loot or c.hist) do
+		if type(e.index) == "string" then idx[e.index] = idx[e.index] == nil and e or DUP end
+	end
+	c[key] = idx
+	return idx
+end
+
+local function IdxAdd(idx, e)
+	if not idx or type(e.index) ~= "string" then return end
+	idx[e.index] = idx[e.index] == nil and e or DUP
+end
+
+-- The players whose balances the op touches (names as the fold keys them).
+local function TouchedPlayers(op)
+	local x = op.x
+	if LOOT_KIND[op.ok] then return { x.player } end
+	if PLAYERS_KIND[op.ok] then return PlayerList(x.players) end
+	return {}
+end
+
+-- First position at which e sorts before the entry there (list is sorted by less, a strict total order).
+local function InsertPos(list, e, less)
+	local lo, hi = 1, #list + 1
+	while lo < hi do
+		local mid = math.floor((lo + hi) / 2)
+		if less(list[mid], e) then lo = mid + 1 else hi = mid end
+	end
+	return lo
+end
+
+-- §4.2: pure. true, or false, why. Conditions are checked in the spec's order.
+local function CanPatch(team, teamId, op)
+	local c = fold[team]
+	if not c then return false, "nocache" end                                              -- 1
+	if PendingMaterialize(teamId) ~= nil then return false, "pending" end                  -- 2
+	if PRM.Store.readOnly then return false, "readonly" end                                -- 3
+	local roles = team.roles
+	if not (roles and c.rv == roles.rv and c.pins == roles.pins and c.base == team.base) then
+		return false, "roles"                                                              -- 4
+	end
+	if rolesWait[team] or next(team._pinRepair or {}) ~= nil then return false, "waiting" end   -- 5
+	if not (FAST[op.ok] and Usable(op)) then return false, "kind" end                      -- 6
+	local vv = vvCache[team]
+	local v = vv and vv[op.a]
+	if op.s ~= (v and v.s or 0) + 1 or op.p ~= (v and v.h or PRM.Hash.ZERO) then return false, "gap" end   -- 7
+	local chain = team.log and team.log[op.a]
+	if not (chain and chain[op.s] == op and chain[op.s + 1] == nil) then return false, "chain" end          -- 8
+	local exp = Ops:Expected(team, op.a, op.s)
+	if exp ~= nil and exp ~= op.h then return false, "pinned" end                          -- 9
+	if Ops:Classify(team, op) ~= "apply" then return false, "classify" end                 -- 10
+	if not FoldOrder(c.last, op) then return false, "order" end                            -- 11
+	for _, p in ipairs(TouchedPlayers(op)) do                                              -- 12
+		if not c.rowOf[p] then return false, "player" end
+	end
+	local mat = team.mat                                                                   -- 13
+	if type(mat) ~= "table" then return false, "sentinel" end
+	local rows, hist, loot = mat.DKPTable and mat.DKPTable[BUCKET], mat.DKPHistory and mat.DKPHistory[BUCKET],
+		mat.Loot and mat.Loot[BUCKET]
+	if rows ~= c.rows or #rows ~= c.nRows then return false, "sentinel" end
+	if hist ~= c.hist or #hist ~= c.nHist or hist[1] ~= c.hFirst or hist[#hist] ~= c.hLast then return false, "sentinel" end
+	if loot ~= c.loot or #loot ~= c.nLoot or loot[1] ~= c.lFirst or loot[#loot] ~= c.lLast then return false, "sentinel" end
+	if not (mat.Standby and mat.Standby[BUCKET] and mat.MinBids and mat.MinBids[BUCKET]) then return false, "sentinel" end
+	if (op.ok == "DEL_HIST" or op.ok == "DEL_LOOT") and type(op.x.deletes) == "string" then   -- 14
+		if EnsureIdx(c, op.ok == "DEL_LOOT")[op.x.deletes] == DUP then return false, "dupdelete" end
+	end
+	return true
+end
+
+local function Refill(bucket, source)
+	Wipe(bucket)
+	for k, v in pairs(source) do bucket[k] = v end
+	if CommDKP.Index_Touch then CommDKP:Index_Touch(bucket) end
+end
+
+-- Deletes first, then the new entries (the Link rule), sorted insert, indexes (§4.4 steps 1-2, I-64.4).
+local function ApplyEntries(c, s, isLoot)
+	local deletes, entries = isLoot and s.lootDeletes or s.histDeletes, isLoot and s.loot or s.history
+	local by, list = isLoot and c.lootBy or c.histBy, isLoot and c.loot or c.hist
+	local idx = isLoot and c.lootIdx or c.histIdx
+	for _, d in ipairs(deletes) do
+		by[d.target] = d.by
+		local t = idx and idx[d.target]
+		if t and t ~= DUP then t.deletedby = d.by end
+	end
+	for _, e in ipairs(entries) do
+		if by[e.index] then e.deletedby = by[e.index] end
+		local pos = InsertPos(list, e, NewestFirst)
+		table.insert(list, pos, e)
+		if CommDKP.Index_NoteInsert then CommDKP:Index_NoteInsert(list, e, pos) end
+		IdxAdd(idx, e)
+	end
+	if isLoot then c.nLoot, c.lFirst, c.lLast = #list, list[1], list[#list]
+	else c.nHist, c.hFirst, c.hLast = #list, list[1], list[#list] end
+end
+
+local owed = {}                                            -- [teamId] = true: a patch owes a RefreshTeamUI (R-10)
+
+function FlushOwed()
+	if next(owed) == nil then return end
+	local list = {}
+	for teamId in pairs(owed) do list[#list + 1] = teamId end
+	for _, teamId in ipairs(list) do
+		owed[teamId] = nil
+		if PRM.RefreshTeamUI and PRM:ResolveTeam(teamId) then xpcall(function() PRM:RefreshTeamUI(teamId) end, ErrHandler) end
+	end
+end
+
+local function Patch(team, teamId, op)
+	local c = fold[team]
+	local s = c.scratch
+	if not s then
+		s = { balances = c.bal, roster = c.roster, db = c.db, maxBids = c.maxBids, maxByItem = c.maxByItem,
+			standby = c.standby, minBids = c.minBids, archive = {}, history = {}, loot = {}, histDeletes = {},
+			lootDeletes = {}, supplied = {} }
+		c.scratch = s
+	end
+	s.balances, s.standby, s.minBids = c.bal, c.standby, c.minBids
+	FOLD[op.ok](s, op)                                                   -- the SAME fold function F uses
+	ApplyEntries(c, s, false)
+	ApplyEntries(c, s, true)
+	for _, p in ipairs(TouchedPlayers(op)) do                            -- balances onto existing rows (Commit assignment)
+		local row, b = c.rowOf[p], c.bal[p]
+		row.dkp, row.lifetime_gained, row.lifetime_spent = FromHundredths(b.dkp), FromHundredths(b.lg), FromHundredths(b.ls)
+	end
+	if op.ok == "STANDBY" then
+		c.standby = s.standby
+		Refill(team.mat.Standby[BUCKET], c.standby)
+	elseif op.ok == "PRICE" then
+		Refill(team.mat.MinBids[BUCKET], c.minBids)
+	end
+	vvCache[team][op.a] = { s = op.s, h = op.h }
+	c.last = { L = op.L, a = op.a, s = op.s }
+	Wipe(s.history); Wipe(s.loot); Wipe(s.histDeletes); Wipe(s.lootDeletes)
+	Probe("patch")
+	owed[teamId] = true
+end
+
+-- §4.4: true when the op was applied in place; false leaves the caller to schedule a full rebuild.
+function TryPatch(team, teamId, op)
+	local can, why = CanPatch(team, teamId, op)
+	if not can then
+		Probe("fallback_" .. tostring(why))
+		return false
+	end
+	local ok, err = pcall(Patch, team, teamId, op)
+	if not ok then
+		fold[team] = nil                                     -- the caller schedules the full rebuild that repairs it
+		if geterrorhandler then geterrorhandler()(err) end
+		return false
+	end
+	if batchDepth == 0 then FlushOwed() end
+	return true
+end
+
 -- AD-64 §3.2 rule 3: resolve the team and its context at run time, never from the active context.
 local function RunBound(teamId, team, fn)
 	if PRM:ResolveTeam(teamId) ~= team or not PRM:TeamContext(teamId) then return fn("no_team") end
@@ -1285,6 +1464,12 @@ function OnUpdate()
 		AfterJob(job)
 		if Clock() - sliceStart > SLICE_MS then break end
 	end
+	-- AD-64 R-10 safety net: an ingest job that errored mid-batch must not strand a refresh or the depth counter.
+	local ingesting = false
+	for _, job in ipairs(jobs) do
+		if job.kind == "ingest" then ingesting = true break end
+	end
+	if not ingesting then batchDepth = 0; FlushOwed() end
 	if not jobs[1] then driver:Hide() end
 end
 
@@ -1370,11 +1555,14 @@ function Ops:ScheduleIngest(teamId, ops, via, done)
 	if type(ops) ~= "table" then return end
 	Enqueue({ kind = "ingest", teamId = teamId, body = function(tick)
 		local counts = {}
+		batchDepth = batchDepth + 1                        -- AD-64 R-10: one RefreshTeamUI per team per batch
 		for _, entry in ipairs(TipsFirst(ops)) do
 			local result = self:Ingest(teamId, entry.op, via)
 			counts[result] = (counts[result] or 0) + 1
 			tick()
 		end
+		batchDepth = math.max(0, batchDepth - 1)
+		FlushOwed()
 		if done then done(counts) end
 	end })
 end

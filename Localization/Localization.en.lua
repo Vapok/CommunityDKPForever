@@ -1360,6 +1360,11 @@ core.L = {
   GSYNC_GRP_TEAMS = "Raid Teams",
   GSYNC_NOTRECORDED = "Guild Sync: this change was sent to online players but could not be journaled (%s: %s).",
   GSYNC_READONLY = "Guild Sync is paused: your saved data was written by a newer version. Update CommunityDKP Forever.",
+  GSYNC_PUB_NOGUILD = "Guild settings were not sent: you are not in a guild.",
+  GSYNC_PUB_NOTOFFICER = "Guild settings were not sent: only officers can publish guild settings.",
+  GSYNC_PUB_NOTREADY = "Guild settings were not sent: Guild Sync is not ready yet. Try again in a moment.",
+  GSYNC_PUB_CATCHUP = "Guild settings were not sent: Guild Sync is still catching up (%d changes). Your edits are kept; try again in a moment.",
+  GSYNC_PUB_UNSAVED = "Save or discard your pending changes first. Broadcast sends saved values only.",
   GSYNC_PREFIX_FAIL = "Guild Sync: could not register %s (code %s). Run /dkp test.",
 
   -- CDKP-044 (AD-48): Loot Drops window, loot announcements card, /dkp loottest

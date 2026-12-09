@@ -794,13 +794,16 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.BroadcastMinBids:SetPoint("BOTTOMRIGHT", minBody, "BOTTOMRIGHT", -W.PAD, W.PAD)
       CommDKP.ConfigTab4.BroadcastMinBids:SetSize(140, W.H)
       CommDKP.ConfigTab4.BroadcastMinBids:SetScript("OnClick", function()
-        if not CommDKP:CanManage("settings.edit") then return end          -- AD-20.2.5 (PM-13.3): click-time officer gate
-        if S and S:Count("dkp", { flush = true }) > 0 then return end      -- AD-47 §4.5: broadcasts send saved values only
+        if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68 §4.5: officer / guild / sync-ready gate
+        if S and S:Count("dkp", { flush = true }) > 0 then                    -- AD-47 §4.5: broadcasts send saved values only
+          CommDKP:Print(rawget(L, "GSYNC_PUB_UNSAVED") or "Save or discard your pending changes first. Broadcast sends saved values only."); return
+        end
         StaticPopupDialogs["SEND_MINBIDS"] = {
           text = L["BCASTMINBIDCONFIRM"],
           button1 = L["YES"],
           button2 = L["NO"],
           OnAccept = function()
+            if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68 §4.5: state may change while popup is open
             CommDKP.Sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min"))   -- AD-36.1.1
             CommDKP:Print(L["MINBIDVALUESSENT"])
           end,
@@ -1010,13 +1013,16 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.BroadcastMaxBids:SetPoint("BOTTOMRIGHT", maxBody, "BOTTOMRIGHT", -W.PAD, W.PAD)
       CommDKP.ConfigTab4.BroadcastMaxBids:SetSize(140, W.H)
       CommDKP.ConfigTab4.BroadcastMaxBids:SetScript("OnClick", function()
-        if not CommDKP:CanManage("settings.edit") then return end          -- AD-20.2.5 (PM-13.3): click-time officer gate
-        if S and S:Count("dkp", { flush = true }) > 0 then return end      -- AD-47 §4.5: broadcasts send saved values only
+        if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68 §4.5: officer / guild / sync-ready gate
+        if S and S:Count("dkp", { flush = true }) > 0 then                    -- AD-47 §4.5: broadcasts send saved values only
+          CommDKP:Print(rawget(L, "GSYNC_PUB_UNSAVED") or "Save or discard your pending changes first. Broadcast sends saved values only."); return
+        end
         StaticPopupDialogs["SEND_MAXBIDS"] = {
           text = L["BCASTMAXBIDCONFIRM"],
           button1 = L["YES"],
           button2 = L["NO"],
           OnAccept = function()
+            if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68 §4.5: state may change while popup is open
             CommDKP.Sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max"))   -- AD-36.1.1
             CommDKP:Print(L["MAXBIDVALUESSENT"])
           end,

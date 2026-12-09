@@ -533,11 +533,13 @@ function S:Commit(surface)
 		return false
 	end
 	local rows = self:Diff(surface, { flush = true })
-	if #rows == 0 then return true, 0 end
 
 	local ctx = sess.ctx
 	local prm = PRM()
 	local isTeam = prm and prm.IsPRMContext and ctx and prm:IsPRMContext(ctx) or false
+	if #rows == 0 then return true, 0 end
+	-- AD-68 §4.5: Guild publish gate. On refusal the edits stay staged and nothing is written.
+	if not isTeam and IsInGuild and IsInGuild() and not CommDKP:CanPublishGuildSettings("save") then return false end
 	local changed = {}
 	for _, row in ipairs(rows) do changed[row.path:match("^([^%.]+)")] = true end
 

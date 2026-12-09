@@ -538,6 +538,8 @@ function S:Commit(surface)
 	local ctx = sess.ctx
 	local prm = PRM()
 	local isTeam = prm and prm.IsPRMContext and ctx and prm:IsPRMContext(ctx) or false
+	-- AD-68 D-68.4 publish gate: refuse before any write; staged edits stay intact.
+	if not isTeam and (not IsInGuild or IsInGuild()) and not CommDKP:CanPublishGuildSettings("save") then return false end
 	local changed = {}
 	for _, row in ipairs(rows) do changed[row.path:match("^([^%.]+)")] = true end
 

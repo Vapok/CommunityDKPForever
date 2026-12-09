@@ -1159,21 +1159,26 @@ if core.DB.modes.rolls.maxKarma == nil then
   W.StyleButton(f.DKPModesMain.BroadcastSettings, "normal")
   f.DKPModesMain.BroadcastSettings:Show()
   f.DKPModesMain.BroadcastSettings:SetScript("OnClick", function()
-    if CommDKP.SettingsStaging and CommDKP.SettingsStaging:Count("looting", { flush = true }) > 0 then return end
+    if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68 D-68.4
+    if CommDKP.SettingsStaging and CommDKP.SettingsStaging:Count("looting", { flush = true }) > 0 then
+      CommDKP:Print(rawget(L, "GSYNC_PUB_UNSAVED") or "Save or discard your pending changes first. Broadcast sends saved values only.")
+      return
+    end
 
     StaticPopupDialogs["SEND_MODES"] = {
       text = L["AREYOUSUREBROADCAST"],
       button1 = L["YES"],
       button2 = L["NO"],
       OnAccept = function()
+        if not CommDKP:CanPublishGuildSettings("broadcast") then return end   -- AD-68: state may change while popup is open
         local temptable1 = {}
         table.insert(temptable1, core.DB.modes)
         table.insert(temptable1, core.DB.DKPBonus)
         table.insert(temptable1, core.DB.raiders)
         CommDKP.Sync:SendData("CommDKPDKPModes", temptable1)
-        CommDKP:Print(L["DKPMODESENTCONF"])
         CommDKP.Sync:SendData("CommDKPMinBid", CommDKP:BuildBidBroadcastData("min"))   -- AD-36.1.1 (BR-28.1, CM-01)
         CommDKP.Sync:SendData("CommDKPMaxBid", CommDKP:BuildBidBroadcastData("max"))
+        CommDKP:Print(L["DKPMODESENTCONF"])
       end,
       timeout = 0,
       whileDead = true,

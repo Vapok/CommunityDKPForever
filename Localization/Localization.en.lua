@@ -1365,8 +1365,6 @@ core.L = {
   -- CDKP-044 (AD-48): Loot Drops window, loot announcements card, /dkp loottest
   LOOTWIN_TITLE = "Loot Drops",
   LOOTWIN_ML = "Master Looter: %s",
-  LOOTWIN_RL = "Raid Leader: %s",
-  LOOTWIN_PL = "Party Leader: %s",
   LOOTWIN_WAITING = "Waiting for bidding",
   LOOTWIN_BIDDING = "Bidding open",
   LOOTWIN_CLOSED = "Bidding closed",

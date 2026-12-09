@@ -3,6 +3,23 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v2.0.0-alpha.2] - 2026-12-09
+
+> **Experimental Alpha build.** Fixes the Guild Mode Broadcast Values & settings sync issue from v2.0.0-alpha.1. Reminder: v1.X and older will not sync with v2.0.0-alpha.2, and Community Teams data saved on 2.0.0 is read-only on v1.X and older.
+> After updating, one officer should click **Broadcast Values (Min and Max)** in Options and **Broadcast Settings** in Looting Modes once. Officers still on v2.0.0-alpha.1 should update.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Fixed
+
+- **Guild Mode:** Broadcast Values (Min and Max) and Broadcast Settings now always re-send your saved values, even if you haven't changed anything.
+- **Guild Mode:** Save and Broadcast edits now settle conflicts by realm time, so newer values aren't overwritten when someone catches up or runs Snapshot Repair. This works with players still on v2.0.0-alpha.1 too.
+
+### Changed
+
+- **Guild Mode:** If Save or Broadcast can't send (unsaved edits, not an officer, not in a guild, or Guild Sync still catching up), you now get a clear chat message instead of silence.
+
+---
+
 ## [v2.0.0-alpha.1] - 2026-12-09
 
 > **Experimental Alpha build.** Syncing and roster communication have changed. v1.X and older will not sync with v2.0.0-alpha.1, so update together, and Community Teams data saved on v2.0.0-alpha.1 is read-only on v1.X and older.

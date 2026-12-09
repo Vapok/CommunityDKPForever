@@ -13,9 +13,9 @@ Community Teams give you a second way to run DKP for any group you put together 
 
 ---
 
-## Experimental Alpha: 2.0.0 Alpha 1
+## Experimental Alpha: 2.0.0 Alpha 2
 
-The current stable release is **1.2.1**. An experimental **2.0.0 Alpha 1** (v2.0.0-alpha.1) is out for testers: syncing and roster communication changed, so v1.X and older won't sync with it, and Community Teams data saved on the Alpha is read-only on v1.X and older. Report problems on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+The current stable release is **1.2.1**. An experimental **2.0.0 Alpha 2** (v2.0.0-alpha.2) is out for testers: syncing and roster communication changed, so v1.X and older won't sync with it, and Community Teams data saved on the Alpha is read-only on v1.X and older. Report problems on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
 
 The [CHANGELOG](CHANGELOG.md) has the full list.
 

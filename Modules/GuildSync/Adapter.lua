@@ -229,6 +229,16 @@ local function InstallWrappers()
 							Trace("gsync: ignored legacy %s push from GuildSync peer", kind)
 							return
 						end
+						-- AD-68 D-68.5: drop a stale legacy settings push, then re-assert the current winner
+						if ib and A.SETTINGS_PREFIX[ib.prefix] and GS.Journal:Ready() then
+							local g = A.SETTINGS_PREFIX[ib.prefix]
+							local cur = A.NormalizeLegacy(g, type(obj) == "table" and obj.Data or nil)
+							if cur and A:KnownStale(g, cur) then
+								Trace("gsync: dropped stale legacy %s push from %s", kind, tostring(ib.sender))
+								A:ScheduleHeal(g)
+								return
+							end
+						end
 					end
 					local key, info
 					if not A.applying then
@@ -352,6 +362,15 @@ local function ApplyOne(op)
 	local obj = { CurrentTeam = x.ct, TargetTeam = x.tt, Teams = Copy(x.tl), Data = Copy(x.d) }
 	local extra
 	local lwwSet = {}                                    -- { group, value } applied after the handler ran
+	if op.k == "IMPORT" and isSetting then               -- AD-68 D-68.5: suppress a stale IMPORT's effect (op stays in the log)
+		local g = k == "SET_MODES" and "modes" or (k == "SET_MIN" and "min" or "max")
+		if A:KnownStale(g, x.d, op) then
+			Trace("gsync: dropped stale IMPORT %s", k)
+			J:MarkApplied(op)
+			A:ScheduleHeal(g)
+			return
+		end
+	end
 	if k == "SET_MODES" then
 		if not J:LWWBeats("modes", op) then J:MarkApplied(op); return end
 		if type(obj.Data) == "table" and type(obj.Data[1]) == "table" then
@@ -468,6 +487,129 @@ local function StripModes(m)
 		if k ~= "ZeroSumBank" and not (type(k) == "string" and k:sub(1, 1) == "_") then out[k] = Copy(v) end
 	end
 	return out
+end
+
+------------------------------------------------
+-- AD-68 (CDKP-063): known-stale guard (D-68.5), heal (D-68.6), publish gate (D-68.4)
+------------------------------------------------
+-- Leaf-wise compare over the keys both sides carry (an older client's table may lack newer keys).
+local function SubsetSame(p, o)
+	if type(p) ~= "table" or type(o) ~= "table" then
+		if p == o then return true end
+		local n = tonumber(p)
+		return n ~= nil and n == tonumber(o)
+	end
+	for k, v in pairs(p) do
+		if o[k] ~= nil and not SubsetSame(v, o[k]) then return false end
+	end
+	return true
+end
+
+function A.NormalizeLegacy(g, d)
+	if type(d) ~= "table" or type(d[1]) ~= "table" then return nil end
+	if g == "modes" then return { StripModes(d[1]), Copy(d[2]), Copy(d[3]) } end
+	return { Copy(d[1]), {} }
+end
+
+local SET_KIND_OF = { modes = "SET_MODES", min = "SET_MIN", max = "SET_MAX" }
+local function Before(a, e)
+	if a.L ~= e.L then return a.L < e.L end
+	if a.c ~= e.c then return a.c < e.c end
+	return a.s < e.s
+end
+
+-- true iff cur differs from the current winner of g and equals (on shared leaves) a superseded journaled value of g.
+function A:KnownStale(g, cur, self_op)
+	local st = GS.Journal:Get()
+	local e = st and type(st.lww) == "table" and st.lww[g]
+	if type(e) ~= "table" or e.v == nil or type(cur) ~= "table" or type(st.log) ~= "table" then return false end
+	if SubsetSame(cur, e.v) and SubsetSame(e.v, cur) then return false end
+	local K = SET_KIND_OF[g]
+	local q = st.q or {}
+	for c, ch in pairs(st.log) do
+		if type(ch) == "table" then
+			for s, op in pairs(ch) do
+				if type(op) == "table" and type(op.x) == "table" and op ~= self_op
+					and (op.k == K or (op.k == "IMPORT" and op.x.ik == K))
+					and q[c .. "\31" .. s] == nil and Before(op, e)
+					and SubsetSame(cur, op.x.d) and SubsetSame(op.x.d, cur) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Heal: re-assert the current winner of g once, after the D-7 jitter, unless g moved meanwhile.
+A.healTok = A.healTok or {}
+function A:ScheduleHeal(g)
+	local PRM = CommDKP.PRM
+	if core.IsOfficer ~= true or (PRM and PRM.routing) or not GS.Journal:Ready() then return end
+	local st = GS.Journal:Get()
+	local e = st and st.lww and st.lww[g]
+	if type(e) ~= "table" then return end
+	local tok = (self.healTok[g] or 0) + 1
+	self.healTok[g] = tok
+	local L0, c0, s0 = e.L, e.c, e.s
+	local lo, hi = C().IMPORT_JITTER_MIN or 8, C().IMPORT_JITTER_MAX or 14
+	C_Timer.After(lo + math.random() * (hi - lo), GS.GM(function()
+		if A.healTok[g] ~= tok then return end
+		local st2 = GS.Journal:Get()
+		local e2 = st2 and st2.lww and st2.lww[g]
+		if not (type(e2) == "table" and e2.L == L0 and e2.c == c0 and e2.s == s0) then return end   -- someone moved g
+		local db = core.DB or {}
+		if g == "modes" then
+			CommDKP.Sync:SendData("CommDKPDKPModes", { db.modes, db.DKPBonus, db.raiders })
+		else
+			CommDKP.Sync:SendData(g == "min" and "CommDKPMinBid" or "CommDKPMaxBid", CommDKP:BuildBidBroadcastData(g))
+		end
+		Trace("gsync: healed %s", g)
+	end))
+end
+
+-- Publish gate. kind = "save" | "broadcast". Returns true, or false, reasonKey, arg.
+local PUB_PEER_WINDOW = 120
+function A:CanPublishSettings(kind)
+	local PRM = CommDKP.PRM
+	if PRM and PRM.routing then return true end
+	local inGuild = IsInGuild and IsInGuild()
+	if kind == "broadcast" and not inGuild then return false, "GSYNC_PUB_NOGUILD" end
+	if not CommDKP:CanManage("settings.edit") then return false, "GSYNC_PUB_NOTOFFICER" end
+	if inGuild and not GS.Journal:Ready() then return false, "GSYNC_PUB_NOTREADY" end
+	if inGuild then
+		local E = GS.Engine
+		local missing = E and E.Missing and E:Missing() or 0
+		if type(missing) == "number" and missing > 0 and E.peers then
+			local now = GetTime()
+			for _, p in pairs(E.peers) do
+				if type(p) == "table" and type(p.at) == "number" and now - p.at <= PUB_PEER_WINDOW then
+					return false, "GSYNC_PUB_CATCHUP", missing
+				end
+			end
+		end
+	end
+	if type(A.applyPending) == "number" and A.applyPending > 0 then
+		return false, "GSYNC_PUB_CATCHUP", A.applyPending
+	end
+	return true
+end
+
+local PUB_FALLBACK = {
+	GSYNC_PUB_NOGUILD = "Guild settings were not sent: you are not in a guild.",
+	GSYNC_PUB_NOTOFFICER = "Guild settings were not sent: only officers can publish guild settings.",
+	GSYNC_PUB_NOTREADY = "Guild settings were not sent: Guild Sync is not ready yet. Try again in a moment.",
+	GSYNC_PUB_CATCHUP = "Guild settings were not sent: Guild Sync is still catching up (%d changes behind). Try again shortly.",
+}
+function CommDKP:CanPublishGuildSettings(kind)
+	if not (GS and A.CanPublishSettings) then return true end
+	local ok, key, arg = A:CanPublishSettings(kind)
+	if ok then return true end
+	local L = core.L
+	local msg = (L and rawget(L, key)) or PUB_FALLBACK[key] or key
+	if arg ~= nil and msg:find("%%d") then msg = msg:format(arg) end
+	self:Print(msg)
+	return false
 end
 
 local function RecordedFail(k, why)
@@ -638,6 +780,11 @@ local function AuthorImport(kind, d, ct, tt, tl, from)
 		end
 		local e = st and st.lww and st.lww[g]
 		local n = 0
+		if A:KnownStale(g, cur) then                  -- AD-68 D-68.5: a stale value must not be re-authored
+			Trace("gsync: dropped stale import %s", kind)
+			A:ScheduleHeal(g)
+			return
+		end
 		if not (type(e) == "table" and e.v ~= nil and SameValue(cur, e.v)) then
 			local op, why = J:Author("IMPORT", "*", { ik = kind, d = cur, ct = ct, tt = tt, from = from })
 			if not op then

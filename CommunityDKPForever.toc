@@ -32,6 +32,7 @@ Modules/PRM/Ops.lua
 Modules/PRM/Trust.lua
 Modules/PRM/Shell.lua
 Modules/PRM/Sync.lua
+Modules/PRM/Compact.lua
 Modules/PRM/Gate.lua
 Modules/UI/Theme.lua
 Modules/UI/Widgets.lua

@@ -74,6 +74,7 @@ local function Accept(req)
 	end
 	if g.oncePerSession then PRM:AckAwardGate(req.ctx.teamId) end
 	if req.spec.automated then Gate.autoAck[req.ctx.teamId] = true end
+	PRM.Ops:InvalidateFold(req.ctx.teamId)               -- AD-64 F1 / D-64.8: the commit writes team.mat directly
 	req.spec.commit()
 end
 
@@ -183,6 +184,7 @@ function ShowNext()
 			Ask(req)
 			if active then return end
 		else
+			PRM.Ops:InvalidateFold(req.ctx.teamId)       -- AD-64 F1
 			req.spec.commit()                            -- nothing left to confirm, so nothing is acknowledged
 		end
 	end
@@ -245,6 +247,7 @@ function CommDKP:GateCommit(spec)
 	end
 	if g.decision == "ALLOW" or (spec.automated and Gate.autoAck[ctx.teamId]) then
 		if not spec.automated then CommDKP:CancelGate(spec.owner, true) end   -- supersedes an unanswered confirmation
+		PRM.Ops:InvalidateFold(ctx.teamId)               -- AD-64 F1 / D-64.8
 		spec.commit()
 		return "done"
 	end

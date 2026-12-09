@@ -153,6 +153,7 @@ function PRM:RouteSet(dbTable, hasTeams, value, teamIndex)
 		return
 	elseif not hasTeams then
 		team.mat[name] = value
+		if self.Ops then self.Ops:InvalidateFold(ctx.teamId) end   -- AD-64 F3 / D-64.8
 	else
 		local idx = TeamIndex(teamIndex)
 		if idx ~= "0" then
@@ -160,6 +161,7 @@ function PRM:RouteSet(dbTable, hasTeams, value, teamIndex)
 			return
 		end
 		team.mat[name]["0"] = value
+		if self.Ops then self.Ops:InvalidateFold(ctx.teamId) end   -- AD-64 F3 / D-64.8
 	end
 end
 

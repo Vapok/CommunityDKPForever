@@ -1774,6 +1774,7 @@ local function ReportNotRecorded(op, why)
 end
 
 local function Record(teamId, m, data)
+	Ops:InvalidateFold(teamId)                            -- AD-64 F2 / D-64.8: the legacy caller already wrote team.mat
 	local team = PRM:ResolveTeam(teamId)
 	local x, why, ops
 	if not team then
@@ -1785,7 +1786,10 @@ local function Record(teamId, m, data)
 		if ran then x, why = built, whyBuild else why = "payload" end
 	end
 	if x then
-		local _, whyAppend, appended = Ops:Append(teamId, m.op, x)
+		legacyAuthoring = true                            -- R-4: never patch an op the legacy path authored
+		local okAppend, _, whyAppend, appended = pcall(Ops.Append, Ops, teamId, m.op, x)
+		legacyAuthoring = false
+		if not okAppend then error(_, 0) end
 		ops, why = appended, whyAppend
 	end
 	if ops then

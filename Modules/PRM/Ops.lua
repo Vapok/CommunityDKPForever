@@ -2695,3 +2695,57 @@ function Ops:AdaptSend(prefix, data, target, targetTeam, prio)
 		PRM.Wire:Send(teamId, "LIVE", d)
 	end
 end
+
+------------------------------------------------
+-- AD-65 §9.1: derived history/loot are not persisted. Logout empties them (O(1) per team); login rebuilds them.
+------------------------------------------------
+function Ops:StripDerivedForLogout()
+	local S = PRM.Store
+	if not S or S.readOnly then return end
+	for _, id in ipairs(S:ListTeamIds()) do
+		if not S.IsReservedKey(id) then
+			local team = S:GetTeam(id)
+			local mat = type(team) == "table" and rawget(team, "mat")       -- raw: never materialize a default table at logout
+			if type(mat) == "table" then
+				if mat.DKPHistory ~= nil then mat.DKPHistory = { ["0"] = {} } end
+				if mat.Loot ~= nil then mat.Loot = { ["0"] = {} } end
+			end
+		end
+	end
+end
+
+-- false while MigratePRM has not run yet (it is deferred after ADDON_LOADED): the caller retries.
+function Ops:HydrateAll()
+	local S = PRM.Store
+	if not S then return true end
+	if type(CommDKP_DB) ~= "table" or type(rawget(CommDKP_DB, "__prm")) ~= "table" then return false end
+	if S.readOnly then return true end
+	local CB = PRM.ContextBar                                -- ContextBar loads after Ops: resolved lazily
+	local active = CB and CB.DefaultTeam and CB:DefaultTeam()
+	if active then self:ScheduleMaterialize(active) end
+	for _, id in ipairs(S:ListTeamIds()) do
+		if id ~= active and not S.IsReservedKey(id) then self:ScheduleMaterialize(id) end
+	end
+	return true
+end
+
+local function HydrateWhenReady(tries)
+	if Ops:HydrateAll() == false and tries < 30 and C_Timer and C_Timer.After then
+		C_Timer.After(1, function() HydrateWhenReady(tries + 1) end)
+	end
+end
+
+if CreateFrame then
+	local lifeFrame = CreateFrame("Frame")
+	lifeFrame:RegisterEvent("PLAYER_LOGIN")
+	lifeFrame:RegisterEvent("PLAYER_LOGOUT")
+	lifeFrame:SetScript("OnEvent", function(_, event)
+		if event == "PLAYER_LOGOUT" then
+			Ops:StripDerivedForLogout()
+		elseif C_Timer and C_Timer.After then
+			C_Timer.After(0, function() HydrateWhenReady(0) end)   -- MigratePRM may still be pending: retry until __prm exists
+		else
+			HydrateWhenReady(0)
+		end
+	end)
+end

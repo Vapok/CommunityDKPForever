@@ -735,14 +735,19 @@ local function Within(at, now, seconds)
 end
 
 -- How far the freshest officer HEADs are ahead of us: missing ops plus missing roles versions.
+local EMPTY = {}                                  -- AD-66 §6.3: never written
+local aheadScratch = {}                           -- wiped at the start of every Shortfall (it never re-enters itself)
+
 local function Shortfall(teamId, team, now)
 	local me = PRM.Store.CanonicalName(CommDKP:GetPlayerName())
-	local ours, ahead, rolesAhead = nil, {}, 0
-	for officer, head in pairs(team.attest or {}) do
+	local ours, rolesAhead = nil, 0
+	local ahead = aheadScratch
+	for k in pairs(ahead) do ahead[k] = nil end
+	for officer, head in pairs(team.attest or EMPTY) do
 		if officer ~= me and type(head) == "table" and Within(head.at, now, HEARD_SECONDS)
 			and PRM.Roles.Allows(PRM.Roles.RoleOf(team, officer), "any.officer") then
-			ours = ours or PRM.Ops:GetVV(teamId)
-			for a, e in pairs(type(head.vv) == "table" and head.vv or {}) do
+			for a, e in pairs(type(head.vv) == "table" and head.vv or EMPTY) do
+				ours = ours or PRM.Ops:GetVV(teamId)      -- lazy: Ops:GetVV returns a copy, skipped when the HEAD lists no author
 				local theirs = type(e) == "table" and type(e.s) == "number" and e.s or 0
 				local diff = theirs - (ours[a] and ours[a].s or 0)
 				if diff > (ahead[a] or 0) then ahead[a] = diff end
@@ -757,23 +762,28 @@ local function Shortfall(teamId, team, now)
 	return missing
 end
 
--- "BEHIND" | "SYNCING" | "OFFLINE" | "CONFIRMED" (strictest first), { missing = N|nil, heardAt = ts|nil }
-function Trust:State(teamId)
+-- AD-66 §6.3 (D-66.7): "BEHIND" | "SYNCING" | "OFFLINE" | "CONFIRMED" (strictest first), missing|nil, heardAt|nil.
+-- No allocation.
+function Trust:StateCode(teamId)
 	local team = PRM:ResolveTeam(teamId)
-	local rt = self._rt[teamId] or {}
-	local info = { heardAt = rt.heard }
-	if not (team and type(team.roles) == "table") then return "OFFLINE", info end
+	local rt = self._rt[teamId] or EMPTY
+	if not (team and type(team.roles) == "table") then return "OFFLINE", nil, rt.heard end
 	local now = GetServerTime()
 	local missing = Shortfall(teamId, team, now)
-	if missing > 0 then
-		info.missing = missing
-		return "BEHIND", info
-	end
+	if missing > 0 then return "BEHIND", missing, rt.heard end
 	if Within(rt.lastNeed, now, SYNC_SECONDS) or Within(rt.lastMore, now, SYNC_SECONDS) or PRM.Ops:IsPending(teamId) then
-		return "SYNCING", info
+		return "SYNCING", nil, rt.heard
 	end
-	if not Within(rt.heard, now, HEARD_SECONDS) then return "OFFLINE", info end
-	return "CONFIRMED", info
+	if not Within(rt.heard, now, HEARD_SECONDS) then return "OFFLINE", nil, rt.heard end
+	return "CONFIRMED", nil, rt.heard
+end
+
+-- "BEHIND" | "SYNCING" | "OFFLINE" | "CONFIRMED" (strictest first), { missing = N|nil, heardAt = ts|nil }
+function Trust:State(teamId)
+	local state, missing, heard = self:StateCode(teamId)
+	local info = { heardAt = heard }
+	if state == "BEHIND" then info.missing = missing end
+	return state, info
 end
 
 ------------------------------------------------

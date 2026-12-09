@@ -417,13 +417,13 @@ local function Handle(prefix, msg, dist, sender)
 		return
 	end
 
-	if CommDKP:IsLootAnnouncer(sender) ~= true then return end                       -- ML/leader only (BR-44.16)
+	if CommDKP:IsLootAnnouncer(sender) ~= true then return end                       -- current Master Looter only (BR-44.16, AD-67 BR-62.4)
 	local items = {}
 	for i, link in ipairs(t.i) do
 		local _, pIcon, _, key = ParseLinkInfo(link)
 		items[i] = { link = link, itemKey = key or link:match("|Hitem:(%d+)"), icon = pIcon or LD.FALLBACK_ICON, quality = QualityFromLink(link) }
 	end
-	local section = Model.AddSection(session, { key = t.k, name = t.n, announcer = sender, kind = t.a, items = items, cid = t.x, src = t.s }, Now())
+	local section = Model.AddSection(session, { key = t.k, name = t.n, announcer = sender, kind = "ML", items = items, cid = t.x, src = t.s }, Now())   -- AD-67: trust proved the sender is the current ML; legacy RL/PL labels are not shown
 	if not section then return end
 	Filter.Expect(sender, Model.BuildChatLines(t.h, t.i))
 	RequestShow()

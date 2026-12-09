@@ -120,19 +120,13 @@ function CommDKP:GetMasterLooterUnit(inRaid)
 	return (partyID == 0 and "player" or "party" .. partyID), source
 end
 
--- Announcer = Master Looter, else group leader (BR-44.1, Q-44.1). kind: "ML" | "RL" | "PL". nil outside a group.
+-- AD-67 (CDKP-062, amends AD-48 §2 / Q-44.1): announcer = the Master Looter ONLY. Returns unit, "ML", or nil
+-- outside a group, under any other loot method (Group / NBG / FFA / Round Robin / Personal), or when the ML
+-- unit cannot be resolved (API error, Secret Value, nil party/raid index). No group-leader fallback.
 function CommDKP:GetLootAnnouncerUnit()
 	if not IsInGroup() then return nil end
-	local inRaid = IsInRaid()
-	local ml = CommDKP:GetMasterLooterUnit(inRaid)
+	local ml = CommDKP:GetMasterLooterUnit(IsInRaid())
 	if ml then return ml, "ML" end
-	local units = {}
-	if inRaid then for i = 1, (GetNumGroupMembers() or 0) do units[#units + 1] = "raid" .. i end
-	else units = { "player", "party1", "party2", "party3", "party4" } end
-	for _, u in ipairs(units) do
-		local ok, v = pcall(UnitIsGroupLeader, u)
-		if ok and not IsSecret(v) and v == true then return u, inRaid and "RL" or "PL" end
-	end
 	return nil
 end
 

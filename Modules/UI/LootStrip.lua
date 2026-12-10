@@ -209,9 +209,10 @@ end
 ------------------------------------------------
 -- Paint one instance (§2.5)
 ------------------------------------------------
-local function PaintInstance(inst, f, mode, geom, stale)
+local function PaintInstance(inst, f, mode, geom, stale, waiting)
 	local strip = inst.strip
 	local modes = core.DB and core.DB.modes
+	if waiting then modes = nil end                  -- O-65.4: no team settings yet: "waiting for settings"
 	local canEdit = CommDKP:CanManage("settings.edit") == true
 	stale = stale == true
 
@@ -272,9 +273,11 @@ local function TeamsStale(teamId)
 	return LS.IsStale("team", state, peers)
 end
 
-local function TextW(fs)
-	local w = fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()
-	return w or 0
+local function TeamsWaiting(teamId)
+	local T = PRM.Trust
+	if not (T and T.IsWaiting) then return false end
+	local ok, waiting = pcall(T.IsWaiting, T, teamId)
+	return ok and waiting == true
 end
 
 local function PaintTeams(f)
@@ -301,10 +304,14 @@ local function PaintTeams(f)
 		return LS.TeamsGeometry({
 			winW = win:GetWidth(), pickerW = bar.Picker:GetWidth(), badgeW = bar.Badge:GetWidth(),
 			pipShown = bar.Pip:IsShown(),
-			pipLabelW = bar.PipLabel:IsShown() and TextW(bar.PipLabel) or nil,
+			pipLabelW = bar.PipLabel:IsShown() and CB.PIP_LABEL_W or nil,
+			syncW = bar.SyncNow:IsShown() and bar.SyncNow:GetWidth() or nil,
+			syncGap = bar.PipLabel:IsShown() and 10 or 6,
 			trayDot = tray,
 		})
-	end, TeamsStale(teamId))
+	end, TeamsStale(teamId), TeamsWaiting(teamId))
+	-- AD-70 §8.3: the result text gets only the room the strip left over
+	if t.stripRight then CB:FitSyncResult(t.stripRight - (t.strip:IsShown() and t.strip:GetWidth() or 0)) end
 end
 
 function LS:Paint()

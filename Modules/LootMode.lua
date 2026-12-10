@@ -144,7 +144,7 @@ function LS.GuildGeometry(winW)
 	return stripRight, leftLimit, stripRight - (leftLimit + LS.GAP)
 end
 
--- Teams: o = { winW, pickerW, badgeW, pipShown, pipLabelW (nil = hidden), trayDot }
+-- Teams: o = { winW, pickerW, badgeW, pipShown, pipLabelW (nil = hidden), trayDot, syncW (nil = no Sync Now), syncGap }
 function LS.TeamsGeometry(o)
 	local stripRight = o.winW - 4 - 12 - (o.trayDot and 18 or 0)
 	local x = 4 + 52 + o.pickerW                                   -- picker right
@@ -153,6 +153,7 @@ function LS.TeamsGeometry(o)
 		x = x + 14 + 16                                            -- pip right
 		if o.pipLabelW then x = x + 6 + math.ceil(o.pipLabelW) end -- label right
 	end
+	if o.syncW then x = x + (o.syncGap or 0) + o.syncW end         -- Sync Now right (AD-70 §8.4)
 	local leftLimit = x                                            -- raw right edge of the left cluster (no gap)
 	return stripRight, leftLimit, stripRight - (leftLimit + LS.GAP)
 end

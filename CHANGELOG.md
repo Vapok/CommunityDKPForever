@@ -3,6 +3,19 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v2.0.0-alpha.3] - 2026-12-09
+
+> **Experimental Alpha build.** Brings the Options & Looting Modes live typing and Broadcast Values fix to 2.0.0. Reminder: v1.X and older will not sync with v2.0.0-alpha.3.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Fixed
+
+- **Options & Looting Modes:** Typing in any Options box (Minimum Bid, Maximum Bid, Award Values, Bid Timer) or Looting Modes box now turns on **Save DKP Settings** / **Save** right away, without pressing Enter or Tab.
+- **Broadcasting:** Clicking **Broadcast Values (Min and Max)** or **Broadcast Settings** with unsaved edits now opens a **Save and Broadcast** / **Cancel** popup that saves and sends your edits in one step. **Cancel** or Escape keeps your edits pending and sends nothing. With nothing unsaved, the popup is still **Yes** / **No**.
+- **Guild Mode:** Includes all of the v2.0.0-alpha.2 sync fixes.
+
+---
+
 ## [v2.0.0-alpha.2] - 2026-12-09
 
 > **Experimental Alpha build.** Fixes the Guild Mode Broadcast Values & settings sync issue from v2.0.0-alpha.1. Reminder: v1.X and older will not sync with v2.0.0-alpha.2, and Community Teams data saved on 2.0.0 is read-only on v1.X and older.

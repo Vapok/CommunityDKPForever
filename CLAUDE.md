@@ -10,11 +10,15 @@ Addon-specific domain rules and architecture invariants for **CommunityDKP Forev
 - **In-Game Self-Test**: `/dkp test` (or `/commdkp test`; there is no `/cdkp`). Guild-Leader-only, not listed in `/dkp help` (`Modules/SelfTest.lua`).
 - **Icon Texture**: `Interface\AddOns\CommunityDKPForever\Media\Textures\cdkp-medallion`
 
+## Branch & Version Policy (effective 2026-12-10)
+- **`v1` (`release/v1.2.1`, currently `v1.2.2`)**: **Feature-locked.** Bug fixes only, to keep `v1` working. Reject or route any new feature request to `v2`.
+- **`v2` (`main`, currently `v2.0.0-alpha.4`)**: Active development line for all new features (`CDKP-###`). Evaluate every `v1` bug fix for forward-port to `main`.
+
 ## Tickets & Specs Locations
 - **Open work**: new tickets go in `../Harness/projects/CommunityDKPForever/tickets/backlog.md` (ticket index: `../Harness/projects/CommunityDKPForever/tickets/INDEX.md`).
-- **Shipped tickets**: `../Harness/projects/CommunityDKPForever/tickets/archive/v1_0_0_backlog.md` and `../Harness/projects/CommunityDKPForever/tickets/archive/v1_1_0_backlog.md` (the full pre-split snapshot is `../Harness/projects/CommunityDKPForever/tickets/archive/INDEX_v1_1_0_snapshot.md`).
+- **Shipped tickets**: `../Harness/projects/CommunityDKPForever/tickets/archive/` (`v1_0_0_backlog.md`, `v1_1_0_backlog.md`, `v1_1_1_backlog.md`, `v1_2_0_backlog.md`, `v1_2_1_backlog.md`, `v1_2_2_backlog.md`, `v2_0_0_alpha1_backlog.md`; the full pre-split snapshot is `../Harness/projects/CommunityDKPForever/tickets/archive/INDEX_v1_1_0_snapshot.md`).
 - **Active specs**: `../Harness/projects/CommunityDKPForever/specs/` (index: `../Harness/projects/CommunityDKPForever/specs/INDEX.md`).
-- **Shipped specs**: `../Harness/projects/CommunityDKPForever/specs/archive/v1_0_0/` and `../Harness/projects/CommunityDKPForever/specs/archive/v1_1_0/`.
+- **Shipped specs**: `../Harness/projects/CommunityDKPForever/specs/archive/` (`v1_0_0/`, `v1_1_0/`, `v1_1_1/`, `v1_2_0/`, `v1_2_1/`, `v1_2_2/`, `v2_0_0_alpha/`).
 
 ## Module Map
 Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, and the order matters (see each file header). Libraries load via `embeds.xml`.

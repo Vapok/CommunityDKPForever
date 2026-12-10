@@ -31,9 +31,12 @@ Wire.KINDS = {                                              -- k -> prefix it ma
 	BATCH = P.SYNC, ROLES = P.SYNC, CP = P.SYNC,
 	LIVE = P.RAID,
 	JOINREQ = P.CTL, JOINOK = P.CTL,                        -- AD-41 §5.1: join by code
+	PULL = P.CTL, PULLR = P.CTL, HB = P.CTL,                -- AD-70: member pull, heartbeat
 }
 Wire.TEAMLESS = { JOINREQ = true }                          -- may be built without a local team record
-Wire.DROP_IN_LOCKDOWN = { PRES = true, HEAD = true, NEED = true, BATCH = true }   -- AC-32.6
+Wire.DROP_IN_LOCKDOWN = { PRES = true, HEAD = true, NEED = true, BATCH = true,    -- AC-32.6
+	PULL = true, PULLR = true, HB = true }
+Wire.FRAMED_CTL = { PULL = true, PULLR = true, JOINOK = true }   -- AD-70 §3.8: framed when over MAX_CTL
 Wire.MAX_PAGE = 2400          -- BR-32.12: one encoded BATCH/ROLES page
 Wire.MAX_OP = 2000            -- one op, encoded standalone
 Wire.MAX_CTL = 254            -- HEAD/NEED should stay single-chunk
@@ -235,7 +238,9 @@ function Wire.SystemFilter(_, _, msg)
 	local name = msg:match(pattern)
 	name = name and PRM.Store.CanonicalName(name)
 	if not name then return false end
-	return whispered[name:lower()] ~= nil
+	if whispered[name:lower()] == nil then return false end
+	if Wire.onOffline then pcall(Wire.onOffline, name) end    -- AD-70 §3.8: told the canonical name of a hidden line
+	return true
 end
 
 -- Idempotent.
@@ -263,8 +268,8 @@ end
 ------------------------------------------------
 -- AD-38 §4.5: send path
 ------------------------------------------------
--- ok, reason: "sent"|"deferred"|"dropped_lockdown"|"no_gate"|"no_channel"|"not_full_name"|"too_large"|
--- "bad_kind"|"readonly"|"encode"
+-- ok, reason: "sent"|"deferred"|"framed"|"dropped_lockdown"|"no_gate"|"no_channel"|"not_full_name"|"too_large"|
+-- "bad_kind"|"readonly"|"encode" (a framed send can also return "busy", see Frames:SendOne)
 function Wire:Send(teamId, k, d, dist, target)
 	if PRM.Store.readOnly then return false, "readonly" end
 	local prefix = k ~= nil and Wire.KINDS[k] or nil
@@ -291,11 +296,27 @@ function Wire:Send(teamId, k, d, dist, target)
 		return false, "too_large"
 	end
 	if SHORT[k] and #text > Wire.MAX_CTL then PRM:Trace("wire: %s is multi-chunk (%d)", k, #text) end
+	if dist == "WHISPER" and Wire.FRAMED_CTL[k] and #text > Wire.MAX_CTL
+		and PRM.Frames and (k == "PULL" or PRM.Frames:IsCapable(target)) then   -- AD-70 §3.8 / D-70.3
+		self:NoteWhisper(target)
+		return PRM.Frames:SendOne(prefix, target, text, Wire.PRIO[prefix])
+	end
 	if dist == "WHISPER" then self:NoteWhisper(target) end
 	local prio = Wire.PRIO[prefix]
 	CommDKP.Sync:SendCommMessage(prefix, text, dist, target, prio)
 	if Wire.SendHook then Wire.SendHook(prefix, text, dist, target, prio) end
 	return true, restricted and "deferred" or "sent"
+end
+
+-- AD-70 §3.8: the encoded text of one message, not sent (framed page producer).
+-- text, or nil with "bad_kind"|"encode"|"too_large"
+function Wire:EncodeFor(teamId, k, d)
+	if not (k ~= nil and Wire.KINDS[k]) then return nil, "bad_kind" end
+	local env = self:BuildEnvelope(teamId, k, d)
+	local text = env and self:Encode(env)
+	if not text then return nil, "encode" end
+	if PAGED[k] and #text > Wire.MAX_PAGE then return nil, "too_large" end
+	return text
 end
 
 ------------------------------------------------
@@ -308,6 +329,7 @@ function Wire:OnReceive(prefix, msg, dist, sender)
 		return
 	end
 	if type(msg) ~= "string" or #msg > MAX_INBOUND or not (dist and Wire.GROUP_DIST[dist]) then return end
+	if dist == "WHISPER" and msg:byte(1) == 126 and PRM.Frames and PRM.Frames:OnRaw(prefix, msg, sender) then return end
 	if PRM.Shell and PRM.Shell.OnReceive then
 		PRM.Shell:OnReceive(prefix, msg, dist, sender)
 	else

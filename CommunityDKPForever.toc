@@ -27,6 +27,7 @@ Modules/PRM/Store.lua
 Modules/PRM/Roles.lua
 Modules/PRM/Hash.lua
 Modules/PRM/Wire.lua
+Modules/PRM/Frames.lua
 Modules/PRM/Ops.lua
 Modules/PRM/Trust.lua
 Modules/PRM/Shell.lua

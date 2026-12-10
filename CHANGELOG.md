@@ -3,6 +3,32 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v2.0.0-alpha.4] - 2026-12-10
+
+> **Experimental Alpha build.** Brings the Community Teams sync fixes to 2.0.0. Reminder: v1.X and older will not sync with v2.0.0-alpha.4.
+> Officers: update before your members. Members already stuck on an empty team recover by grouping once with an officer, or automatically once both of you run this version.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Added
+
+- **Community Teams:** Team data now arrives in small whispers with acknowledgments. Any piece that gets lost is sent again, so a large transfer can't land half-finished.
+- **Community Teams:** If you aren't grouped with an officer, you can pull your team's data from an online officer by whisper. This happens on login, when you switch teams, when an officer comes online, and when you press **Sync Now**.
+- **Community Teams:** Officers and members in the same group exchange a regular check-in, so the Context Bar shows who is up to date while you play together.
+- **Community Teams:** A **Sync Now** button asks an online officer for any team data you're missing.
+- **Community Teams:** A **Waiting for team data** panel shows your team roster while your data is on its way.
+- **Guild Mode:** A **Waiting for settings** strip shows when your guild's settings haven't arrived yet. Its tooltip says so.
+
+### Changed
+
+- **Community Teams:** The Context Bar status light now has five states. Hover over it to see what the current state means and what to do next.
+- **Community Teams:** Team history is sent in compacted pages, and team numbers wait until a team's data has finished rebuilding, so you won't see half-loaded totals.
+
+### Fixed
+
+- **Community Teams:** Officers re-check team membership against the roster after every roster change. A player removed from a team no longer receives its data, and a newly added player is recognized right away, without a `/reload`.
+
+---
+
 ## [v2.0.0-alpha.3] - 2026-12-09
 
 > **Experimental Alpha build.** Brings the Options & Looting Modes live typing and Broadcast Values fix to 2.0.0. Reminder: v1.X and older will not sync with v2.0.0-alpha.3.

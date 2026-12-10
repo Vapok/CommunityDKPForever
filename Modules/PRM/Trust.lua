@@ -671,7 +671,8 @@ end
 ------------------------------------------------
 -- AD-38 §8.5: trust states
 ------------------------------------------------
-Trust._rt = Trust._rt or {}          -- [teamId] = { heard, lastNeed, lastMore, lastHead } server times, session only
+-- [teamId] = { heard, heardBy, lastNeed, lastMore, lastHead, lastFrame } server times, awaitFull; session only
+Trust._rt = Trust._rt or {}
 
 function Trust:Runtime(teamId)
 	local rt = self._rt[teamId]
@@ -748,12 +749,49 @@ function Trust:MayRelayRoles(team, name)
 	return PRM.Roles.Allows(PRM.Roles.RoleOf(team, name), "any.officer") and not self:IsFormerCreator(team, name)
 end
 
+local function RosterBucket(team)
+	local tables = type(team.mat) == "table" and team.mat.DKPTable
+	local bucket = type(tables) == "table" and tables["0"]
+	return type(bucket) == "table" and bucket or nil
+end
+
+local rosterNames = setmetatable({}, { __mode = "k" })    -- [bucket] = { [player] = true }; a rebuild swaps buckets
+
+-- AD-70 §7.3: a current officer, or a player on the roster.
+function Trust:IsVerifiedMember(team, name)
+	if self:IsOfficerNow(team, name) then return true end
+	local c = PRM.Store.CanonicalName(name)
+	local bucket = c and type(team) == "table" and RosterBucket(team)
+	if not bucket then return false end
+	local names = rosterNames[bucket]
+	if not names then
+		names = {}
+		for _, row in pairs(bucket) do
+			if type(row) == "table" and type(row.player) == "string" then names[row.player] = true end
+		end
+		rosterNames[bucket] = names
+	end
+	return names[c] == true
+end
+
+-- AD-70 §7.3: the Creator and officers other than me.
+function Trust:OtherOfficers(team, me)
+	local out = {}
+	local creator = team.roles.creator
+	if creator ~= me then out[#out + 1] = creator end
+	for name in pairs(team.roles.officers) do
+		if name ~= me and name ~= creator then out[#out + 1] = name end
+	end
+	return out
+end
+
 -- A valid message for this team arrived from another member.
 function Trust:NoteHeard(teamId, name)
 	local c = PRM.Store.CanonicalName(name)
 	if not c or c == PRM.Store.CanonicalName(CommDKP:GetPlayerName()) then return end
 	self:Runtime(teamId).heard = GetServerTime()
 	local rt = self:Runtime(teamId); rt.peers = rt.peers or {}; rt.peers[c] = true   -- AD-47 §2.8: session-only
+	rt.heardBy = rt.heardBy or {}; rt.heardBy[c] = rt.heard                           -- AD-70 §7.1
 end
 
 -- AD-47 (O-3): distinct OTHER members this client knows for the team: officers with a stored HEAD attestation
@@ -816,6 +854,90 @@ function Trust:OnDirectHead(team, from, vv, rv)
 end
 
 ------------------------------------------------
+-- AD-70 §7: display states (paint path only; the award gate reads Trust:State, which knows none of these)
+------------------------------------------------
+local function ActiveMember(teamId)
+	local key = PRM.Store:GetMyCharKey()
+	local entry = key and PRM.Store:GetCharEntry(key)
+	local membership = entry and entry.member and entry.member[teamId]
+	return membership ~= nil and membership.state == "active"
+end
+
+local function HasPlayerRow(bucket)
+	for _, row in pairs(bucket or {}) do
+		if type(row) == "table" and type(row.player) == "string" then return true end
+	end
+	return false
+end
+
+-- Ends the wait for a first full copy: only with a roster, a fresh officer attestation and nothing missing, so one
+-- live op is not enough (D-70.8). false while the team still waits.
+function Trust:ClearAwaitFull(teamId)
+	local rt = self:Runtime(teamId)
+	if not rt.awaitFull then return true end
+	local team = PRM:ResolveTeam(teamId)
+	if not (team and type(team.roles) == "table") then return false end
+	local now = GetServerTime()
+	if not (HasPlayerRow(RosterBucket(team)) and Within(rt.lastHead, now, HEARD_SECONDS)
+		and Shortfall(teamId, team, now) == 0) then
+		return false
+	end
+	rt.awaitFull = nil
+	return true
+end
+
+-- Am I a member still without the team's data?
+function Trust:IsWaiting(teamId)
+	local team = PRM:ResolveTeam(teamId)
+	if not (team and type(team.roles) == "table" and type(team.meta) == "table") then return false end
+	if team.meta.state ~= "active" or not ActiveMember(teamId)
+		or team.roles.creator == PRM.Store.CanonicalName(CommDKP:GetPlayerName()) then
+		return false
+	end
+	if not HasPlayerRow(RosterBucket(team)) then
+		self:Runtime(teamId).awaitFull = true
+		return true
+	end
+	return not self:ClearAwaitFull(teamId)
+end
+
+local function Transferring(teamId, rt, now)
+	if Within(rt.lastNeed, now, SYNC_SECONDS) or Within(rt.lastMore, now, SYNC_SECONDS)
+		or Within(rt.lastFrame, now, SYNC_SECONDS) or PRM.Ops:IsPending(teamId) then
+		return true
+	end
+	return PRM.Pull ~= nil and PRM.Pull.IsActive ~= nil and PRM.Pull:IsActive(teamId) == true
+end
+
+-- "SYNCING" > "WAITING" > "BEHIND" > "CONFIRMED" > "OFFLINE", { missing = N|nil, officer = bool, waiting = bool }
+function Trust:DisplayState(teamId)
+	local team = PRM:ResolveTeam(teamId)
+	local info = { officer = false, waiting = false }
+	if not (team and type(team.roles) == "table") then return "OFFLINE", info end
+	local rt = self:Runtime(teamId)
+	local now = GetServerTime()
+	local me = PRM.Store.CanonicalName(CommDKP:GetPlayerName())
+	local missing = Shortfall(teamId, team, now)
+	if missing > 0 then info.missing = missing end
+	info.officer = self:IsOfficerNow(team, me)
+	info.waiting = self:IsWaiting(teamId)
+
+	if Transferring(teamId, rt, now) then return "SYNCING", info end
+	if info.waiting then return "WAITING", info end
+	if missing > 0 then return "BEHIND", info end
+	if info.officer then
+		for name, at in pairs(rt.heardBy or {}) do
+			if name ~= me and Within(at, now, HEARD_SECONDS) and self:IsVerifiedMember(team, name) then
+				return "CONFIRMED", info
+			end
+		end
+	elseif Within(rt.lastHead, now, HEARD_SECONDS) then
+		return "CONFIRMED", info
+	end
+	return "OFFLINE", info
+end
+
+------------------------------------------------
 -- AD-38 §8.6: award gate
 ------------------------------------------------
 local acked = {}                     -- [teamId] = true: "offline" confirmed for this raid session
@@ -829,11 +951,7 @@ local function Gate(decision, reason, once, missing)
 end
 
 local function HasOtherOfficer(team, me)
-	if team.roles.creator ~= me then return true end
-	for name in pairs(team.roles.officers) do
-		if name ~= me then return true end
-	end
-	return false
+	return #Trust:OtherOfficers(team, me) > 0
 end
 
 -- May this action go ahead in ctx (nil: the execution context)? { decision = "ALLOW"|"CONFIRM"|"BLOCK", reason,

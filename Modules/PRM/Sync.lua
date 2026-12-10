@@ -3,6 +3,8 @@
 	Officers announce what they hold (HEAD), a member who is behind asks (NEED) unless someone else just asked for
 	at least as much, and one officer answers with paged BATCHes that the whole group overhears. Officers also write
 	CHECKPOINTs, which every client compares with its own fold.
+	CDKP-065 (AD-70): officers serve a member's whispered PULL and the join push over PRM.Frames, and the group
+	keeps a two-way heartbeat (HEAD from officers, HB from members).
 	Adds its kinds to PRM.Shell.HANDLERS at load time. Loads before comm.lua: CommDKP's messaging functions are
 	only referenced at call time. All state here is session only, apart from team.cpOk.
 --]]
@@ -37,6 +39,13 @@ local MAX_PUSH_QUEUE = 5
 local PUSH_HOLD = 5                -- a push waits out a messaging lockdown, looking again this often
 local MAX_INT = 4503599627370496   -- 2^52
 local RH_LENGTH = 8                -- enough of the roles tip hash to tell two branches apart, and keeps HEAD short
+local PULL_REPEAT = 30             -- the same PULL again within this gets the same reply
+local PULL_TRIES = 10              -- looks at rebuilding tables before a PULL is given up
+local HB_TICK = 15
+local HB_INTERVAL = 240
+local HB_JITTER = 30
+local CATCHUP_MIN, CATCHUP_MAX = 2, 6
+local KEY_WAIT, KEY_TRIES = 3, 30  -- login: the character key may not be readable yet
 local BUCKET = "0"
 
 local function IsSecret(v)
@@ -58,7 +67,8 @@ end
 ------------------------------------------------
 -- Session state and timers
 ------------------------------------------------
--- [teamId] = { head, lastHead, peers, need, window, served, transfer, pushQueue, pushed, lastCheckpoint }
+-- [teamId] = { head, lastHead, peers, need, window, served, transfer, pushQueue, pushed, lastCheckpoint,
+--              pulls, pulled, lastSent, hbJitter, catchUp }
 Engine._teams = Engine._teams or {}
 
 local function State(teamId)
@@ -260,6 +270,7 @@ FireNeed = function(teamId)
 		st.need = nil
 		return
 	end
+	st.lastSent = GetTime()
 	PRM.Trust:Runtime(teamId).lastNeed = GetServerTime()
 	AwaitPages(teamId, need, PAGE_WAIT)
 end
@@ -342,6 +353,25 @@ local function EndTransfer(teamId, completed)
 	NextPush(teamId)
 end
 
+-- The transfer's next page: kind, the list it comes from, its first index there, and its data for n items.
+local function PageOf(t)
+	local kind, list, first = "ROLES", t.rops, t.nextRop
+	if first > #list then kind, list, first = "BATCH", t.ops, t.nextOp end
+	local function Data(n)
+		if kind == "ROLES" then return { chain = Slice(list, first, n) } end
+		return { ops = Slice(list, first, n), more = first + n - 1 < #list, pg = t.pg, id = t.id }
+	end
+	return kind, list, first, Data
+end
+
+local function Taken(t, kind, first, n)
+	if kind == "ROLES" then
+		t.nextRop = first + n
+	else
+		t.nextOp, t.pg = first + n, t.pg + 1
+	end
+end
+
 -- A transfer is the group's (the answer to NEEDs) or, with t.target set, a push to one player by whisper.
 SendPage = function(teamId)
 	local st = State(teamId)
@@ -354,12 +384,7 @@ SendPage = function(teamId)
 		return
 	end
 	local dist = t.target and "WHISPER" or nil
-	local kind, list, first = "ROLES", t.rops, t.nextRop
-	if first > #list then kind, list, first = "BATCH", t.ops, t.nextOp end
-	local function Data(n)
-		if kind == "ROLES" then return { chain = Slice(list, first, n) } end
-		return { ops = Slice(list, first, n), more = first + n - 1 < #list, pg = t.pg, id = t.id }
-	end
+	local kind, list, first, Data = PageOf(t)
 	local n, size = FitPage(teamId, kind, list, first, Data)
 	local ok, why = PRM.Wire:Send(teamId, kind, Data(n), dist, t.target)
 	while not ok and why == "too_large" and n > 1 do
@@ -369,11 +394,7 @@ SendPage = function(teamId)
 	if not ok and why ~= "too_large" then                    -- a single oversized item is skipped, not retried
 		return EndTransfer(teamId)
 	end
-	if kind == "ROLES" then
-		t.nextRop = first + n
-	else
-		t.nextOp, t.pg = first + n, t.pg + 1
-	end
+	Taken(t, kind, first, n)
 	if t.nextRop <= #t.rops or t.nextOp <= #t.ops then
 		Arm(t, ceil((size + SIZE_SLACK) / REFILL_BYTES), function() SendPage(teamId) end)
 	else
@@ -398,21 +419,66 @@ local function NewTransfer(st, rops, ops, target)
 end
 
 ------------------------------------------------
+-- AD-70 §4.3: framed transfer to one capable player
+------------------------------------------------
+-- PRM.Frames asks for one encoded page at a time and paces them itself. nil ends the stream.
+local function NextPage(teamId, t)
+	if not IAmOfficer(teamId) then return nil, "abort" end
+	while true do
+		local kind, list, first, Data = PageOf(t)
+		if first > #list then return nil end
+		local n = FitPage(teamId, kind, list, first, Data)
+		local text, why = PRM.Wire:EncodeFor(teamId, kind, Data(n))
+		while not text and why == "too_large" and n > 1 do
+			n = n - 1
+			text, why = PRM.Wire:EncodeFor(teamId, kind, Data(n))
+		end
+		if not text and why ~= "too_large" then return nil, "abort" end
+		Taken(t, kind, first, n)                                 -- a single oversized item is skipped, not retried
+		if text then return text end
+	end
+end
+
+local function OpenStream(teamId, t)
+	local stream, why = PRM.Frames:Open(PRM.Wire.PREFIXES.SYNC, t.target,
+		function() return NextPage(teamId, t) end,
+		{ prio = "BULK", onDone = function(ok)
+			if State(teamId).transfer == t then EndTransfer(teamId, ok) end
+		end })
+	if stream then
+		t.stream = stream
+		return
+	end
+	-- no free send slot: this transfer ends unsent. NextPush (our caller, if any is queued) goes on to the next.
+	PRM:Trace("sync: framed transfer not started (%s)", tostring(why))
+	State(teamId).transfer = nil
+end
+
+------------------------------------------------
 -- AD-41 §2.4: whisper push to a joiner
 ------------------------------------------------
--- What is sent is read when the push starts, not when it was queued.
-StartPush = function(teamId, target)
+-- entry = { target, vv, fromRv, framed }. What is sent is read when the push starts, not when it was queued.
+StartPush = function(teamId, entry)
 	local team = PRM:ResolveTeam(teamId)
 	if not (team and IAmOfficer(teamId)) then return end
-	local rops, ops = RolePages(team, 2), PRM.Ops:Missing(teamId, {})
+	local rops, ops = RolePages(team, entry.fromRv or 2), PRM.Ops:Missing(teamId, entry.vv or {})
 	if #rops == 0 and #ops == 0 then return end
 	local st = State(teamId)
-	st.transfer = NewTransfer(st, rops, ops, target)
-	SendPage(teamId)
+	local t = NewTransfer(st, rops, ops, entry.target)
+	st.transfer = t
+	if entry.framed then OpenStream(teamId, t) else SendPage(teamId) end
+end
+
+local function QueuedFor(st, name)
+	for _, entry in ipairs(st.pushQueue or {}) do
+		if entry.target == name then return true end
+	end
+	return false
 end
 
 -- Sends the roles chain (ROLES pages from rv 2, unless I am a former Creator) then every op I hold (BATCH pages) to
--- one player by WHISPER, with the normal pager and pacing. Officers only.
+-- one player by WHISPER. Framed (PRM.Frames) if the target announced the capability, else the normal pager and
+-- pacing (D-70.3). Officers only.
 -- ok, why: "sent" | "queued" | "not_officer" | "throttled" | "bad_target"
 function Engine:Push(teamId, target)
 	if not IAmOfficer(teamId) then return false, "not_officer" end
@@ -424,18 +490,18 @@ function Engine:Push(teamId, target)
 	st.pushed = st.pushed or {}
 	st.pushQueue = st.pushQueue or {}
 	if st.pushed[name] and now - st.pushed[name] < PUSH_COOLDOWN then return false, "throttled" end
-	for _, queued in ipairs(st.pushQueue) do
-		if queued == name then return false, "throttled" end     -- still waiting for its turn
-	end
+	if QueuedFor(st, name) then return false, "throttled" end    -- still waiting for its turn
+	local entry = { target = name, vv = {}, fromRv = 2,
+		framed = PRM.Frames ~= nil and PRM.Frames:IsCapable(name) }
 	if st.transfer then
 		if #st.pushQueue >= MAX_PUSH_QUEUE then return false, "throttled" end
 		st.pushed[name] = now
-		st.pushQueue[#st.pushQueue + 1] = name
+		st.pushQueue[#st.pushQueue + 1] = entry
 		return true, "queued"
 	end
 	st.pushed[name] = now
 	local held = CommDKP:IsMessagingRestricted()
-	StartPush(teamId, name)                                      -- in a lockdown it waits before the first page
+	StartPush(teamId, entry)                                     -- in a lockdown it waits before the first page
 	return true, held and "queued" or "sent"
 end
 
@@ -730,6 +796,167 @@ HANDLERS.CP = function(team, env, from, dist)
 end
 
 ------------------------------------------------
+-- AD-70 §4.2: PULL (a member asks me by whisper)
+------------------------------------------------
+-- The PULLR table sent, or nil if the send was refused.
+local function Reply(teamId, team, from, r, status)
+	local d = { r = r, fc = PRM.Frames.VERSION, st = status }
+	if status ~= "busy" then
+		d.vv, d.rh = PRM.Ops:GetVV(teamId), RolesHash(team, team.roles.rv)
+	end
+	if not PRM.Wire:Send(teamId, "PULLR", d, "WHISPER", from) then return nil end
+	return d
+end
+
+-- No reply at all to a non-member: nothing confirms the team exists (AC-8).
+local function AnswerPull(teamId, from, env)
+	local team = PRM:ResolveTeam(teamId)
+	if not (team and IAmOfficer(teamId)) then return false end
+	if not PRM.Trust:IsVerifiedMember(team, from) then
+		PRM:Trace("sync: pull from a non-member dropped")
+		return false
+	end
+	local d = env.d
+	PRM.Trust:NoteHeard(teamId, from)
+	if IsInt(d.fc) and d.fc >= 1 then PRM.Frames:NoteCap(from, d.fc) end
+	if not PRM.Frames:IsCapable(from) then return false end       -- AC-13: nothing framed without the capability
+	if CommDKP:IsMessagingRestricted() then return true end      -- the member moves on
+
+	local st = State(teamId)
+	local now = GetTime()
+	local r = d.r
+	st.pulled = st.pulled or {}
+	st.pushQueue = st.pushQueue or {}
+	local last = st.pulled[from]
+	if last and last.d.r == r and now - last.at < PULL_REPEAT then
+		PRM.Wire:Send(teamId, "PULLR", last.d, "WHISPER", from)
+		return true
+	end
+	local function Answer(status)
+		local sent = Reply(teamId, team, from, r, status)
+		if sent then st.pulled[from] = { at = now, d = sent } end
+		return sent ~= nil
+	end
+
+	local running = st.transfer ~= nil and st.transfer.target == from
+	if running or QueuedFor(st, from) then
+		Answer(running and "go" or "queued")
+		return true
+	end
+	if (core.RaidInProgress == true and not CommDKP:IsPlayerInGroup(from))
+		or (st.transfer and #st.pushQueue >= MAX_PUSH_QUEUE) then
+		Answer("busy")
+		return true
+	end
+
+	local vv = ReadVV(d.vv)
+	local ops = PRM.Ops:Missing(teamId, vv)
+	local fromRv = RolesFrom(team, { rv = env.rv, rh = IsHex(d.rh, RH_LENGTH) and d.rh or nil,
+		rf = not IsSecret(d.rf) and d.rf == true })
+	if #ops == 0 and #RolePages(team, fromRv) == 0 then
+		Answer("up")
+		return true
+	end
+	-- PULLR goes out before the first frame. If it is refused the member moves on, so nothing is started.
+	if not Answer(st.transfer and "queued" or "go") then return true end
+	local entry = { target = from, vv = vv, fromRv = fromRv, framed = true }
+	if st.transfer then
+		st.pushQueue[#st.pushQueue + 1] = entry
+	else
+		StartPush(teamId, entry)
+	end
+	return true
+end
+
+-- The roster may be mid-rebuild right after an Approve: look again before judging the requester.
+local function ServePull(teamId, from)
+	local st = State(teamId)
+	local slot = st.pulls and st.pulls[from]
+	if not slot then return false end
+	if PRM.Ops:IsPending(teamId) then
+		slot.tries = slot.tries + 1
+		if slot.tries >= PULL_TRIES then
+			st.pulls[from] = nil
+			return false
+		end
+		Arm(slot, BUSY_RETRY, function() ServePull(teamId, from) end)
+		return true
+	end
+	Cancel(slot)
+	st.pulls[from] = nil
+	return AnswerPull(teamId, from, slot.env)
+end
+
+HANDLERS.PULL = function(_, env, from, dist)
+	local teamId = env.t
+	if dist ~= "WHISPER" or not IAmOfficer(teamId) then return false end
+	local r = env.d.r
+	if not (IsHex(r, 4) and r == r:lower()) then return false end
+	local st = State(teamId)
+	st.pulls = st.pulls or {}
+	local slot = st.pulls[from]
+	if slot then
+		slot.env = env                                           -- the newest request wins; the tries carry on
+		return true
+	end
+	st.pulls[from] = { env = env, tries = 0 }
+	return ServePull(teamId, from)
+end
+
+------------------------------------------------
+-- AD-70 §6: group heartbeat and catch-up
+------------------------------------------------
+-- A member's sign of life. q: grouped officers, please send a HEAD.
+local function SendHB(teamId, q)
+	if PRM.Wire:Send(teamId, "HB", { q = q or nil }) then State(teamId).lastSent = GetTime() end
+end
+
+HANDLERS.HB = function(team, env, from, dist)
+	if dist == "WHISPER" then return false end
+	local teamId = env.t
+	if not PRM.Trust:IsVerifiedMember(team, from) then return false end
+	PRM.Trust:NoteHeard(teamId, from)
+	local q = env.d.q
+	if not IsSecret(q) and q == true and IsInGroup() and IAmOfficer(teamId) then Engine:ScheduleHead(teamId) end
+	return true
+end
+
+-- Officers announce; members ask the officers to.
+function Engine:GroupCatchUp(teamId)
+	if PRM.Store.readOnly or not (teamId and IsInGroup()) then return end
+	if IAmOfficer(teamId) then return self:ScheduleHead(teamId) end
+	local st = State(teamId)
+	st.catchUp = st.catchUp or {}
+	if st.catchUp.timer then return end                          -- one is already on its way
+	Arm(st.catchUp, math.random(CATCHUP_MIN, CATCHUP_MAX), function()
+		if IsInGroup() and not IAmOfficer(teamId) then SendHB(teamId, true) end
+	end)
+end
+
+local function Beat()
+	if PRM.Store.readOnly or not IsInGroup() then return end
+	local teamId = ActiveTeamId()
+	if not teamId then return end
+	local st = State(teamId)
+	st.hbJitter = st.hbJitter or math.random(0, HB_JITTER)
+	local officer = IAmOfficer(teamId)
+	local last
+	if officer then last = st.lastHead else last = st.lastSent end
+	if GetTime() - (last or 0) < HB_INTERVAL + st.hbJitter then return end
+	if officer then Engine:ScheduleHead(teamId) else SendHB(teamId) end
+end
+
+-- Login or /reload while grouped.
+local function CatchUpAfterLogin(tries)
+	if PRM.Store.readOnly then return end
+	if PRM.Store:GetMyCharKey() then
+		Engine:GroupCatchUp(ActiveTeamId())
+	elseif tries < KEY_TRIES then
+		C_Timer.After(KEY_WAIT, function() CatchUpAfterLogin(tries + 1) end)
+	end
+end
+
+------------------------------------------------
 -- Hooks: local changes and rebuilds
 ------------------------------------------------
 local append = PRM.Ops.Append
@@ -759,6 +986,7 @@ end
 -- Events
 ------------------------------------------------
 local wasInRaid, wasRaiding, raidTeam = false, false, nil
+local wasGrouped = false
 
 -- Leaving the group ends the group's traffic. Pushes go by whisper and carry on.
 local function StopAll()
@@ -766,7 +994,8 @@ local function StopAll()
 		Cancel(st.head)
 		Cancel(st.window)
 		DropNeed(st)
-		st.head, st.window, st.served = nil, nil, nil
+		Cancel(st.catchUp)
+		st.head, st.window, st.served, st.catchUp = nil, nil, nil, nil
 		st.peers = {}
 		if st.transfer and not st.transfer.target then
 			Cancel(st.transfer)
@@ -783,10 +1012,13 @@ local function OnRoster()
 	wasInRaid, wasRaiding = inRaid, raiding
 	if (leftRaid or raidEnded) and (raidTeam or teamId) then Engine:MakeCheckpoint(raidTeam or teamId) end
 	raidTeam = inRaid and teamId or nil
+	local joined = not wasGrouped and IsInGroup() and true or false
+	wasGrouped = IsInGroup() and true or false
 	if not IsInGroup() then
 		StopAll()
 	elseif teamId then
 		Engine:ScheduleHead(teamId)
+		if joined then Engine:GroupCatchUp(teamId) end
 	end
 end
 
@@ -803,8 +1035,18 @@ if CreateFrame then
 	frame:RegisterEvent("GROUP_ROSTER_UPDATE")
 	frame:RegisterEvent("ENCOUNTER_END")
 	frame:RegisterEvent("PLAYER_REGEN_ENABLED")
-	frame:SetScript("OnEvent", function(_, event)
+	frame:RegisterEvent("PLAYER_LOGIN")
+	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+	frame:SetScript("OnEvent", function(_, event, isInitialLogin, isReloadingUi)
 		if PRM.Store.readOnly then return end
-		if event == "GROUP_ROSTER_UPDATE" then OnRoster() else OnLockdownMayHaveEnded() end
+		if event == "GROUP_ROSTER_UPDATE" then
+			OnRoster()
+		elseif event == "PLAYER_LOGIN" then
+			Engine._ticker = Engine._ticker or C_Timer.NewTicker(HB_TICK, Beat)
+		elseif event == "PLAYER_ENTERING_WORLD" then
+			if isInitialLogin or isReloadingUi then C_Timer.After(0, function() CatchUpAfterLogin(1) end) end
+		else
+			OnLockdownMayHaveEnded()
+		end
 	end)
 end

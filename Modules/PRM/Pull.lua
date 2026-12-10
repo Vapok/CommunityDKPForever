@@ -1,8 +1,8 @@
 --[[
 	PRM member pull (CDKP-065, AD-70 §5): a member asks one officer at a time, by whisper, for what it is missing.
 	Triggers: join watch, login, team switch, officer coming online, retry, and the manual Sync Now.
-	Session state only; saved data is written by the Shell handlers on delivered pages. Loads right after Raid.lua:
-	the SwitchContext wrapper here is the outermost one.
+	Session state only; saved data is written by the Shell handlers on delivered pages. Loads right after Meta.lua;
+	the SwitchContext wrapper here wraps Raid.lua's.
 --]]
 
 local _, core = ...

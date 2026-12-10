@@ -188,6 +188,10 @@ local function MyTeam(teamId)
 	return team
 end
 
+-- Kinds that earn no presence here: a join request comes from a non-member, and the HB, PULL and PULLR handlers
+-- note the sender only after checking them (AD-70 §4.4).
+local SILENT = { JOINREQ = true, HB = true, PULL = true, PULLR = true }
+
 -- A decoded envelope from the channel sender. true if a handler was run.
 function Shell:OnMessage(prefix, env, sender, dist)
 	if IsSecret(prefix) or IsSecret(env) or IsSecret(sender) or IsSecret(dist) then return false end
@@ -205,8 +209,7 @@ function Shell:OnMessage(prefix, env, sender, dist)
 		return false
 	end
 
-	-- a join request comes from a non-member: it is no sign that a teammate is online
-	if env.k ~= "JOINREQ" then PRM.Trust:NoteHeard(env.t, from) end
+	if not SILENT[env.k] then PRM.Trust:NoteHeard(env.t, from) end
 	if env.rv > team.roles.rv then PRM.Trust:NoteRolesBehind(env.t, env.rv) end
 
 	local handler = rawget(self.HANDLERS, env.k)

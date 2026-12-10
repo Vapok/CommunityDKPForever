@@ -1082,7 +1082,8 @@ local function PaintWaitVariant(panel, teamId)
 	end
 	panel.Guide:SetText(guide)
 	panel.Status:SetText(status)
-	panel.Status:SetTextColor(W.Colour(colour))end
+	panel.Status:SetTextColor(W.Colour(colour))
+end
 
 -- CB:PaintPips calls this. A PULLR "up" ends the wait with no rebuild (D-70.20), so the table is repainted from here.
 function CommDKP:PaintWaitPanel()

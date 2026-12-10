@@ -755,23 +755,16 @@ local function RosterBucket(team)
 	return type(bucket) == "table" and bucket or nil
 end
 
-local rosterNames = setmetatable({}, { __mode = "k" })    -- [bucket] = { [player] = true }; a rebuild swaps buckets
-
--- AD-70 §7.3: a current officer, or a player on the roster.
+-- AD-70 §7.3: a current officer, or a player on the roster. Not cached: a rebuild refills the bucket in place.
 function Trust:IsVerifiedMember(team, name)
 	if self:IsOfficerNow(team, name) then return true end
 	local c = PRM.Store.CanonicalName(name)
 	local bucket = c and type(team) == "table" and RosterBucket(team)
 	if not bucket then return false end
-	local names = rosterNames[bucket]
-	if not names then
-		names = {}
-		for _, row in pairs(bucket) do
-			if type(row) == "table" and type(row.player) == "string" then names[row.player] = true end
-		end
-		rosterNames[bucket] = names
+	for _, row in pairs(bucket) do
+		if type(row) == "table" and row.player == c then return true end
 	end
-	return names[c] == true
+	return false
 end
 
 -- AD-70 §7.3: the Creator and officers other than me.

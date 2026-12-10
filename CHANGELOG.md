@@ -3,6 +3,51 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.2.2] - 2026-12-10
+
+Version 1.2.2 makes Community Teams sync reliable, even when you're not grouped with your officers. It adds a **Sync Now** button, clearer sync status, and a waiting panel for teams whose data hasn't arrived yet. It also fixes Options and Looting Modes text boxes that ignored typing, and guild settings broadcasts that reverted to old values. Your saved data carries over as it is.
+
+### Added
+
+- **Sync Now** button in the Community Team bar. It asks a reachable officer for anything you're missing. Results appear on the button and in chat within about 15 seconds, and the button waits 30 seconds before it works again. The possible results are:
+  - **Team data is up to date.** Nothing was missing.
+  - **No officer reachable.** Your saved data is unchanged. Group with an officer, or try again when one is online.
+  - **Interrupted, try again.** The transfer was cut off. Your saved data is unchanged.
+  - **Waits for encounter.** During a boss fight, the request runs when the encounter ends.
+  - **No other officers.** You're the only officer on the team, so there's nobody to sync with.
+- **Waiting for team data** panel on the roster. It shows when you've joined a team whose roster, DKP and history haven't arrived yet, and fills in when the transfer completes.
+- **Waiting for settings** strip at the top of Looting Modes. It shows until your guild or team's settings arrive.
+- **Automatic sync outside your group.** Team data now arrives without a group in these cases:
+  - When you join a team.
+  - At login or `/reload`, with a short random delay so a whole raid doesn't ask at once.
+  - When you switch to a team.
+  - When an officer you know is online in your guild or friends list comes online.
+
+  Automatic requests go only to officers your addon can see are online. A request to officers who aren't known to be online happens only when you press **Sync Now**.
+- **Group heartbeat.** Grouped officers and members check in with each other every few minutes. A missed update gets caught without anyone having to edit DKP or reload.
+
+### Changed
+
+- **Five-state sync indicator.** The dot in the Community Team bar and the roster footer now shows **Up to date**, **Syncing**, **Behind**, **Waiting for data**, or **No officer heard** / **No teammates heard**. Hover for what each one means. The old **Offline** label is gone, since it suggested players were offline when the addon simply hadn't heard from a teammate.
+- **Team roster membership is checked live.** Players who join or leave the team show up in the roster without a reload.
+- **Looting Modes and Options text boxes stage as you type.** Typed values light up **Save DKP Settings** or **Save** right away. You no longer need to press Enter or Tab.
+- **Broadcast popups ask first.** Clicking **Broadcast Values (Min and Max)** or **Broadcast Settings** with unsaved edits opens a **Save and Broadcast** / **Cancel** popup. **Save and Broadcast** saves and sends in one step. **Cancel** or Escape sends nothing and leaves your edits unsaved. With nothing unsaved, you get the usual **Yes** / **No** popup.
+
+### Fixed
+
+- **Community Team data transfers no longer fail on out-of-order messages.** Team data now arrives in small framed pieces that can be put back together in any order. Grouped raid and party sync still works with v1.2.2-beta.2 players.
+- **Stuck Community Team members recover.** Members who were left with an empty team after an earlier version now catch up once they group with an officer, or automatically once both of you run this version.
+- **Guild settings propagate reliably.** Guild settings edits and **Broadcast Values** no longer revert to stale v1.2.0-era values. Old settings pushes from older officers no longer overwrite newer guild values, and Save and Broadcast tells you in chat when it can't send (unsaved edits, not an officer, not in a guild, or Guild Sync still catching up).
+- **Deliberate broadcasts win conflicts by realm time.** Newer values aren't overwritten when someone catches up. This works with v1.2.1 guildmates too.
+
+### Upgrade and Mixed-Version Notes
+
+- **Officers: update before your members. Members already stuck on an empty team recover by grouping once with an officer, or automatically once both of you run this version.**
+- If your guild was hit by the v1.2.1 settings problem, one officer should click **Broadcast Values (Min and Max)** in Options and **Broadcast Settings** in Looting Modes once after updating.
+- Out-of-group sync needs the officers you're asking to be on v1.2.2. A v1.2.2-beta.2 officer won't answer those requests, and **Sync Now** will report **No officer reachable**.
+
+---
+
 ## [v1.2.2-beta.2] - 2026-12-09
 
 Beta build that fixes Options and Looting Modes text boxes ignoring what you typed unless you pressed Enter or Tab, and **Broadcast Values** sending your old saved values instead of the new ones.

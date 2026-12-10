@@ -25,7 +25,7 @@ Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, 
 | Shared UI | `ConfigMenuTabs.lua`, `TableFunctions.lua`, `Modules/UI/{Theme,Widgets,MinimapButton}.lua`, `Modules/{Options,SettingsPanel}.lua` |
 | Guild comms | `Modules/comm.lua` (legacy GM wire), `Modules/CommGate.lua` (defers sends in encounter lockdown), `Modules/Sync.lua` (Guild broadcast windows) |
 | DKP features | `Modules/{Bidding,BidInterface,Award,AutoAward,AdjustDKP,DKPHistory,LootHistory,LootPriceTab,ManageEntries,Standby,RaidTimer,ZeroSumBank,DKPModes,exportDKP,Validate,Repair,ClassGraph}.lua`, `Modules/Modes/` |
-| PRM data / trust | `Modules/PRM/{Context,Store,Roles,Hash,Wire,Ops,Trust,Shell,Sync}.lua` (PRM sync engine is `PRM.SyncEngine`; `CommDKP.Sync` is the AceComm object) |
+| PRM data / trust | `Modules/PRM/{Context,Store,Roles,Hash,Wire,Frames,Ops,Trust,Shell,Sync,Meta,Pull}.lua` (PRM sync engine is `PRM.SyncEngine`; `CommDKP.Sync` is the AceComm object; `Frames` is the framed WHISPER transport, `Pull` the out-of-group member pull, `Meta` the spec/role/version meta) |
 | PRM UI / flows | `Modules/PRM/{Gate,GuildState,ContextBar,Join,Raid,Toasts,Roster,TeamDialogs,TeamTab}.lua` |
 | Guild sync | `Modules/GuildSync/{Journal,Trust,Engine,Adapter}.lua` (prefix `CDKPF-GSync`, outside PRM; GS-001/GS-002) |
 

@@ -13,6 +13,23 @@ Community Teams give you a second way to run DKP for any group you put together 
 
 ---
 
+## What's New in 1.2.2
+
+Your saved data carries over as it is.
+
+- **Community Teams sync on their own.** Team data now arrives when you join a team, at login or `/reload`, when you switch teams, and when an officer you know is online in your guild or friends list comes online. Grouped teammates check in with each other every few minutes, so a missed update gets caught without anyone editing DKP.
+- **Sync Now.** A small button in the team bar asks a reachable officer for anything you're missing. You get a result within about 15 seconds, and it works again 30 seconds after your last press.
+- **Clearer sync status.** The dot in the team bar shows **Up to date**, **Syncing**, **Behind**, **Waiting for data**, or **No officer heard** / **No teammates heard**. Hover for what each one means. The misleading **Offline** label is gone.
+- **Waiting for team data.** If you've joined a team and its roster hasn't arrived yet, the roster shows a panel that says so and how to speed it up. Looting Modes shows **Waiting for settings** until your guild or team's settings arrive.
+- **Options and Looting Modes stage as you type.** Typed values light up **Save** right away, with no Enter or Tab needed. Broadcasting with unsaved edits asks **Save and Broadcast** or **Cancel**.
+- **Guild settings stay current.** **Broadcast Values** and **Broadcast Settings** send your current values, and older officers' pushes no longer overwrite newer guild settings.
+
+**Officers: update before your members.** Members already stuck on an empty team recover by grouping once with an officer, or automatically once both of you run this version.
+
+The [CHANGELOG](CHANGELOG.md) has the full list.
+
+---
+
 ## What's New in 1.2.1
 
 Your saved data carries over as it is.
@@ -94,6 +111,10 @@ If you want players without the addon to see the drops too, turn on **Raid/Party
 ### Community Teams roster and bidding
 
 In a Community Team, the roster `Rank` column and the bidder lists in `Bidding` and `Submit Bid` show `Leader`, `Officer` or `Member`. Hover over a rank to see the exact role, such as `Co-Leader` or `Master Looter`. Team members who are grouped together also share their `Spec`, `Role` and addon `Version` with each other.
+
+### Community Teams sync
+
+Team data keeps itself up to date. Grouped teammates sync in the background, and the dot in the team bar shows how fresh your copy is. Out of a group, your addon asks officers it can see are online. **Sync Now** in the team bar asks any reachable officer. The [Community Teams Syncing](https://github.com/Vapok/CommunityDKPForever/wiki/Community-Teams-Syncing) page explains each status.
 
 ### Minimap menu
 

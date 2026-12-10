@@ -42,6 +42,11 @@ local RIM_LEFT_TOP_Y, RIM_RIGHT_TOP_Y = -30, -10                           -- un
 local PLAQUE_TRIM_RIGHT_X, PLAQUE_RIM_RIGHT_TOP_Y = 0, TAB_BASELINE_Y      -- UX §17.4: no template, nothing to tuck under
 local TAB_CHROME = 53                          -- 16 + 14 glyph + 7 gap + 16
 local BAR_H, PICKER_X, PIP_LABEL_MIN_W = 38, 52, 800
+local PIP_LABEL_W = 124                        -- AD-70 §8.2: fixed label slot, so Sync Now never moves
+CB.PIP_LABEL_W = PIP_LABEL_W
+local SYNC_W, SYNC_W_SMALL, SYNC_H = 92, 24, 22
+local PIP_TEXT_GAP, SYNC_GAP, RESULT_GAP = 6, 10, 10
+local OUTCOME_SECONDS, RESULT_SECONDS, COOLDOWN_SECONDS = 5, 8, 30
 local INTRO_SECONDS = 12
 
 -- AD-40 §3.2: fill, border, text. A value starting "prm" is a Theme token read at paint time.
@@ -61,17 +66,74 @@ local LOCKED_INACTIVE = { "1D1915", "6E6254", "9A8F7F" }
 local TRIM_GUILD, TRIM_LOCKED = "C9A24A", "9A8B74"
 local ARCHIVED_HEX = "7E6F59"                  -- UX §15.2 "locked"
 local CARD_W, CARD_H, CARD_GAP, LED_CAP = 168, 128, 12, 5
--- AD-40 §6.2: one entry per Trust:State. l, r = cdkp-pip-states.tga cell; hex (UX §15.2 positive / danger / syncing /
--- locked) tints the pip and the picker state dot. These never follow the accent.
+-- AD-70 §8.1: one entry per Trust:DisplayState code. l, r = cdkp-pip-states.tga cell; hex tints the pip and the picker
+-- state dot. These never follow the accent. tip1 / tip2 = { L key, English fallback } (UX §2).
 local PIP = {
-	CONFIRMED = { l = 0.000, r = 0.125, hex = "6CCB5F", key = "PIPCONFIRMED", text = "Confirmed",
-		tip = "Officer-Confirmed: you have everything an officer has." },
-	BEHIND = { l = 0.375, r = 0.500, hex = "E8574A", key = "PIPBEHIND", text = "Behind",
-		tip = "Missing %d updates. Balances may be wrong." },
-	SYNCING = { l = 0.500, r = 0.625, hex = "D9AD33", key = "PIPSYNCING", text = "Syncing",
-		tip = "Still receiving updates." },
-	OFFLINE = { l = 0.750, r = 0.875, hex = ARCHIVED_HEX, key = "PIPOFFLINE", text = "Offline",
-		tip = "No teammates heard. Showing your saved data." },
+	CONFIRMED = { l = 0.000, r = 0.125, hex = "6CCB5F", key = "CTSYNC_UPTODATE", text = "Up to date",
+		tip1 = { "CTSYNC_TT_UPTODATE_M1", "Your copy matches what an officer reported in the last 10 minutes." },
+		tip2 = { "CTSYNC_TT_UPTODATE_M2", "Nothing to do." },
+		officer = { key = "CTSYNC_UPTODATE", text = "Up to date",
+			tip1 = { "CTSYNC_TT_UPTODATE_O1", "A teammate was heard in the last 10 minutes and you are not missing anything." },
+			tip2 = { "CTSYNC_TT_UPTODATE_O2", "Nothing to do." },
+		} },
+	SYNCING = { l = 0.500, r = 0.625, hex = "D9AD33", key = "CTSYNC_SYNCING", text = "Syncing",
+		tip1 = { "CTSYNC_TT_SYNCING1", "Team data is arriving now." },
+		tip2 = { "CTSYNC_TT_SYNCING2", "This clears on its own. You can keep playing." } },
+	BEHIND = { l = 0.375, r = 0.500, hex = "E8574A", key = "CTSYNC_BEHIND", text = "Behind",
+		tip1 = { "CTSYNC_TT_BEHIND1", "An officer has %d updates you don't. Balances may be wrong." },
+		tip2 = { "CTSYNC_TT_BEHIND2", "Press Sync Now, or group with an officer." },
+		one = { "CTSYNC_TT_BEHIND1_ONE", "An officer has 1 update you don't. Balances may be wrong." } },
+	WAITING = { l = 0.875, r = 1.000, hex = "F0A23B", key = "CTSYNC_WAITING", text = "Waiting for data",
+		tip1 = { "CTSYNC_TT_WAITING1", "You joined this team, but its roster and history haven't arrived." },
+		tip2 = { "CTSYNC_TT_WAITING2", "It arrives automatically when you're grouped with an officer, or one shows online in your guild or friends list. Press Sync Now to ask." } },
+	OFFLINE = { l = 0.750, r = 0.875, hex = ARCHIVED_HEX, key = "CTSYNC_NOOFFICER", text = "No officer heard",
+		tip1 = { "CTSYNC_TT_NOOFFICER1", "No team message from an officer in the last 10 minutes. This is not an online check." },
+		tip2 = { "CTSYNC_TT_NOOFFICER2", "You see your saved data. Press Sync Now, or group with an officer." },
+		officer = { key = "CTSYNC_NOTEAMMATES", text = "No teammates heard",
+			tip1 = { "CTSYNC_TT_NOTEAMMATES1", "No team message from anyone in the last 10 minutes. This is not an online check." },
+			tip2 = { "CTSYNC_TT_NOTEAMMATES2", "Members update automatically when grouped with you, or when you show online in their guild or friends list. Others can press Sync Now." },
+		} },
+}
+
+-- AD-70 §8.3 (UX §3.2): Sync Now looks. fill / border are Theme tokens or hex; colour tints the icon and the text.
+local ARROWS = "arrows"
+local function Flat(icon, colour, key, text)
+	return { fill = "1B1714", border = "5A5046", icon = icon, colour = colour, key = key, text = text, flat = true }
+end
+local SYNC_LOOK = {
+	REST = { fill = "prmBgBand", border = "prm", dim = 0.82, icon = ARROWS, colour = "F2E6CF", key = "CTSYNC_BTN",
+		text = "Sync Now" },
+	HOVER = { fill = "prmBgHover", border = "prmHi", icon = ARROWS, colour = "FFFFFF", key = "CTSYNC_BTN",
+		text = "Sync Now" },
+	PRESSED = { fill = "prmBgWindow", border = "prmHi", icon = ARROWS, colour = "FFFFFF", key = "CTSYNC_BTN",
+		text = "Sync Now", push = 1 },
+	UPDATING = Flat(ARROWS, "textDisabled", "CTSYNC_BTN_SYNCING", "Syncing"),
+	SYNCED = Flat("check", "6CCB5F", "CTSYNC_BTN_SYNCED", "Synced"),
+	NO_OFFICER = Flat("warning", "F0A23B", "CTSYNC_BTN_NOOFFICER", "No officer"),
+	CUT_OFF = Flat("warning", "F0A23B", "CTSYNC_BTN_CUTOFF", "Cut off"),
+	QUEUED = Flat("clock", "D9AD33", "CTSYNC_BTN_QUEUED", "Queued"),
+	ONLY_YOU = Flat("star", "B9A789", "CTSYNC_BTN_ONLYYOU", "Only you"),
+	COOLDOWN = Flat(ARROWS, "textDisabled", "CTSYNC_BTN_WAIT", "Wait %ds"),
+}
+local OUTCOME_LOOK = { UP_TO_DATE = "SYNCED", NO_OFFICER = "NO_OFFICER", CUT_OFF = "CUT_OFF", QUEUED = "QUEUED",
+	ONLY_YOU = "ONLY_YOU" }
+-- Result text beside the button (UX §3.3): full, short ({ L key, fallback }), colour
+local RESULT = {
+	UPDATING = { { "CTSYNC_RES_UPDATING", "Updating from %s..." }, { "CTSYNC_RES_UPDATING_S", "Updating..." }, "D9AD33" },
+	UP_TO_DATE = { { "CTSYNC_RES_UPTODATE", "Up to date" }, { "CTSYNC_RES_UPTODATE", "Up to date" }, "6CCB5F" },
+	NO_OFFICER = { { "CTSYNC_RES_NOOFFICER", "No officer reachable" }, { "CTSYNC_RES_NOOFFICER_S", "No officer" }, "F0A23B" },
+	CUT_OFF = { { "CTSYNC_RES_CUTOFF", "Interrupted, try again" }, { "CTSYNC_RES_CUTOFF_S", "Interrupted" }, "F0A23B" },
+	QUEUED = { { "CTSYNC_RES_QUEUED", "Waits for encounter" }, { "CTSYNC_RES_QUEUED_S", "Queued" }, "D9AD33" },
+	ONLY_YOU = { { "CTSYNC_RES_ONLYYOU", "No other officers" }, { "CTSYNC_RES_ONLYYOU_S", "Only you" }, "B9A789" },
+}
+-- Button tooltip line of a busy or result look. Result looks repeat that outcome's chat line (as Pull.lua prints it).
+local LOOK_TIP = {
+	UPDATING = { "CTSYNC_BTNTT_UPDATING", "Team data is arriving now." },
+	QUEUED = { "CTSYNC_BTNTT_QUEUED", "Sync will run when the encounter ends." },
+	SYNCED = { "CTSYNC_CHAT_UPTODATE", "Team data is up to date." },
+	NO_OFFICER = { "CTSYNC_CHAT_NOOFFICER", "No officer reachable. Group with an officer, or try again when one is online. Your saved data is unchanged." },
+	CUT_OFF = { "CTSYNC_CHAT_CUTOFF", "The update was interrupted. Press Sync Now to try again. Your saved data is unchanged." },
+	ONLY_YOU = { "CTSYNC_CHAT_ONLYYOU", "There are no other officers to sync with. Members update automatically when grouped with you, or when you show online in their guild or friends list." },
 }
 local FULL_TURN = 2 * math.pi
 local MINIMAP_GLYPH = "|T" .. MEDIA .. "cdkp-prm-glyphs:14:14:0:0:128:128:0:16:0:16|t "
@@ -92,6 +154,10 @@ local function Rect(tex, host, x, y, w, h)       -- x, y from the host's top-lef
 	tex:ClearAllPoints()
 	tex:SetPoint("TOPLEFT", host, "TOPLEFT", x, -y)
 	tex:SetSize(w, h)
+end
+
+local function Str(pair)                         -- { L key, English fallback }
+	return L[pair[1]] or pair[2]
 end
 
 local function TextWidth(fs)
@@ -171,7 +237,7 @@ function CB.Rows()
 			row.suffix = row.suffix and (row.suffix .. " " .. reason) or reason
 		end
 		if not t.archived and PRM.Trust then
-			local pip = PIP[(PRM.Trust:State(t.id))]
+			local pip = PIP[(PRM.Trust:DisplayState(t.id))]
 			row.dotHex = pip and pip.hex
 		end
 		rows[i] = row
@@ -574,6 +640,9 @@ function CB:BuildBar(f)
 	bar.PipLabel = W.CreateText(bar, "caption", nil, "LEFT")
 	bar.PipLabel:SetPoint("LEFT", bar.Pip, "RIGHT", 6, 0)
 	bar.PipSpin = CreateFrame("Frame", nil, bar)
+	bar.PipLabel:SetWidth(PIP_LABEL_W)
+	if bar.PipLabel.SetWordWrap then bar.PipLabel:SetWordWrap(false) end
+	CB.BuildSync(bar, badge)
 
 	bar.Caption = W.CreateText(bar, "caption", L["CONTEXTBARHINT"] or "Create or join a team below.", "LEFT", "textMuted")
 	bar.Caption:SetPoint("LEFT", picker, "RIGHT", 14, 0)
@@ -736,15 +805,19 @@ local function PipTeam(f)
 	return teamId
 end
 
--- state, PIP entry, tooltip text. Falls back to OFFLINE.
+-- code, PIP entry, label, tooltip line 1, line 2 (officer variants applied). Falls back to OFFLINE.
 local function PipState(teamId)
-	local state, info
-	if teamId and PRM.Trust then state, info = PRM.Trust:State(teamId) end
-	if not PIP[state] then state = "OFFLINE" end
-	local pip = PIP[state]
-	local tip = L[pip.key .. "TT"] or pip.tip
-	if state == "BEHIND" then tip = tip:format(info and info.missing or 0) end
-	return state, pip, tip
+	local code, info
+	if teamId and PRM.Trust then code, info = PRM.Trust:DisplayState(teamId) end
+	if not PIP[code] then code = "OFFLINE" end
+	local pip = PIP[code]
+	local words = info and info.officer and pip.officer or pip
+	local line1 = Str(words.tip1)
+	if code == "BEHIND" then
+		local missing = info and info.missing or 0
+		line1 = missing == 1 and Str(pip.one) or line1:format(missing)
+	end
+	return code, pip, L[words.key] or words.text, line1, Str(words.tip2)
 end
 
 local function SpinPip(host, elapsed)                           -- one clockwise turn per second
@@ -772,13 +845,276 @@ local function DrawPip(host, tex, state, pip)
 	if state == "SYNCING" then tex:SetRotation(host.cdkpAngle or 0) end
 end
 
-local function ShowPipTooltip(owner)
+local function ShowPipTooltip(owner, anchor)
 	if not GameTooltip then return end
-	local _, pip, tip = PipState(PipTeam(CB.f))
-	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT", 0, 0)
-	GameTooltip:SetText(L[pip.key] or pip.text, Colour(pip.hex))
-	GameTooltip:AddLine(tip, 1, 1, 1, true)
+	local _, pip, label, line1, line2 = PipState(PipTeam(CB.f))
+	if type(anchor) ~= "string" then anchor = "ANCHOR_RIGHT" end    -- OnEnter passes its motion flag here
+	GameTooltip:SetOwner(owner, anchor, 0, 0)
+	GameTooltip:SetText(label, Colour(pip.hex))
+	GameTooltip:AddLine(line1, 1, 1, 1, true)
+	local r, g, b = Colour("B9A789")
+	GameTooltip:AddLine(line2, r, g, b, true)
 	GameTooltip:Show()
+end
+
+local function HideTooltip(owner)
+	if GameTooltip and GameTooltip:IsOwned(owner) then GameTooltip:Hide() end
+end
+
+------------------------------------------------
+-- AD-70 §8.2, §8.3: Sync Now button, result text, pip hit frame and the width rule
+------------------------------------------------
+local function UIState(teamId)
+	local pull = PRM.Pull
+	return teamId and pull and pull.UIState and pull:UIState(teamId) or {}
+end
+
+-- look code, seconds of cooldown left (rounded up)
+local function SyncLook(ui)
+	local left = ceil(ui.cooldownLeft or 0)
+	if ui.manual == "queued" then return "QUEUED", left end
+	if ui.manual or ui.auto then return "UPDATING", left end
+	if ui.outcome and ui.outcomeAt and GetTime() - ui.outcomeAt < OUTCOME_SECONDS and OUTCOME_LOOK[ui.outcome] then
+		return OUTCOME_LOOK[ui.outcome], left
+	end
+	if left > 0 then return "COOLDOWN", left end
+	return "REST", left
+end
+
+local function PaintSyncNow(btn)
+	if btn.cdkpBar.cdkpWindow.cdkpIsPRM ~= true or not btn:IsShown() then return end   -- R40-7
+	local code = btn.cdkpLook or "REST"
+	if code == "REST" then
+		if btn.cdkpDown then code = "PRESSED" elseif btn.cdkpOver then code = "HOVER" end
+	end
+	local look = SYNC_LOOK[code]
+	btn.Fill:SetColorTexture(W.Colour(look.fill))
+	local r, g, b = W.Colour(look.border)
+	local k = look.dim or 1
+	CommDKP:SetPixelBorderColor(btn.Edges, { r * k, g * k, b * k, 1 })
+	local raised = not look.flat and code ~= "PRESSED"
+	btn.Sheen:SetShown(raised)
+	btn.Highlight:SetShown(raised)
+	btn.Shade:SetShown(raised)
+	btn.PressTop:SetShown(code == "PRESSED")
+
+	if look.icon == ARROWS then                                  -- the button icon never rotates
+		btn.Icon:SetTexture(TEX_PIPS)
+		btn.Icon:SetTexCoord(PIP.SYNCING.l, PIP.SYNCING.r, 0, 1)
+	else
+		SetGlyph(btn.Icon, look.icon)
+	end
+	btn.Icon:SetVertexColor(W.Colour(look.colour))
+	local text = L[look.key] or look.text
+	if code == "COOLDOWN" then text = text:format(btn.cdkpLeft or 0) end
+	btn.Text:SetText(text)
+	btn.Text:SetTextColor(W.Colour(look.colour))
+
+	local small, push = btn.cdkpSmall == true, look.push or 0
+	btn.Text:SetShown(not small)
+	btn.Icon:ClearAllPoints()
+	if small then btn.Icon:SetPoint("CENTER", btn, "CENTER", push, -push)
+	else btn.Icon:SetPoint("LEFT", btn, "LEFT", 7 + push, -push) end
+	btn.Text:ClearAllPoints()
+	btn.Text:SetPoint("LEFT", btn.Icon, "RIGHT", 2, 0)
+	btn.Text:SetPoint("RIGHT", btn, "RIGHT", -4 + push, -push)
+
+	local drain = code == "COOLDOWN"
+	btn.Drain:SetShown(drain)
+	if drain then
+		btn.Drain:SetColorTexture(W.Colour("prm"))
+		btn.Drain:SetWidth(btn:GetWidth() * min(btn.cdkpLeft or 0, COOLDOWN_SECONDS) / COOLDOWN_SECONDS)
+	end
+end
+
+local function ShowSyncTooltip(btn)
+	if not GameTooltip then return end
+	local code = btn.cdkpLook or "REST"
+	GameTooltip:SetOwner(btn, "ANCHOR_BOTTOMRIGHT")
+	GameTooltip:SetText(L["CTSYNC_BTN"] or "Sync Now", 1, 0.82, 0)
+	local r, g, b = Colour("B9A789")
+	if code == "REST" then
+		GameTooltip:AddLine(L["CTSYNC_BTNTT_REST1"] or "Asks a reachable officer for anything you're missing.", 1, 1, 1, true)
+		GameTooltip:AddLine(L["CTSYNC_BTNTT_REST2"]
+			or "Syncing is also automatic when you're grouped with an officer, or one shows online in your guild or friends list.",
+			r, g, b, true)
+	elseif code == "COOLDOWN" then
+		local line = L["CTSYNC_BTNTT_COOLDOWN1"] or "Available again in %d s."
+		GameTooltip:AddLine(line:format(btn.cdkpLeft or 0), 1, 1, 1, true)
+		local last = RESULT[UIState(PipTeam(CB.f)).lastResult or ""]
+		if last then
+			line = L["CTSYNC_BTNTT_COOLDOWN2"] or "Last result: %s"
+			GameTooltip:AddLine(line:format(Str(last[2])), r, g, b, true)
+		end
+	elseif LOOK_TIP[code] then
+		GameTooltip:AddLine(Str(LOOK_TIP[code]), 1, 1, 1, true)
+	end
+	GameTooltip:Show()
+end
+
+-- Result text strings and colour for this paint; CB:FitSyncResult decides which one (if any) is shown.
+local function PrepareResult(fs, ui)
+	local code
+	if ui.manual == "queued" then code = "QUEUED"
+	elseif ui.manual then code = "UPDATING"
+	elseif ui.outcome and ui.outcomeAt and GetTime() - ui.outcomeAt < RESULT_SECONDS then code = ui.outcome end
+	local entry = code and RESULT[code]
+	if not entry then
+		fs.cdkpFull, fs.cdkpShort = nil, nil
+		fs:Hide()
+		return
+	end
+	local full, short = Str(entry[1]), Str(entry[2])
+	if code == "UPDATING" then full = ui.officer and full:format(W.SafeText(ui.officer)) or short end
+	fs.cdkpFull, fs.cdkpShort = full, short
+	fs:SetTextColor(Colour(entry[3]))
+end
+
+-- teamId nil: the button and its result are hidden, as the pip is
+local function PaintSync(bar, teamId)
+	local btn, fs = bar.SyncNow, bar.SyncResult
+	if not teamId then
+		HideTooltip(btn)
+		btn.cdkpOver, btn.cdkpDown = nil, nil
+		btn:Hide()
+		fs.cdkpFull, fs.cdkpShort = nil, nil
+		fs:Hide()
+		return
+	end
+	local ui = UIState(teamId)
+	btn.cdkpLook, btn.cdkpLeft = SyncLook(ui)
+	local enabled = btn.cdkpLook == "REST"
+	if not enabled then btn.cdkpDown = nil end
+	btn:SetEnabled(enabled)
+	btn:Show()
+	PaintSyncNow(btn)
+	if GameTooltip and GameTooltip:IsOwned(btn) then ShowSyncTooltip(btn) end
+	PrepareResult(fs, ui)
+end
+
+-- AD-70 §8.3: full -> short -> hidden against the room left of the Looting strip; never ellipsized or wrapped.
+function CB:FitSyncResult(stripLeftX)
+	local f = self.f
+	local bar = f and f.ContextBar
+	local fs = bar and bar.SyncResult
+	if not fs then return end
+	if not (fs.cdkpFull and bar.SyncNow:IsShown() and f:GetWidth() >= PIP_LABEL_MIN_W) then
+		fs:Hide()
+		return
+	end
+	-- window x of the result text: bar inset, picker, badge, pip, label slot, button
+	local x = 4 + PICKER_X + bar.Picker:GetWidth() + 14 + bar.Badge:GetWidth() + 14 + 16
+		+ PIP_TEXT_GAP + PIP_LABEL_W + SYNC_GAP + bar.SyncNow:GetWidth() + RESULT_GAP
+	local budget = stripLeftX - 12 - x
+	for _, text in ipairs({ fs.cdkpFull, fs.cdkpShort }) do
+		fs:SetText(text)
+		if (fs:GetStringWidth() or 0) <= budget then
+			fs:Show()
+			return
+		end
+	end
+	fs:Hide()
+end
+
+-- AD-70 §8.2: below 800 px the badge is glyph only, the label is hidden and the button is icon only. Idempotent.
+function CB:ApplyWidthRule()
+	local f = self.f
+	local bar = f and f.ContextBar
+	if not (bar and bar.SyncNow) then return end
+	local wide = f:GetWidth() >= PIP_LABEL_MIN_W
+	local badge = bar.Badge
+	badge.Text:SetShown(wide)
+	badge:SetWidth(wide and 21 + TextWidth(badge.Text) or 14)
+	if wide then HideTooltip(badge) end
+	bar.PipLabel:SetShown(bar.Pip:IsShown() and wide)
+	local btn = bar.SyncNow
+	btn.cdkpSmall = not wide
+	btn:SetSize(wide and SYNC_W or SYNC_W_SMALL, SYNC_H)
+	btn:ClearAllPoints()
+	btn:SetPoint("LEFT", bar.Pip, "RIGHT", wide and (PIP_TEXT_GAP + PIP_LABEL_W + SYNC_GAP) or PIP_TEXT_GAP, 0)
+	bar.PipHit:SetSize(wide and (2 + 16 + PIP_TEXT_GAP + PIP_LABEL_W) or (2 + 16 + 2), 22)
+end
+
+-- The collapsed badge tooltip, the pip hit frame, the Sync Now button and its result text (called once by BuildBar).
+function CB.BuildSync(bar, badge)
+	badge:EnableMouse(true)
+	badge:SetScript("OnEnter", function(self)
+		local role = self.cdkpRole
+		if not (role and GameTooltip) or CB.f:GetWidth() >= PIP_LABEL_MIN_W then return end
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+		GameTooltip:SetText(L[role.key] or role.text, Colour(role.hex))
+		GameTooltip:Show()
+	end)
+	badge:SetScript("OnLeave", HideTooltip)
+
+	local hit = CreateFrame("Frame", nil, bar)
+	bar.PipHit = hit
+	hit:SetPoint("TOPLEFT", bar.Pip, "TOPLEFT", -2, 3)
+	hit:SetFrameLevel(bar:GetFrameLevel() + 3)
+	hit:EnableMouse(true)
+	hit:SetScript("OnEnter", function(self) ShowPipTooltip(self, "ANCHOR_BOTTOMRIGHT") end)
+	hit:SetScript("OnLeave", HideTooltip)
+	hit:Hide()
+
+	local btn = CreateFrame("Button", nil, bar, "BackdropTemplate")
+	bar.SyncNow, btn.cdkpBar = btn, bar
+	btn:SetSize(SYNC_W, SYNC_H)
+	btn:SetFrameLevel(bar:GetFrameLevel() + 3)
+	btn:RegisterForClicks("LeftButtonUp")
+	if btn.SetMotionScriptsWhileDisabled then btn:SetMotionScriptsWhileDisabled(true) end
+	btn.Fill = btn:CreateTexture(nil, "BACKGROUND")
+	btn.Fill:SetAllPoints()
+	btn.Edges = CommDKP:CreatePixelBorder(btn, { W.Colour("5A5046") })
+	local function Bevel(sub, grey, alpha, edge, height)         -- the Team Picker's sheen / highlight / shade
+		local t = btn:CreateTexture(nil, "ARTWORK", nil, sub)
+		local y = edge == "TOP" and -1 or 1
+		t:SetPoint(edge .. "LEFT", btn, edge .. "LEFT", 1, y)
+		t:SetPoint(edge .. "RIGHT", btn, edge .. "RIGHT", -1, y)
+		t:SetHeight(height)
+		t:SetColorTexture(grey, grey, grey, alpha)
+		return t
+	end
+	btn.Sheen = Bevel(0, 1, 0.09, "TOP", floor(SYNC_H * 0.45))
+	btn.Highlight = Bevel(1, 1, 0.42, "TOP", 1)
+	btn.Shade = Bevel(1, 0, 0.40, "BOTTOM", 2)
+	btn.PressTop = Bevel(1, 0, 0.70, "TOP", 3)
+	btn.PressTop:Hide()
+	btn.Icon = btn:CreateTexture(nil, "OVERLAY")
+	btn.Icon:SetSize(14, 14)
+	btn.Text = W.CreateText(btn, "caption", nil, "CENTER")
+	if btn.Text.SetWordWrap then btn.Text:SetWordWrap(false) end
+	btn.Drain = btn:CreateTexture(nil, "OVERLAY")
+	btn.Drain:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 0, 0)
+	btn.Drain:SetHeight(2)
+	btn.Drain:Hide()
+	btn:SetScript("OnClick", function()
+		local teamId = PipTeam(CB.f)
+		if teamId and PRM.Pull then PRM.Pull:SyncNow(teamId) end
+		CB:PaintPips()
+	end)
+	btn:SetScript("OnEnter", function(self)
+		self.cdkpOver = true
+		PaintSyncNow(self)
+		ShowSyncTooltip(self)
+	end)
+	btn:SetScript("OnLeave", function(self)
+		self.cdkpOver, self.cdkpDown = nil, nil
+		PaintSyncNow(self)
+		HideTooltip(self)
+	end)
+	btn:SetScript("OnMouseDown", function(self)
+		if self.cdkpLook == "REST" then self.cdkpDown = true; PaintSyncNow(self) end
+	end)
+	btn:SetScript("OnMouseUp", function(self)
+		if self.cdkpDown then self.cdkpDown = nil; PaintSyncNow(self) end
+	end)
+	btn:Hide()
+	CommDKP.Theme:Register(btn, PaintSyncNow)
+
+	bar.SyncResult = W.CreateText(bar, "caption", nil, "LEFT")
+	if bar.SyncResult.SetWordWrap then bar.SyncResult:SetWordWrap(false) end
+	bar.SyncResult:SetPoint("LEFT", btn, "RIGHT", RESULT_GAP, 0)
+	bar.SyncResult:Hide()
 end
 
 local function IgnoreClick() end                                -- the Broadcast button does nothing in Community Teams
@@ -843,16 +1179,21 @@ function CB:PaintPips()
 		local shown = teamId ~= nil
 		bar.Pip:SetShown(shown)
 		bar.PipSpin:SetShown(shown)
-		bar.PipLabel:SetShown(shown and f:GetWidth() >= PIP_LABEL_MIN_W)
+		bar.PipHit:SetShown(shown)
 		if shown then
-			local state, pip = PipState(teamId)
+			local state, pip, label = PipState(teamId)
 			DrawPip(bar.PipSpin, bar.Pip, state, pip)
-			bar.PipLabel:SetText(L[pip.key] or pip.text)
+			bar.PipLabel:SetText(label)
+			if GameTooltip and GameTooltip:IsOwned(bar.PipHit) then ShowPipTooltip(bar.PipHit, "ANCHOR_BOTTOMRIGHT") end
 		else
+			HideTooltip(bar.PipHit)
 			SetSpinning(bar.PipSpin, bar.Pip, false)
 		end
+		self:ApplyWidthRule()
+		PaintSync(bar, teamId)
 	end
 	PaintFooterPip(isPRM, teamId)
+	if CommDKP.PaintWaitPanel then CommDKP:PaintWaitPanel() end   -- AD-70 §8.5 (TableFunctions.lua)
 end
 
 ------------------------------------------------
@@ -903,7 +1244,7 @@ function CB:Layout()
 		badge.Glyph:SetVertexColor(Colour(role.hex))
 		badge.Text:SetText(L[role.key] or role.text)
 		badge.Text:SetTextColor(Colour(role.hex))
-		badge:SetWidth(21 + TextWidth(badge.Text))
+		badge.cdkpRole = role                            -- width and word: CB:ApplyWidthRule
 	end
 
 	self:PaintPips()

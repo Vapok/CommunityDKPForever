@@ -908,6 +908,13 @@ end
 ------------------------------------------------
 -- A member's sign of life. q: grouped officers, please send a HEAD.
 local function SendHB(teamId, q)
+	-- A left or archived team stays viewable, so it can be the active context (D-70.24).
+	local team = PRM:ResolveTeam(teamId)
+	if not (team and type(team.meta) == "table" and team.meta.state == "active") then return end
+	local key = PRM.Store:GetMyCharKey()
+	local entry = key and PRM.Store:GetCharEntry(key)
+	local membership = entry and entry.member and entry.member[teamId]
+	if not (membership and membership.state == "active") then return end
 	if PRM.Wire:Send(teamId, "HB", { q = q or nil }) then State(teamId).lastSent = GetTime() end
 end
 

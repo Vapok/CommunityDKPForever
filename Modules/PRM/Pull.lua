@@ -684,6 +684,7 @@ end
 function Pull:OnTeamActivated(teamId)
 	if not Eligible(teamId) then return end                    -- nothing is sent for a team I have left
 	if IsInGroup() then return PRM.SyncEngine:GroupCatchUp(teamId) end
+	if Pull._loginPending then return end                      -- the login pass covers it, after its jitter (D-70.26)
 	C_Timer.After(SWITCH_DELAY, function()
 		if IsInGroup() or not Eligible(teamId) then return end
 		local at = State(teamId).upToDateAt
@@ -732,9 +733,14 @@ end
 local function Login(tries)
 	if PRM.Store.readOnly then return end
 	if not PRM.Store:GetMyCharKey() then
-		if tries < KEY_TRIES then C_Timer.After(KEY_WAIT, function() Login(tries + 1) end) end
+		if tries < KEY_TRIES then
+			C_Timer.After(KEY_WAIT, function() Login(tries + 1) end)
+		else
+			Pull._loginPending = nil
+		end
 		return
 	end
+	Pull._loginPending = nil
 	loginQueue = {}
 	local ctx = PRM:GetActiveContext()
 	local active = ctx and PRM:IsPRMContext(ctx) and ctx.teamId or nil
@@ -813,6 +819,7 @@ if CreateFrame then
 			Pull._ticker = Pull._ticker or C_Timer.NewTicker(NEED_TICK, RequestRoster)
 		elseif event == "PLAYER_ENTERING_WORLD" then
 			if isInitialLogin or isReloadingUi then
+				Pull._loginPending = true
 				C_Timer.After(math.random(LOGIN_MIN, LOGIN_MAX), function() Login(1) end)
 			end
 		else

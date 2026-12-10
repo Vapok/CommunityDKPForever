@@ -461,7 +461,7 @@ end
 StartPush = function(teamId, entry)
 	local team = PRM:ResolveTeam(teamId)
 	if not (team and IAmOfficer(teamId)) then return end
-	local rops, ops = RolePages(team, entry.fromRv or 2), PRM.Ops:Missing(teamId, entry.vv or {})
+	local rops, ops = RolePages(team, entry.fromRv), PRM.Ops:Missing(teamId, entry.vv or {})
 	if #rops == 0 and #ops == 0 then return end
 	local st = State(teamId)
 	local t = NewTransfer(st, rops, ops, entry.target)
@@ -942,7 +942,8 @@ local function Beat()
 	local officer = IAmOfficer(teamId)
 	local last
 	if officer then last = st.lastHead else last = st.lastSent end
-	if GetTime() - (last or 0) < HB_INTERVAL + st.hbJitter then return end
+	st.hbSince = st.hbSince or GetTime()                         -- the clock starts at the first grouped beat
+	if GetTime() - max(last or 0, st.hbSince) < HB_INTERVAL + st.hbJitter then return end
 	if officer then Engine:ScheduleHead(teamId) else SendHB(teamId) end
 end
 
@@ -979,6 +980,8 @@ end
 local refresh = PRM.RefreshTeamUI
 function PRM:RefreshTeamUI(teamId)
 	xpcall(function() Engine:VerifyCheckpoints(teamId) end, geterrorhandler())
+	-- A full copy ends the wait now: the next paint may come after the officer's attestation has gone stale.
+	xpcall(function() PRM.Trust:ClearAwaitFull(teamId) end, geterrorhandler())
 	return refresh(self, teamId)
 end
 
@@ -995,7 +998,7 @@ local function StopAll()
 		Cancel(st.window)
 		DropNeed(st)
 		Cancel(st.catchUp)
-		st.head, st.window, st.served, st.catchUp = nil, nil, nil, nil
+		st.head, st.window, st.served, st.catchUp, st.hbSince = nil, nil, nil, nil, nil
 		st.peers = {}
 		if st.transfer and not st.transfer.target then
 			Cancel(st.transfer)

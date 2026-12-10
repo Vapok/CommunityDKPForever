@@ -997,6 +997,104 @@ local function CreateRow(parent, id) -- Create 3 buttons for each row in the lis
 		return f
 end
 
+---------------------------------------
+-- AD-70 §8.5 (UX §4): "Waiting for team data" panel over the row region while a Community Team member has no full copy.
+---------------------------------------
+-- the viewed Community Team's id while it is still waiting for its data, else nil
+local function WaitingTeam()
+	local teamId = PRMTeam()
+	local Trust = teamId and CommDKP.PRM.Trust
+	if Trust and Trust:IsWaiting(teamId) then return teamId end
+	return nil
+end
+
+local function BuildWaitPanel()
+	local panel = CreateFrame("Frame", nil, CommDKP.DKPTable)
+	panel:SetAllPoints(CommDKP.DKPTable)
+	panel:EnableMouse(false)
+	panel.Glyph = panel:CreateTexture(nil, "ARTWORK")
+	panel.Glyph:SetSize(36, 36)
+	panel.Glyph:SetPoint("TOP", panel, "TOP", 0, -24)
+	panel.Glyph:SetTexture(TEX_PIPS)
+	panel.Title = W.CreateText(panel, "title", nil, "CENTER", "gold")
+	panel.Title:SetPoint("TOP", panel, "TOP", 0, -72)
+	local function Line(role, colour, above, gap)
+		local fs = W.CreateText(panel, role, nil, "CENTER", colour)
+		fs:SetWidth(400)
+		fs:SetWordWrap(true)
+		fs:SetPoint("TOP", above, "BOTTOM", 0, -gap)
+		return fs
+	end
+	panel.Body = Line("body", nil, panel.Title, 8)
+	panel.Guide = Line("caption", "textMuted", panel.Body, 8)
+	panel.Divider = panel:CreateTexture(nil, "ARTWORK")
+	panel.Divider:SetSize(380, 1)
+	panel.Divider:SetPoint("TOP", panel.Guide, "BOTTOM", 0, -8)
+	panel.Divider:SetColorTexture(W.Colour("line"))
+	panel.Status = Line("caption", "textMuted", panel.Divider, 16)
+	panel:Hide()
+	CommDKP.DKPTable.WaitPanel = panel
+	return panel
+end
+
+-- Receiving, last attempt failed, or waiting
+local function PaintWaitVariant(panel, teamId)
+	local PRM = CommDKP.PRM
+	local ui = PRM.Pull and PRM.Pull:UIState(teamId) or {}
+	local receiving = PRM.Trust:DisplayState(teamId) == "SYNCING"
+	local team = PRM:ResolveTeam(teamId)
+
+	local art = PRM.ContextBar and PRM.ContextBar.PipArt
+	if art then
+		if receiving then art.DrawCell(panel, panel.Glyph, 0.500, 0.625, "D9AD33", true)
+		else art.DrawCell(panel, panel.Glyph, 0.875, 1.000, "F0A23B", false) end
+	end
+
+	if receiving then
+		panel.Title:SetText(L["CTSYNC_PANEL_TITLE_RECV"] or "Receiving team data")
+	else
+		panel.Title:SetText(L["CTSYNC_PANEL_TITLE_WAIT"] or "Waiting for team data")
+	end
+	local body = L["CTSYNC_PANEL_BODY"] or "You've joined %s. Its roster, DKP and history haven't arrived yet."
+	panel.Body:SetText(body:format(W.StripEscapes(team and team.meta and team.meta.name)))
+
+	local guide, status, colour
+	if receiving then
+		guide = L["CTSYNC_PANEL_GUIDE_RECV"] or "Keep playing. The roster fills in when the transfer completes."
+		if ui.officer then
+			status = (L["CTSYNC_PANEL_STATUS_RECV"] or "Updating from %s..."):format(W.SafeText(ui.officer))
+		else
+			-- a join push or group catch-up names no officer here: the unnamed short form (UX §3.3)
+			status = L["CTSYNC_RES_UPDATING_S"] or "Updating..."
+		end
+		colour = "D9AD33"
+	else
+		guide = L["CTSYNC_PANEL_GUIDE_WAIT"]
+			or "This happens automatically when you're grouped with an officer, or one shows online in your guild or friends list. To ask now, press Sync Now above."
+		if ui.lastFail then
+			status = L["CTSYNC_PANEL_STATUS_FAIL"]
+				or "No officer reachable. It tries again when you group with one, or one shows online in your guild or friends list."
+			colour = "F0A23B"
+		else
+			status = L["CTSYNC_PANEL_STATUS_WAIT"] or "Waiting for an officer..."
+			colour = "textMuted"
+		end
+	end
+	panel.Guide:SetText(guide)
+	panel.Status:SetText(status)
+	panel.Status:SetTextColor(W.Colour(colour))
+end
+
+-- CB:PaintPips calls this. A PULLR "up" ends the wait with no rebuild (D-70.20), so the table is repainted from here.
+function CommDKP:PaintWaitPanel()
+	local tbl = self.DKPTable
+	local panel = tbl and rawget(tbl, "WaitPanel")
+	if not (panel and panel:IsShown()) then return end
+	local teamId = WaitingTeam()
+	if not teamId then return self:DKPTable_Update() end
+	PaintWaitVariant(panel, teamId)
+end
+
 local lastRollHeader   -- CDKP-039 45G: last IsRollCapture state applied to the roster header
 function CommDKP:DKPTable_Update()
 	local ui = CommDKP.UIConfig
@@ -1057,10 +1155,21 @@ function CommDKP:DKPTable_Update()
 	local teamId, teamCtx = PRMTeam()                      -- AD-43 §5.2: one standby set per pass
 	local standbySet = teamId and StandbySet() or nil
 
+	local waitTeam = WaitingTeam()                         -- AD-70 §8.5: no row of a partial copy is ever shown
+	local waitPanel = rawget(CommDKP.DKPTable, "WaitPanel")
+	if waitTeam then
+		waitPanel = waitPanel or BuildWaitPanel()
+		waitPanel:Show()
+		PaintWaitVariant(waitPanel, waitTeam)
+		numOptions = 0
+	elseif waitPanel then
+		waitPanel:Hide()
+	end
+
 	for i=1, core.TableNumRows do     -- show rows if they have values
 		row = CommDKP.DKPTable.Rows[i]
 		index = offset + i
-		if core.WorkingTable[index] then
+		if not waitTeam and core.WorkingTable[index] then
 			--if (tonumber(core.WorkingTable[index].dkp) < 0) then core.WorkingTable[index].dkp = 0 end           -- shows 0 if negative DKP
 
 			c = CommDKP:GetCColors(core.WorkingTable[index].class or "UNKNOWN");   -- D-38.14: nil would return the whole colour table
@@ -1160,7 +1269,7 @@ function CommDKP:DKPTable_Update()
 		end
 	end
 
-	if #core.WorkingTable == 0 then  		-- Displays "No Entries Returned" if the result of filter combinations yields an empty table
+	if not waitTeam and #core.WorkingTable == 0 then  		-- Displays "No Entries Returned" if the result of filter combinations yields an empty table
 		--CommDKP_RestoreFilterOptions()
 		ClearRosterRow(CommDKP.DKPTable.Rows[1])
 		CommDKP.DKPTable.Rows[1].DKPInfo[1].rowCounter:SetText("")
@@ -1178,7 +1287,7 @@ function CommDKP:DKPTable_Update()
 			CommDKP_RestoreFilterOptions() 		-- restores filter selections to default on click.
 		end)
 		CommDKP.DKPTable.Rows[1]:Show()
-	else
+	elseif not waitTeam then
 		CommDKP.DKPTable.Rows[1]:SetScript("OnMouseDown", function(self, button)
 			if button == "RightButton" then
 				RightClickMenu(self)
@@ -1189,7 +1298,7 @@ function CommDKP:DKPTable_Update()
 
 	CheckPromote(standbySet)
 
-	CommDKP.DKPTable.counter.t:SetText(#core.WorkingTable.." "..L["ENTRIESSHOWN"]);    -- updates "Entries Shown" at bottom of DKPTable
+	CommDKP.DKPTable.counter.t:SetText((waitTeam and 0 or #core.WorkingTable).." "..L["ENTRIESSHOWN"]);    -- updates "Entries Shown" at bottom of DKPTable
 
 	FauxScrollFrame_Update(CommDKP.DKPTable, numOptions, core.TableNumRows, core.TableRowHeight, nil, nil, nil, nil, nil, nil, true) -- alwaysShowScrollBar= true to stop frame from hiding
 end

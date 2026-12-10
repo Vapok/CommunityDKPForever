@@ -106,6 +106,11 @@ local function MyClass()
 	return ClassHint(class)
 end
 
+-- AD-70 §4.5: fc says I take framed whispers. Officers without AD-70 ignore it.
+local function RequestData()
+	return { cl = MyClass(), fc = PRM.Frames and PRM.Frames.VERSION or nil }
+end
+
 local function OnRoster(team, name)
 	local rows = team.mat and team.mat.DKPTable and team.mat.DKPTable[BUCKET]
 	for _, row in pairs(rows or {}) do
@@ -148,9 +153,9 @@ function Join:Request(teamId, contact)
 		sentAt = GetServerTime() })                            -- stored first: the answer may be immediate
 	local ok, why
 	if grouped then
-		ok, why = PRM.Wire:Send(teamId, "JOINREQ", { cl = MyClass() })
+		ok, why = PRM.Wire:Send(teamId, "JOINREQ", RequestData())
 	else
-		ok, why = PRM.Wire:Send(teamId, "JOINREQ", { cl = MyClass() }, "WHISPER", contact)
+		ok, why = PRM.Wire:Send(teamId, "JOINREQ", RequestData(), "WHISPER", contact)
 	end
 	if not ok then
 		SetPending(teamId, before)
@@ -255,6 +260,7 @@ local function Accepted(teamId, p, from, d)
 	SetPending(teamId, nil)
 	local auto = not IsSecret(d.auto) and d.auto == true
 	Notify("ok", teamId, { name = TeamName(team), auto = auto })
+	if PRM.Pull and PRM.Pull.OnJoined then xpcall(function() PRM.Pull:OnJoined(teamId, from) end, geterrorhandler()) end
 	if PRM.ContextBar and PRM.ContextBar.f then PRM.ContextBar:Refresh() end
 	local dialogs = PRM.Dialogs
 	if not (dialogs.IsJoinWatching and dialogs:IsJoinWatching(teamId)) then
@@ -290,7 +296,7 @@ function Join:OnLogin()
 			SetPending(teamId, nil)
 		elseif p.contact and not retried[teamId] and self:RateLeft(teamId) == 0 then
 			retried[teamId] = true
-			if PRM.Wire:Send(teamId, "JOINREQ", { cl = MyClass() }, "WHISPER", p.contact) then p.sentAt = GetServerTime() end
+			if PRM.Wire:Send(teamId, "JOINREQ", RequestData(), "WHISPER", p.contact) then p.sentAt = GetServerTime() end
 		end
 	end
 end
@@ -341,6 +347,8 @@ end
 PRM.Shell.HANDLERS.JOINREQ = function(team, env, from)
 	local teamId = env.t
 	if not MayAnswer(teamId) then return false end
+	local fc = env.d.fc
+	if IsInt(fc) and fc >= 1 then PRM.Frames:NoteCap(from, fc) end
 	local now, key = GetTime(), teamId .. "\0" .. from
 	if heard[key] and now - heard[key] < RATE_SECONDS then return false end
 	heard[key] = now

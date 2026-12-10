@@ -52,6 +52,7 @@ Modules/PRM/ContextBar.lua
 Modules/PRM/Join.lua
 Modules/PRM/Raid.lua
 Modules/PRM/Meta.lua
+Modules/PRM/Pull.lua
 Modules/PRM/Toasts.lua
 Modules/PRM/Roster.lua
 Modules/PRM/TeamDialogs.lua

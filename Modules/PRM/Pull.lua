@@ -380,9 +380,8 @@ local function Finish(teamId, att, code)
 	elseif code == "NO_OFFICER" or code == "CUT_OFF" then
 		st.lastFail = code
 	end
-	st.lastResult = code
-	if att.manual then
-		st.outcome, st.outcomeAt = code, GetTime()
+	if att.manual then                                        -- D-70.32: only a manual press has a result
+		st.lastResult, st.outcome, st.outcomeAt = code, code, GetTime()
 		Say(att, code)
 	elseif code == "CUT_OFF" or (code == "NO_OFFICER" and att.replies == 0 and att.busy > 0 and att.busy == att.sends) then
 		ScheduleRetry(teamId)
@@ -648,8 +647,14 @@ end
 function Pull:UIState(teamId)
 	local st = self._t[teamId] or {}
 	local att = st.attempt
+	local officer                                             -- D-70.33: with no attempt, the join push sender
+	if att then
+		officer = att.officer
+	elseif st.join and st.join.lastFrame then
+		officer = st.join.from
+	end
 	return { manual = att and att.manual and att.phase or nil, auto = att ~= nil and not att.manual,
-		outcome = st.outcome, outcomeAt = st.outcomeAt, officer = att and att.officer or nil,
+		outcome = st.outcome, outcomeAt = st.outcomeAt, officer = officer,
 		cooldownLeft = max(0, (st.cooldownUntil or 0) - GetTime()), lastResult = st.lastResult,
 		lastFail = st.lastFail }
 end

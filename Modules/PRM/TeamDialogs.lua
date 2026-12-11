@@ -23,7 +23,7 @@ local COPIED_SECONDS = 2
 local LABEL_MAX_W = 200
 local NO_ANSWER_SECONDS = 15
 local CODE_MAX_LETTERS = 128
-local WHISPER_LOCK = 10                                        -- CDKP-066: s between two "Whisper code" clicks
+local WHISPER_LOCK = 10                                        -- CDKP-066: s between two "Whisper invite" clicks
 local WHISPER_MAX_BYTES = 255
 local LIST_NAMES = 2
 local TRANSFER_WORD = "TRANSFER"                               -- typed to confirm; deliberately not localized
@@ -1390,21 +1390,23 @@ function Dialogs:OpenQuarantineReview(teamId)
 end
 
 ------------------------------------------------
--- CDKP-066 (AD-71 §8.4): "Invite not delivered". The team code to copy, or to whisper once to one player.
+-- CDKP-066 (AD-71 §8.4, §13b): "Invite not delivered". A plain-language whisper to one player (no team code),
+-- or the team code to copy.
 -- PRM.Invite opens it, never in combat or an encounter lockdown.
 ------------------------------------------------
-local whisperedAt = {}                                         -- [name] = GetTime() of the last code whisper
+local whisperedAt = {}                                         -- [name] = GetTime() of the last invite whisper
 
 -- One chat line of at most 255 bytes; a long team name is cut at a character boundary.
-local function WhisperText(teamId, code)
+local function WhisperText(teamId)
 	local team = PRM.Store:GetTeam(teamId)
 	local name = Plain(team and team.meta and team.meta.name)
 	local pattern = L["ROSTER_INVITE_WHISPER"]
-		or "CommunityDKP: to join \"%s\", choose Join via Team Code in the team picker and paste %s"
-	local text = pattern:format(name, code)
+		or "CommunityDKP: I'm inviting you to the Community Team \"%s\". To join, install or update CommunityDKP "
+			.. "Forever (CurseForge), then whisper me and I'll invite you again. Or join our raid and accept the Join prompt."
+	local text = pattern:format(name)
 	while #text > WHISPER_MAX_BYTES and name ~= "" do
 		name = Cut(name, Length(name) - 1)
-		text = pattern:format(name, code)
+		text = pattern:format(name)
 	end
 	return text
 end
@@ -1413,16 +1415,18 @@ local function PaintWhisper(f)
 	local b = f.Invite.Whisper
 	local at = f.target and whisperedAt[f.target]
 	local sent = at ~= nil and GetTime() - at < WHISPER_LOCK
-	b:SetText(sent and (L["ROSTER_INVITE_WHISPER_SENT"] or "Sent") or (L["ROSTER_INVITE_WHISPER_BTN"] or "Whisper code"))
-	b:SetEnabled(not sent and not f.offline and f.code ~= nil)
+	b:SetText(sent and (L["ROSTER_INVITE_WHISPER_SENT"] or "Sent") or (L["ROSTER_INVITE_WHISPER_BTN"] or "Whisper invite"))
+	b:SetEnabled(not sent and not f.offline)
 end
 
-local function WhisperCode(f)
-	local name, code = f.target, f.code
-	if not (name and code) or f.offline then return end
+local function WhisperInvite(f)
+	local name = f.target
+	if not name or f.offline then return end
 	if whisperedAt[name] and GetTime() - whisperedAt[name] < WHISPER_LOCK then return end
-	if not CommDKP:SendChat(WhisperText(f.teamId, code), "WHISPER", nil, name) then return end
+	if not CommDKP:SendChat(WhisperText(f.teamId), "WHISPER", nil, name) then return end
 	whisperedAt[name] = GetTime()
+	-- SuppressTells hides the officer's own whisper, so say it was sent.
+	CommDKP:Print((L["ROSTER_INVITE_WHISPER_SENT_CHAT"] or "Whisper sent to %s."):format(name))
 	PaintWhisper(f)
 	C_Timer.After(WHISPER_LOCK, function() PaintWhisper(f) end)
 end
@@ -1432,7 +1436,7 @@ local function BuildInvite(f)
 	f.Invite = form
 	form.Reason = Text(form, 0, "label", "warning")
 	form.Names = Text(form, -15, "caption", "warning")
-	Text(form, -31, "caption", "text", L["ROSTER_INVITE_DLG_CODE"] or "Send them the team code instead:")
+	Text(form, -31, "caption", "text", L["ROSTER_INVITE_DLG_CODE"] or "Or send the team code, e.g. on Discord:")
 	form.Hint = Text(form, -73, "caption", "textMuted")
 	form.Code = CodeBox(f, form, -45, form.Hint)
 	Text(form, -88, "caption", "textMuted",
@@ -1440,7 +1444,7 @@ local function BuildInvite(f)
 
 	form.Close = W.CreateButton(form, CLOSE or "Close", function() f:Hide() end, { width = 90 })
 	form.Close:SetPoint("BOTTOMRIGHT", form, "BOTTOMRIGHT", 0, 0)
-	form.Whisper = W.CreateButton(form, L["ROSTER_INVITE_WHISPER_BTN"] or "Whisper code", function() WhisperCode(f) end,
+	form.Whisper = W.CreateButton(form, L["ROSTER_INVITE_WHISPER_BTN"] or "Whisper invite", function() WhisperInvite(f) end,
 		{ width = 120, tone = "primary" })
 	form.Whisper:SetPoint("RIGHT", form.Close, "LEFT", -W.GUT, 0)
 	if form.Whisper.SetMotionScriptsWhileDisabled then form.Whisper:SetMotionScriptsWhileDisabled(true) end

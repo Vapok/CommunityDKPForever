@@ -12,7 +12,7 @@ Addon-specific domain rules and architecture invariants for **CommunityDKP Forev
 
 ## Branch & Version Policy (effective 2026-12-10)
 - **`v1` (`release/v1.2.1`, currently `v1.2.2`)**: **Feature-locked.** Bug fixes only, to keep `v1` working. Reject or route any new feature request to `v2`.
-- **`v2` (`main`, currently `v2.0.0-alpha.4`)**: Active development line for all new features (`CDKP-###`). Evaluate every `v1` bug fix for forward-port to `main`.
+- **`v2` (`main`, currently `v2.0.0-alpha.5`)**: Active development line for all new features (`CDKP-###`). Evaluate every `v1` bug fix for forward-port to `main`.
 
 ## Tickets & Specs Locations
 - **Open work**: new tickets go in `../Harness/projects/CommunityDKPForever/tickets/backlog.md` (ticket index: `../Harness/projects/CommunityDKPForever/tickets/INDEX.md`).

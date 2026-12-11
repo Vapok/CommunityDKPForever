@@ -793,7 +793,7 @@ core.L = {
   MIGRATIONCANCELED     = "Migration canceled.|n|nPlease disable MonolithDKP and /reload the UI if you want to continue with CommunityDKP without using your current tables and settings.",
   MIGRATIONCOMPLETED    = "Migration complete.|n|nPlease disable MonolithDKP and /reload the UI.",
 
-  CHANGELOG1 = "CommunityDKP Forever v2.0.0-alpha.4 - Experimental Alpha build (Community Teams sync fixes) for World of Warcraft: Forever 1.60.1 (Interface 16001)",
+  CHANGELOG1 = "CommunityDKP Forever v2.0.0-alpha.5 - Experimental Alpha build (Community Team membership and invites) for World of Warcraft: Forever 1.60.1 (Interface 16001)",
   CHANGELOG2 = "- EXPERIMENTAL ALPHA BUILD. Syncing and roster communication changed: v1.X and older won't sync with it. Officers: update before your members.",
   CHANGELOG3 = "- Added: Community Team rosters show who has joined: On team, Not joined yet, or !bid only. Joined status is kept through relogs, and existing members are counted once you update.",
   CHANGELOG4 = "- Added: Right-click a player or a selection on a team roster and choose Invite to team. Invite all not joined sends invites to everyone not joined yet, up to 40 at a time.",

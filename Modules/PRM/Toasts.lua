@@ -251,7 +251,8 @@ local function Untray(match)
 end
 
 local function ToTray(o)
-	o.remaining, o.shown, o.forced = nil, nil, nil
+	o.remaining, o.shown = nil, nil
+	if not o.invite then o.forced = nil end                      -- an officer's invite stays asked for
 	Sweep(Toasts.tray, function(other) return other.key == o.key end)
 	Toasts.tray[#Toasts.tray + 1] = o
 	while #Toasts.tray > TRAY_CAP do table.remove(Toasts.tray, 1) end
@@ -835,6 +836,7 @@ local function LeaderName()
 end
 
 local function IsCompact(o)
+	if o.invite then return false end
 	if (GetNumGroupMembers() or 0) <= COMPACT_ABOVE then return false end
 	local r = Raid.roster[o.by]
 	return not (r and (r.guild or r.friend))
@@ -851,10 +853,12 @@ local function RenderJoin(f, o)
 		At(f.Close, f, 316, -7)
 		return
 	end
-	local warn = o.c and LeaderName() ~= o.c
+	local warn = not o.invite and o.c and LeaderName() ~= o.c
 	f:SetHeight(warn and HEIGHT_WARN or HEIGHT)
 	Text(f, f.Title, (L["RAIDJOIN_TITLE"] or 'Join "%s"?'):format(team), -8)
-	if o.n and o.n > 0 then
+	if o.invite then
+		Text(f, f.Body, (L["RAIDJOIN_INVITE_BODY"] or "%s invited you. You're on the roster."):format(by), -24)
+	elseif o.n and o.n > 0 then
 		Text(f, f.Body, (L["RAIDJOIN_BODY"] or "Leader: %s · %d on roster · you're not on it"):format(by, o.n), -24)
 	else
 		Text(f, f.Body, (L["RAIDJOIN_BODY_NOCOUNT"] or "Leader: %s · you're not on it"):format(by), -24)
@@ -1033,12 +1037,62 @@ local function AutoJoin(o)
 	return why == "already" or why == "rate"
 end
 
+local function PendingInvite(key)
+	local current = Toasts.current
+	if current and current.invite and current.key == key then return true end
+	for _, list in ipairs({ Toasts.queue, Toasts.tray }) do
+		for _, o in ipairs(list) do
+			if o.invite and o.key == key then return true end
+		end
+	end
+	return false
+end
+
+-- The visible toast is redrawn with a newer offer of the same key, keeping its remaining time.
+local function ReplaceCurrent(o)
+	local current = Toasts.current
+	o.shown, o.forced = true, o.forced or current.forced
+	o.remaining, o.deadline = current.remaining, current.deadline
+	expirySerial = expirySerial + 1
+	o.remaining, o.deadline = Remaining(o), nil
+	Toasts.current = o
+	Render(o)
+	StartExpiry(o)
+	if ReviewOnToast() then Pause() end
+end
+
+-- CDKP-066 (AD-71 §7.3): an officer's INVITE. No group, cooldown, snooze or auto-join step: it is asked for.
+-- The caller (PRM.Invite) has already applied the "never" list and its rate limits. o: { teamId, by, nm }
+function Toasts:OfferInvite(o)
+	if PRM.Store.readOnly then return false end
+	local offer = { kind = "join", invite = true, forced = true, teamId = o.teamId, by = o.by, nm = o.nm }
+	if Satisfied(offer) then return false end
+	offer.key = KeyOf(offer)
+	if self.current and self.current.key == offer.key then
+		ReplaceCurrent(offer)
+		return true
+	end
+	Forget(offer.key)
+	table.insert(self.queue, 1, offer)
+	Pump()
+	TrimQueue()
+	UpdateMore()
+	Arm()
+	return true
+end
+
+-- True after "Never" on this team's prompt, this session.
+function Toasts:IsTeamBlocked(teamId)
+	return blockedTeams[teamId] ~= nil
+end
+
 -- offer: { kind = "join", teamId, by, nm, c, n } | { kind = "switch", target, by, c } | { kind = "contested", targets }
 --        | { kind = "notroster", teamId }
 function Toasts:Offer(o)
 	if PRM.Store.readOnly or not IsInGroup() then return false end
 	if Blocked(o) or Stayed(o) or Satisfied(o) then return false end
 	o.key = KeyOf(o)
+	if PendingInvite(o.key) then return true end                 -- the invite already asks
 	if o.kind == "join" then
 		if PRM.Join:RateLeft(o.teamId) > 0 then return false end   -- already asked
 		if AutoJoin(o) then
@@ -1047,15 +1101,8 @@ function Toasts:Offer(o)
 		end
 	end
 
-	local current = self.current
-	if current and current.key == o.key then                     -- a newer offer replaces the older one in place
-		o.shown, o.forced, o.remaining, o.deadline = true, current.forced, current.remaining, current.deadline
-		expirySerial = expirySerial + 1
-		o.remaining, o.deadline = Remaining(o), nil
-		self.current = o
-		Render(o)
-		StartExpiry(o)
-		if ReviewOnToast() then Pause() end
+	if self.current and self.current.key == o.key then           -- a newer offer replaces the older one in place
+		ReplaceCurrent(o)
 		return true
 	end
 	Forget(o.key)
@@ -1078,10 +1125,11 @@ function Toasts:Offer(o)
 end
 
 -- The raid's result changed: switch, picker and unforced Join offers that no longer describe it are dropped.
--- A forced Join (chosen in the contested picker) stays.
+-- A forced Join (chosen in the contested picker) and an officer's invite stay.
 function Toasts:Prune(res)
 	local contested = res.state == "contested" and KeyOf({ kind = "contested", targets = res.targets })
 	local function Stale(o)
+		if o.invite then return false end
 		if o.kind == "switch" then return not (res.state == "won" and res.target == o.target) end
 		if o.kind == "contested" then return o.key ~= contested end
 		if o.kind == "join" then return not o.forced and not (res.state == "won" and res.target == o.teamId) end
@@ -1095,14 +1143,24 @@ function Toasts:Prune(res)
 	Arm()
 end
 
--- AD-42 §2.1: the group ended.
+-- AD-42 §2.1: the group ended. Officer invites do not depend on the group and are kept.
 function Toasts:Reset()
+	local current = self.current
+	if current and current.invite then
+		current.remaining, current.deadline = Remaining(current), nil
+	end
 	CloseReview()
 	Hide()
-	self.queue, self.stay = {}, {}
+	self.stay = {}
+	local function FromGroup(o) return not o.invite end
+	Sweep(self.queue, FromGroup)
+	Sweep(self.tray, FromGroup)
+	if current and current.invite then table.insert(self.queue, 1, current) end
 	ClearHeld()
-	self.tray = {}
 	TrayChanged()
+	Pump()
+	TrimQueue()
+	Arm()
 end
 
 ------------------------------------------------

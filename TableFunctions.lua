@@ -25,11 +25,11 @@ end
 
 -- AD-43 §5.1 (CDKP-037): the row's addon / "!bid only" glyph tint; the accent colour is read at paint time.
 local function PaintFlagTint(row)
-	if not (row.Flag and row.cdkpFlag) then return end
-	if row.cdkpFlag == "bid" then
-		row.Flag:SetVertexColor(W.Colour("textMuted"))
-	else
+	if not (row.Flag and row.cdkpState) then return end
+	if row.cdkpState == "joined" then
 		row.Flag:SetVertexColor(CommDKP.Theme:Color("prm"))
+	else
+		row.Flag:SetVertexColor(W.Colour(row.cdkpState == "bid" and "textMuted" or "warning"))
 	end
 end
 
@@ -150,13 +150,38 @@ local function DKPTable_OnClick(self)
 	CommDKPSelectionCount_Update()
 end
 
+-- D-66.1 (AD-71 §13c): the only group invite / raid conversion call sites. The API is resolved at call time;
+-- the old global is used only when the C_PartyInfo function is missing.
+local function GroupAPI(name)
+	local fn = C_PartyInfo and C_PartyInfo[name]
+	if type(fn) ~= "function" then fn = _G[name] end
+	if type(fn) == "function" then return fn end
+	CommDKP:Print(L["GROUP_API_MISSING"] or "Group invites are not available on this client.")
+end
+
+function CommDKP:InviteToGroup(name)
+	local fn = GroupAPI("InviteUnit")
+	if not fn then return false end
+	fn(name)
+	return true
+end
+
+function CommDKP:ConvertGroupToRaid()
+	local fn = GroupAPI("ConvertToRaid")
+	if not fn then return false end
+	fn()
+	return true
+end
+
 local function Invite_OnEvent(self, event, arg1, ...)
 	if event == "CHAT_MSG_SYSTEM" then
+		if issecretvalue and issecretvalue(arg1) then return end
 		if strfind(arg1, " joins the party.") then
-			ConvertToRaid()
+			local converted = CommDKP:ConvertGroupToRaid()
 			ConvToRaidEvent:UnregisterEvent("CHAT_MSG_SYSTEM")
+			if not converted then return end
 			for i=InvCount+1, #core.SelectedData do
-				InviteUnit(core.SelectedData[i].player)
+				if not CommDKP:InviteToGroup(core.SelectedData[i].player) then break end
 			end
 		end
 	end
@@ -214,7 +239,8 @@ local function BuildRosterRegions(row)
 	row.SbText:SetPoint("LEFT", row.SbGlyph, "RIGHT", TAG_TEXT_GAP, 0)
 end
 
-local function PaintRosterRow(row, record, standby)
+-- reader: Roster:StateReader of the viewed team, one per paint pass
+local function PaintRosterRow(row, record, standby, reader)
 	BuildRosterRegions(row)
 	local name = row.DKPInfo[1]
 	if not row.cdkpRosterPRM then
@@ -225,8 +251,14 @@ local function PaintRosterRow(row, record, standby)
 		row.cdkpRosterPRM = true
 	end
 
-	row.cdkpFlag = CommDKP.PRM.Roster.Flag(record)
-	W.SetGlyph(row.Flag, row.cdkpFlag == "bid" and "bidwave" or "check")
+	row.cdkpState = reader(record)
+	-- rows are recycled: texture and TexCoord are both set on every paint
+	if row.cdkpState == "notjoined" then
+		row.Flag:SetTexture(TEX_PIPS)
+		row.Flag:SetTexCoord(0.875, 1, 0, 1)                       -- the empty ring
+	else
+		W.SetGlyph(row.Flag, row.cdkpState == "bid" and "bidwave" or "check")
+	end
 	PaintFlagTint(row)
 	row.Flag:Show()
 	row.SbGlyph:SetShown(standby)
@@ -242,7 +274,7 @@ end
 
 local function ClearRosterRow(row)
 	if not row.cdkpRosterPRM then return end
-	row.cdkpRosterPRM, row.cdkpFlag = nil, nil
+	row.cdkpRosterPRM, row.cdkpState = nil, nil
 	row.Flag:Hide()
 	row.SbGlyph:Hide()
 	row.SbText:Hide()
@@ -252,19 +284,34 @@ local function ClearRosterRow(row)
 	if name.SetNonSpaceWrap then name:SetNonSpaceWrap(row.cdkpNameWrap[2]) end
 end
 
--- the flag and Standby explained in words, above the history lines
+local STATE_LINES = {
+	joined = { "ROSTER_STATE_JOINED", "On team", "ROSTER_STATE_JOINED_TT", "Has joined this team on their side." },
+	notjoined = { "ROSTER_STATE_NOTJOINED", "Not joined yet",
+		"ROSTER_STATE_NOTJOINED_TT", "On the roster, but has not joined the team on their side." },
+	bid = { "ROSTER_STATE_BID", "!bid only",
+		"ROSTER_STATE_BID_HINT", "Bids by chat. No addon seen on this character yet." },
+}
+
+-- the membership state and Standby explained in words, above the history lines
 local function AddRosterTooltipLines(player, record)
-	local teamId = PRMTeam()
+	local teamId, ctx = PRMTeam()
 	if not teamId then return end
 	local _, _, exact = CommDKP:GetDisplayRank(player)                      -- AD-52 D-52.7
 	if exact then GameTooltip:AddLine((L["CTEAM_RANK_TT"] or "Team role: %s"):format(exact), 1.0, 0.82, 0) end
 	local Roster = CommDKP.PRM.Roster
-	if Roster.Flag(record) == "bid" then
-		GameTooltip:AddLine(L["ROSTER_FLAG_BID"] or "!bid only", 1.0, 0.82, 0)
-		GameTooltip:AddLine(L["ROSTER_FLAG_BID_TT"] or "Bids by chat. The flag flips when this character joins with the addon.", 1.0, 1.0, 1.0, true)
-	else
-		GameTooltip:AddLine(L["ROSTER_FLAG_ADDON"] or "Addon: Yes", 1.0, 0.82, 0)
-		GameTooltip:AddLine(L["ROSTER_FLAG_ADDON_TT"] or "Uses the CommunityDKP Forever addon.", 1.0, 1.0, 1.0, true)
+	local state = Roster:StateOf(teamId, record)
+	local text = STATE_LINES[state]
+	GameTooltip:AddLine(L[text[1]] or text[2], 1.0, 0.82, 0)
+	GameTooltip:AddLine(L[text[3]] or text[4], 1.0, 1.0, 1.0, true)
+	if state ~= "joined" and CommDKP:CanManage("roster.edit", nil, ctx) then
+		local r, g, b = W.Colour("textMuted")
+		GameTooltip:AddLine(L["ROSTER_STATE_INVITE_HINT"] or "Right-click to invite.", r, g, b, true)
+		local age = CommDKP.PRM.Invite and CommDKP.PRM.Invite:LastSent(teamId, player)
+		if age then
+			local line = age < 60 and (L["ROSTER_STATE_INVITED_NOW"] or "Invited just now.")
+				or (L["ROSTER_STATE_INVITED_AGO"] or "Invited %d min ago."):format(math.floor(age / 60))
+			GameTooltip:AddLine(line, r, g, b, true)
+		end
 	end
 	if Roster:IsStandby(teamId, player) then
 		GameTooltip:AddLine(L["ROSTER_STANDBY"] or "Standby", 1.0, 0.82, 0)
@@ -632,6 +679,56 @@ function CommDKP:ViewLimited(raid, standby, raiders)
 	end
 end
 
+-- AD-71 §8.5 (CDKP-066): the invite items at the top of the officer section. The countdown is fixed at open time.
+-- §13a: batch items also pass cooling names so Send can report them; the label counts only invitable ones.
+local function InviteItems(teamId, targets)
+	local Invite, Roster = CommDKP.PRM.Invite, CommDKP.PRM.Roster
+	if not (Invite and Roster.StateReader) then return {} end
+	local state = Roster:StateReader(teamId)
+	local function Item(text, names, batch, disabled)
+		return { text = text, notCheckable = true, disabled = disabled, func = function()
+			LibDD:CloseDropDownMenus()
+			if PRMTeam() == teamId then Invite:Send(teamId, names, { batch = batch }) end
+		end }
+	end
+
+	local items = {}
+	if #targets == 1 then
+		local row = Roster:Row(teamId, targets[1])
+		if row and state(row) ~= "joined" then
+			local ok, why, wait = Invite:CanSend(teamId, targets[1])
+			if why == "ROSTER_INVITE_COOLDOWN" then
+				items[1] = Item((L["ROSTER_MENU_INVITE_WAIT"] or "Invite sent (wait %ds)"):format(wait), {}, false, true)
+			else
+				items[1] = Item(L["ROSTER_MENU_INVITE"] or "Invite to team", { targets[1] }, false, not ok)
+			end
+		end
+	else
+		local names, ready = {}, 0
+		for _, player in ipairs(targets) do
+			local ok, why = Invite:CanSend(teamId, player)
+			if ok then ready = ready + 1 end
+			if ok or why == "ROSTER_INVITE_COOLDOWN" then names[#names + 1] = player end
+		end
+		if ready > 0 then
+			items[1] = Item((L["ROSTER_MENU_INVITE_N"] or "Invite to team (%d)"):format(ready), names, true)
+		end
+	end
+
+	local all, ready = {}, 0
+	for _, entry in pairs(CommDKP:GetTable(CommDKP_DKPTable, true) or {}) do
+		if type(entry) == "table" and entry.player and state(entry) == "notjoined" then
+			local ok, why = Invite:CanSend(teamId, entry.player)
+			if ok then ready = ready + 1 end
+			if ok or why == "ROSTER_INVITE_COOLDOWN" then all[#all + 1] = entry.player end
+		end
+	end
+	if ready > 0 then
+		items[#items + 1] = Item((L["ROSTER_MENU_INVITE_ALL"] or "Invite all not joined (%d)"):format(ready), all, true)
+	end
+	return items
+end
+
 -- AD-43 §5.5 (CDKP-037): in a Community Team the guild-team list tools give way to the synced roster actions;
 -- without roster.edit the Manage sections are removed, not greyed. `menu` is the finished v1.0.0 menu.
 local function ApplyPRMMenu(menu, rowIndex)
@@ -684,6 +781,7 @@ local function ApplyPRMMenu(menu, rowIndex)
 			CommDKP:ConfirmRemoveEntries()
 		end },
 	}
+	for i, item in ipairs(InviteItems(teamId, targets)) do table.insert(section, i + 1, item) end   -- below the title
 	for i, item in ipairs(section) do table.insert(menu, first + i - 1, item) end
 end
 
@@ -730,10 +828,10 @@ local function RightClickMenu(self)
 	menu = {
 		{ text = L["MULTIPLESELECT"], isTitle = true, notCheckable = true}, --1
 		{ text = L["INVITESELECTED"], notCheckable = true, func = function()
-			InvCount = 4 - GetNumSubgroupMembers()
+			InvCount = math.max(0, math.min(4 - GetNumSubgroupMembers(), #core.SelectedData))
 			
 			for i=1, InvCount do
-				InviteUnit(core.SelectedData[i].player)
+				if not CommDKP:InviteToGroup(core.SelectedData[i].player) then return end
 			end
 			if #core.SelectedData >= 5 then
 				ConvToRaidEvent:RegisterEvent("CHAT_MSG_SYSTEM")
@@ -838,7 +936,7 @@ local function RightClickMenu(self)
 	if #core.SelectedData < 2 then
 		menu[1].text = core.WorkingTable[self.index].player;
 		menu[2] = { text = L["INVITE"].." "..core.WorkingTable[self.index].player.." "..L["TORAID"], notCheckable = true, func = function()
-			InviteUnit(core.WorkingTable[self.index].player)
+			CommDKP:InviteToGroup(core.WorkingTable[self.index].player)
 		end }
 
 		local StandbySearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Standby, true), core.WorkingTable[self.index].player)
@@ -1239,6 +1337,7 @@ function CommDKP:DKPTable_Update()
 	local sel = SelectedSet()
 	local teamId, teamCtx = PRMTeam()                      -- AD-43 §5.2: one standby set per pass
 	local standbySet = teamId and StandbySet() or nil
+	local stateReader = teamId and CommDKP.PRM.Roster:StateReader(teamId) or nil
 	-- display-memo signature, once per call (not per row): center column, team, roster revision
 	local sig = tostring(center) .. "|" .. tostring(teamId) .. "|" .. tostring(CommDKP.GuildRoster_GetRev and CommDKP:GuildRoster_GetRev() or 0)
 	if sig ~= dispSig then dispSig = sig; dispVer = dispVer + 1 end
@@ -1298,7 +1397,7 @@ function CommDKP:DKPTable_Update()
 				row.DKPInfo[3]:SetText("|cff00ff00"..CommDKP_round(rec.dkp, rounding).."|r")
 				row:GetNormalTexture():SetAlpha(0.8)
 			end
-			if teamId then PaintRosterRow(row, rec, standbySet[rec.player] == true) else ClearRosterRow(row) end
+			if teamId then PaintRosterRow(row, rec, standbySet[rec.player] == true, stateReader) else ClearRosterRow(row) end
 		else
 			row:Hide()
 			row.player = nil                                     -- AD-62 §5.4

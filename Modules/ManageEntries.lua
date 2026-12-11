@@ -634,6 +634,7 @@ end
 ---------------------------------------
 local PRM_TARGET_W, CARET_W = 146, 18        -- 146 + 1 + 18 = MANAGE_COL
 local SUGGEST_ROWS = 3
+local TEX_PIPS = "Interface\\AddOns\\CommunityDKPForever\\Media\\Textures\\cdkp-pip-states"
 local addActive = false                       -- "Add as active": session only, shared by Add Target and Add Player
 
 -- The viewed Community Team and its context, or nil in Guild Mode.
@@ -716,7 +717,7 @@ local function ShowChip(teamId, res)
 	if res.added > 0 then
 		chip.Glyph:Show()
 		chip.Text:SetPoint("LEFT", chip.Glyph, "RIGHT", 6, 0)
-		chip.Text:SetText((L["ROSTER_CHIP"] or "+%d added (%d addon, %d !bid only)"):format(res.added, res.addon, res.bid))
+		chip.Text:SetText((L["ROSTER_CHIP"] or "+%d added: %d not joined yet, %d !bid only"):format(res.added, res.notjoined or 0, res.bid))
 	else
 		chip.Glyph:Hide()
 		chip.Text:SetPoint("LEFT", chip, "LEFT", 8, 0)
@@ -737,8 +738,8 @@ local function PRMAddRaid(teamId)
 		end
 		ShowChip(teamId, res)
 		if res.added > 0 then
-			CommDKP:Print((L["ROSTER_ADDED_CHAT"] or "%s: added %d (%d addon, %d !bid only)."):format(
-				RosterTeamName(teamId), res.added, res.addon, res.bid))
+			CommDKP:Print((L["ROSTER_ADDED_CHAT"] or "%s: added %d (%d not joined yet, %d !bid only)."):format(
+				RosterTeamName(teamId), res.added, res.notjoined or 0, res.bid))
 		end
 	end)
 end
@@ -928,15 +929,22 @@ local function BuildLegend(tab)
 	local card = W.CreateCard(tab.AddEntriesCard, L["ROSTER_FLAGS_TITLE"] or "Roster flags", 548, 92)
 	card:SetPoint("TOPLEFT", tab.AddEntriesCard, "BOTTOMLEFT", 0, -8)
 	card.Lines = {}
-	for i, def in ipairs({
-		{ "check", "prm", L["ROSTER_LEGEND_ADDON"] or "Addon: Yes — uses the CommunityDKP Forever addon" },
+	for i, def in ipairs({                                  -- row-major: two columns, two rows
+		{ "check", "prm", L["ROSTER_LEGEND_JOINED"] or "On team — has joined" },
+		{ "ring", "warning", L["ROSTER_LEGEND_NOTJOINED"] or "Not joined yet — roster only" },
 		{ "bidwave", "textMuted", L["ROSTER_LEGEND_BID"] or "!bid only — bids by chat" },
 		{ "clock", "textMuted", L["ROSTER_LEGEND_STANDBY"] or "Standby — tag after the name" },
 	}) do
 		local glyph = card.Body:CreateTexture(nil, "ARTWORK")
 		glyph:SetSize(12, 12)
-		glyph:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -11 - (i - 1) * 20)   -- 18 px lines at -8 / -28 / -48
-		W.SetGlyph(glyph, def[1])
+		local col, line = (i - 1) % 2, math.floor((i - 1) / 2)
+		glyph:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD + col * 274, -11 - line * 24)
+		if def[1] == "ring" then                           -- the empty ring of the row glyph
+			glyph:SetTexture(TEX_PIPS)
+			glyph:SetTexCoord(0.875, 1, 0, 1)
+		else
+			W.SetGlyph(glyph, def[1])
+		end
 		local text = W.CreateText(card.Body, "caption", def[3], "LEFT")
 		text:SetPoint("LEFT", glyph, "RIGHT", 6, 0)
 		card.Lines[i] = { Glyph = glyph, Text = text, tint = def[2] }

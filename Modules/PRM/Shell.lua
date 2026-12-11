@@ -39,6 +39,7 @@ Shell.HANDLERS = Shell.HANDLERS or {}
 local HANDLERS = Shell.HANDLERS
 
 -- AD-41 §2.2: kinds that may arrive for a team I am not an active member of, [kind] = function(env, from, dist).
+-- AD-71 §13a: PREMEMBER.INVITE(env, from, dist) (teamId = env.t) is registered by Invite.lua.
 -- They run without a team or a context, so each one validates everything itself.
 Shell.PREMEMBER = Shell.PREMEMBER or {}
 
@@ -189,8 +190,8 @@ local function MyTeam(teamId)
 end
 
 -- Kinds that earn no presence here: a join request comes from a non-member, and the HB, PULL and PULLR handlers
--- note the sender only after checking them (AD-70 §4.4).
-local SILENT = { JOINREQ = true, HB = true, PULL = true, PULLR = true }
+-- note the sender only after checking them (AD-70 §4.4). INVITE / INVACK (AD-71 D-71.10) never count as hearing an officer.
+local SILENT = { JOINREQ = true, HB = true, PULL = true, PULLR = true, INVITE = true, INVACK = true }
 
 -- A decoded envelope from the channel sender. true if a handler was run.
 function Shell:OnMessage(prefix, env, sender, dist)

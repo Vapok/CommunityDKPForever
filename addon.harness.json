@@ -60,6 +60,7 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp060_prm_meta_pages_minor.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp063_settings_propagation.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp064_live_staging.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp065_team_sync.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp065_team_sync.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp066_roster_membership.lua"
   ]
 }

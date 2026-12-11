@@ -262,6 +262,9 @@ local function RosterRowFilter()
 	local showStandby = cb[14]:GetChecked() and true or false
 	local showBid = cb[15]:GetChecked() and true or false
 	if showStandby and showBid then return nil end
+	local ctx = PRM:GetExecContext()
+	if not (ctx and ctx.teamId) then return nil end
+	local state = PRM.Roster:StateReader(ctx.teamId)               -- AD-71 §8.3: a joined !bid player stays listed
 
 	local standby = {}
 	for _, entry in pairs(CommDKP:GetTable(CommDKP_Standby, true) or {}) do
@@ -269,7 +272,7 @@ local function RosterRowFilter()
 	end
 	return function(row)
 		if not showStandby and standby[row.player] then return false end
-		return showBid or PRM.Roster.Flag(row) ~= PRM.Roster.FLAG_BID
+		return showBid or state(row) ~= "bid"
 	end
 end
 

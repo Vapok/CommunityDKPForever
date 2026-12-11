@@ -1480,7 +1480,7 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting, last, 
 		loot = loot, nLoot = #loot, lFirst = loot[1], lLast = loot[#loot],
 		histBy = histBy, lootBy = lootBy,                   -- histIdx / lootIdx: built lazily by the first DEL_* patch
 		standby = state.standby, minBids = state.minBids, maxBids = state.maxBids, maxByItem = state.maxByItem,
-		roster = state.roster, db = state.db,
+		roster = state.roster, db = state.db, supplied = state.supplied,
 	}
 end
 
@@ -1781,7 +1781,7 @@ local function Patch(team, teamId, op)
 	if not s then
 		s = { balances = c.bal, roster = c.roster, db = c.db, maxBids = c.maxBids, maxByItem = c.maxByItem,
 			standby = c.standby, minBids = c.minBids, archive = {}, history = {}, loot = {}, histDeletes = {},
-			lootDeletes = {}, supplied = {} }
+			lootDeletes = {}, supplied = c.supplied or {} }   -- AD-71: the live table, never a copy
 		c.scratch = s
 	end
 	s.balances, s.standby, s.minBids = c.bal, c.standby, c.minBids
@@ -2304,6 +2304,17 @@ end
 ------------------------------------------------
 -- { [author] = { s, h } }: the contiguous linked prefix as of the last rebuild. A copy.
 -- An author whose chain holds an op the pins refute is reported as holding nothing, so the chain is fetched again.
+-- AD-71 D-71.8. true: the value was supplied by a ROSTER_ADD op; false: it was not (a local write, e.g. Meta);
+-- nil: no Commit has run this session for this team (the caller defers). Read-only.
+function Ops:SuppliedValue(teamId, player, field, value)
+	local team = PRM:ResolveTeam(teamId)
+	local c = team and fold[team]
+	local sup = c and c.supplied
+	if not sup then return nil end
+	local f = sup[player] and sup[player][field]
+	return (f ~= nil and f[value] == true) or false
+end
+
 function Ops:GetVV(teamId)
 	local team = PRM:ResolveTeam(teamId)
 	if not team then return {} end

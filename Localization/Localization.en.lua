@@ -1412,11 +1412,12 @@ core.L = {
   ROSTER_INVITE_DLG_NOANSWER = "%s did not answer.",
   ROSTER_INVITE_DLG_LIST = "%d invites were not delivered.",
   ROSTER_INVITE_DLG_MORE = "+%d more",
-  ROSTER_INVITE_DLG_CODE = "Send them the team code instead:",
+  ROSTER_INVITE_DLG_CODE = "Or send the team code, e.g. on Discord:",
   ROSTER_INVITE_DLG_CHOOSE = "They choose 'Join via Team Code' in the team picker and paste it.",
-  ROSTER_INVITE_WHISPER_BTN = "Whisper code",
+  ROSTER_INVITE_WHISPER_BTN = "Whisper invite",
   ROSTER_INVITE_WHISPER_SENT = "Sent",
-  ROSTER_INVITE_WHISPER = "CommunityDKP: to join \"%s\", choose Join via Team Code in the team picker and paste %s",
+  ROSTER_INVITE_WHISPER = "CommunityDKP: I'm inviting you to the Community Team \"%s\". To join, install or update CommunityDKP Forever (CurseForge), then whisper me and I'll invite you again. Or join our raid and accept the Join prompt.",
+  ROSTER_INVITE_WHISPER_SENT_CHAT = "Whisper sent to %s.",
 
   -- Community Teams: !bid from a player who is not on the roster
   NOROSTER_ONE = "%s bid via !bid (not on roster)",

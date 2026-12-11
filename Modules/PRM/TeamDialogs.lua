@@ -1396,6 +1396,116 @@ function Dialogs:OpenQuarantineReview(teamId)
 	if FillReview(f) then Present(f) end
 end
 
+------------------------------------------------
+-- CDKP-066 (AD-71 §8.4, §13b A1): "Invite not delivered". A plain-language whisper to one player (no team code),
+-- or the team code to copy. PRM.Invite opens it, never in combat or an encounter lockdown.
+------------------------------------------------
+local WHISPER_MAX_BYTES, WHISPER_LOCK, LIST_NAMES = 255, 10, 4
+local whisperedAt = {}                                         -- [name] = GetTime() of the last invite whisper
+
+-- One chat line of at most 255 bytes; a long team name is cut at a character boundary. No team code (A1).
+local function WhisperText(teamId)
+	local team = PRM.Store:GetTeam(teamId)
+	local name = Plain(team and team.meta and team.meta.name)
+	local pattern = L["ROSTER_INVITE_WHISPER"]
+		or "CommunityDKP: I'm inviting you to the Community Team \"%s\". To join, install or update CommunityDKP "
+			.. "Forever (CurseForge), then whisper me and I'll invite you again. Or join our raid and accept the Join prompt."
+	local text = pattern:format(name)
+	while #text > WHISPER_MAX_BYTES and name ~= "" do
+		name = Cut(name, Length(name) - 1)
+		text = pattern:format(name)
+	end
+	return text
+end
+
+local function PaintWhisper(f)
+	local b = f.Invite.Whisper
+	local at = f.target and whisperedAt[f.target]
+	local sent = at ~= nil and GetTime() - at < WHISPER_LOCK
+	b:SetText(sent and (L["ROSTER_INVITE_WHISPER_SENT"] or "Sent") or (L["ROSTER_INVITE_WHISPER_BTN"] or "Whisper invite"))
+	b:SetEnabled(not sent and not f.offline)
+end
+
+local function WhisperInvite(f)
+	local name = f.target
+	if not name or f.offline then return end
+	if whisperedAt[name] and GetTime() - whisperedAt[name] < WHISPER_LOCK then return end
+	if CommDKP:SendChat(WhisperText(f.teamId), "WHISPER", nil, name) ~= true then return end
+	whisperedAt[name] = GetTime()
+	-- SuppressTells hides the officer's own whisper, so say it was sent (A1-3).
+	CommDKP:Print(string.format(L["ROSTER_INVITE_WHISPER_SENT_CHAT"] or "Whisper sent to %s.", name))
+	PaintWhisper(f)
+	C_Timer.After(WHISPER_LOCK, function() PaintWhisper(f) end)
+end
+
+local function BuildInvite(f)
+	local form = Panel(f)
+	f.Invite = form
+	form.Reason = Text(form, 0, "label", "warning")
+	form.Names = Text(form, -15, "caption", "warning")
+	Text(form, -31, "caption", "text", L["ROSTER_INVITE_DLG_CODE"] or "Or send the team code, e.g. on Discord:")
+	form.Hint = Text(form, -73, "caption", "textMuted")
+	form.Code = CodeBox(f, form, -45, form.Hint)                 -- select-and-Ctrl+C box; no Copy button (§13a)
+	Text(form, -88, "caption", "textMuted",
+		L["ROSTER_INVITE_DLG_CHOOSE"] or "They choose 'Join via Team Code' in the team picker and paste it.", 2)
+
+	form.Close = W.CreateButton(form, CLOSE or "Close", function() f:Hide() end, { width = 90 })
+	form.Close:SetPoint("BOTTOMRIGHT", form, "BOTTOMRIGHT", 0, 0)
+	form.Whisper = W.CreateButton(form, L["ROSTER_INVITE_WHISPER_BTN"] or "Whisper invite", function() WhisperInvite(f) end,
+		{ width = 120, tone = "primary" })
+	form.Whisper:SetPoint("RIGHT", form.Close, "LEFT", -W.GUT, 0)
+	if form.Whisper.SetMotionScriptsWhileDisabled then form.Whisper:SetMotionScriptsWhileDisabled(true) end
+	form.Whisper:HookScript("OnEnter", function(self)
+		if not (f.offline and f.target and GameTooltip) then return end
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText(W.SafeText(string.format(L["ROSTER_INVITE_DLG_OFFLINE"] or "%s is offline.", f.target)))
+		GameTooltip:Show()
+	end)
+	form.Whisper:HookScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+end
+
+-- "First Name, Second Name +3 more"
+local function ListedNames(names)
+	local shown = {}
+	for i = 1, math.min(LIST_NAMES, #names) do shown[i] = names[i] end
+	local text = table.concat(shown, ", ")
+	if #names > LIST_NAMES then
+		text = text .. " " .. string.format(L["ROSTER_INVITE_DLG_MORE"] or "+%d more", #names - LIST_NAMES)
+	end
+	return text
+end
+
+-- info = { outcome = "offline"|"noanswer"|"list", name = single invite only, names = { ... } }
+function Dialogs:OpenInviteFallback(teamId, info)
+	local team = PRM.Store:GetTeam(teamId)
+	if not (team and team.meta and type(info) == "table") then return false end
+	local f = Build("CommDKP_TeamInvite", 400, 190, "ROSTER_INVITE_DLG_TITLE", "Invite not delivered")
+	if not f.Invite then BuildInvite(f) end
+	local form, list = f.Invite, info.outcome == "list"
+	f.teamId, f.target, f.offline = teamId, not list and info.name or nil, info.outcome == "offline"
+	f.code = Dialogs.CodeFor(teamId)
+
+	local reason
+	if list then
+		reason = string.format(L["ROSTER_INVITE_DLG_LIST"] or "%d invites were not delivered.", #(info.names or {}))
+	elseif f.offline then
+		reason = string.format(L["ROSTER_INVITE_DLG_OFFLINE"] or "%s is offline.", tostring(info.name))
+	else
+		reason = string.format(L["ROSTER_INVITE_DLG_NOANSWER"] or "%s did not answer.", tostring(info.name))
+	end
+	form.Reason:SetText(W.SafeText(reason))
+	form.Names:SetText(list and W.SafeText(ListedNames(info.names or {})) or "")
+	form.Hint:SetText(L["CTEAM_CODE_COPY"] or "Press Ctrl+C to copy, then paste it in chat, Discord or a whisper.")
+	form.Hint:SetTextColor(W.Colour("textMuted"))
+	form.Whisper:SetShown(not list)                              -- list mode: copy-code only
+	if not list then PaintWhisper(f) end
+
+	SetTeamLabel(f, string.format(L["CTEAM_PILL"] or "Community: %s", W.StripEscapes(team.meta.name or "")))
+	Present(f)
+	form.Code:SetCode(f.code)                                    -- no focus: it would take the player's movement keys
+	return true
+end
+
 local refresh = PRM.RefreshTeamUI
 function PRM:RefreshTeamUI(teamId)
 	refresh(self, teamId)

@@ -1404,7 +1404,7 @@ core.L = {
   ROSTER_INVITE_WHISPER_BTN = "Whisper invite",
   ROSTER_INVITE_WHISPER_SENT = "Sent",
   ROSTER_INVITE_WHISPER = "CommunityDKP: I'm inviting you to the Community Team \"%s\". To join, install or update CommunityDKP Forever (CurseForge), then whisper me and I'll invite you again. Or join our raid and accept the Join prompt.",
-  -- ROSTER_INVITE_WHISPER_SENT_CHAT is added in V6 with the TeamDialogs.lua change (keeps section J gated until then)
+  ROSTER_INVITE_WHISPER_SENT_CHAT = "Whisper sent to %s.",
 
   -- Community Teams: !bid from a player who is not on the roster
   NOROSTER_ONE = "%s bid via !bid (not on roster)",

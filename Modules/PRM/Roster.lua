@@ -328,11 +328,23 @@ end
 
 local RETRYABLE = { readonly = true, restricted = true, syncing = true }
 
+-- AD-71 D-71.12: whisper a marker once to a subject outside the group, who misses the group OP. Single-chunk only,
+-- since AceComm multipart whispers can reorder; otherwise the subject catches up on its next pull.
+local function Deliver(teamId, op, name)
+	if CommDKP:IsPlayerInGroup(name) then return end
+	local text = PRM.Wire:EncodeFor(teamId, "OP", op)
+	if not text or #text > PRM.Wire.MAX_CTL then
+		PRM:Trace("roster: marker for %s not whispered (%s bytes)", name, tostring(text and #text))
+		return
+	end
+	PRM.Wire:Send(teamId, "OP", op, "WHISPER", name)
+end
+
 -- AD-71 §4.3: one quiet marker op for those names that have an active row and are not marked yet. Never re-adds a
 -- removed player. A gated call is retried, then dropped. done(marked, why) is called once, when the attempts end.
+-- deliverTo (canonical name or nil) also gets the op by whisper when not in the group.
 -- Returns the marked names (maybe none), or nil, why.
-function Roster:MarkJoined(teamId, names, done, attempt)
-	attempt = attempt or 0
+local function Mark(teamId, names, done, deliverTo, attempt)
 	local marked, why
 	local gate = MarkGate(teamId)
 	if gate then
@@ -348,19 +360,26 @@ function Roster:MarkJoined(teamId, names, done, attempt)
 			if #list == 0 then return list end
 			table.sort(list, function(a, b) return a:lower() < b:lower() end)   -- deterministic op bytes
 			for i, name in ipairs(list) do rows[i] = { player = name, jn = 1 } end   -- the fold keeps src and class
-			local ok, whyNot = Author(job, "ROSTER_ADD", { rows = rows }, true)
+			local ok, whyNot, op = Author(job, "ROSTER_ADD", { rows = rows }, true)
 			if not ok then return nil, whyNot end
+			for _, name in ipairs(list) do
+				if name == deliverTo then Deliver(teamId, op, name) end
+			end
 			return list
 		end)
 	end
 
 	if not marked and RETRYABLE[why] and MARK_RETRY[attempt + 1] and C_Timer then
-		C_Timer.After(MARK_RETRY[attempt + 1], function() self:MarkJoined(teamId, names, done, attempt + 1) end)
+		C_Timer.After(MARK_RETRY[attempt + 1], function() Mark(teamId, names, done, deliverTo, attempt + 1) end)
 		return nil, why
 	end
 	if marked and #marked > 0 and PRM.Joined then PRM.Joined:OnMarked(teamId, marked) end
 	if done then done(marked, why) end
 	return marked, why
+end
+
+function Roster:MarkJoined(teamId, names, done, deliverTo)
+	return Mark(teamId, names, done, deliverTo, 0)
 end
 
 -- A "!bid only" player was seen with the addon: flip the flag and fill in a missing class. The op, or nil.

@@ -2,7 +2,7 @@
 -- CDKP-066 (AD-71 §4, §5): who has joined a Community Team, as officers observe it.
 -- Note(teamId, name, src) takes evidence that a player's own client accepted membership; Backfill(teamId) takes it from
 -- stored data for rows written before the jn marker. Both queue names for the one writer, Roster:MarkJoined.
--- Session memory only: never saved, never sent. No frames.
+-- Session memory only: never saved, never sent. One event frame (login backfill), no UI.
 ------------------------------------------------
 local _, core = ...
 local CommDKP = core.CommDKP
@@ -18,10 +18,14 @@ local BACKUP_JITTER = 10
 local BATCH_MAX = 40               -- names per marker op
 local DUE_SLACK = 0.1              -- names due this close together share an op
 local DEFER_SECONDS = 30           -- AD-71 §5: wait once for the first rebuild
+local LOGIN_DELAY = 60             -- after the AD-70 login pulls, plus up to LOGIN_JITTER
+local LOGIN_JITTER = 30
+local LOGIN_STEP = 10              -- one team at a time
 
-local GROUP_SOURCES = { head = true, meta = true }   -- every officer in the group sees these
+local GROUP_SOURCES = { head = true, meta = true, hb = true }   -- every officer in the group sees these
+local WHISPER_SOURCES = { push = true, pull = true }            -- only this officer saw it
 
-local pending = {}                 -- [teamId] = { [name] = { src, due, flying } }
+local pending = {}                 -- [teamId] = { [name] = { src, due, flying, deliver } }
 local backfilled, deferred = {}, {}
 local announced = {}               -- [teamId] = { [name] = true }
 
@@ -93,23 +97,35 @@ local function Flush(teamId)
 	if #due == 0 then return end
 	table.sort(due, function(a, b) return a:lower() < b:lower() end)
 
-	local batch = {}
-	for i = 1, math.min(#due, BATCH_MAX) do
-		batch[i] = due[i]
-		list[due[i]].flying = true
-	end
-	if #due > BATCH_MAX then C_Timer.After(0, function() Flush(teamId) end) end
 	-- held as pending until the attempts end, so a second sighting cannot start a second retry chain
-	PRM.Roster:MarkJoined(teamId, batch, function()
-		for _, name in ipairs(batch) do list[name] = nil end
-	end)
+	local function Mark(names, deliverTo)
+		for _, name in ipairs(names) do list[name].flying = true end
+		PRM.Roster:MarkJoined(teamId, names, function()
+			for _, name in ipairs(names) do list[name] = nil end
+		end, deliverTo)
+	end
+
+	-- AD-71 D-71.12: a name to be whispered gets its own op (single-chunk); the rest share one
+	local alone, batch, more = {}, {}, false
+	for _, name in ipairs(due) do
+		if list[name].deliver then alone[#alone + 1] = name
+		elseif #batch < BATCH_MAX then batch[#batch + 1] = name
+		else more = true end
+	end
+	if more then C_Timer.After(0, function() Flush(teamId) end) end
+	for _, name in ipairs(alone) do Mark({ name }, name) end
+	if #batch > 0 then Mark(batch) end
 end
 
-local function Queue(teamId, name, src, delay)
+local function Queue(teamId, name, src, delay, deliver)
 	local list = pending[teamId] or {}
 	pending[teamId] = list
-	if list[name] then return false end
-	list[name] = { src = src, due = GetTime() + delay }
+	local e = list[name]
+	if e then
+		if deliver and not e.flying then e.deliver = true end
+		return false
+	end
+	list[name] = { src = src, due = GetTime() + delay, deliver = deliver or nil }
 	C_Timer.After(delay, function() Flush(teamId) end)
 	return true
 end
@@ -125,7 +141,7 @@ function Joined:Note(teamId, name, src)
 	if not row or row.jn == 1 then return end                        -- dropped, not queued
 	local delay = WITNESS_DELAY
 	if GROUP_SOURCES[src] and not Elected(teamId, n) then delay = BACKUP_DELAY + math.random(0, BACKUP_JITTER) end
-	Queue(teamId, n, src, delay)
+	Queue(teamId, n, src, delay, WHISPER_SOURCES[src] == true and not CommDKP:IsPlayerInGroup(n))
 end
 
 ------------------------------------------------
@@ -153,6 +169,7 @@ function Joined:Backfill(teamId, retried)
 		if not retried then
 			if not deferred[teamId] then
 				deferred[teamId] = true
+				PRM.Ops:ScheduleMaterialize(teamId)                    -- local; its Commit schedules the real pass
 				C_Timer.After(DEFER_SECONDS, function() Joined:Backfill(teamId, true) end)
 			end
 			return nil
@@ -188,4 +205,29 @@ function Joined:OnMarked(teamId, names)
 			CommDKP:Print((L["ROSTER_INVITE_JOINED_CHAT"] or "%s joined %s."):format(name, teamName))
 		end
 	end
+end
+
+------------------------------------------------
+-- AD-71 §5, R-C3.3: login and /reload rebuild nothing by themselves, so walk the teams I officer once.
+------------------------------------------------
+local function LoginPass()
+	if PRM.Store.readOnly then return end
+	local count = 0
+	for _, teamId in ipairs(PRM.Store:ListTeamIds()) do
+		if IAmOfficer(teamId) then                                  -- needs my membership to be active
+			C_Timer.After(count * LOGIN_STEP, function() Joined:Backfill(teamId) end)
+			count = count + 1
+		end
+	end
+end
+
+if CreateFrame then
+	local frame = CreateFrame("Frame")
+	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+	frame:SetScript("OnEvent", function(_, _, isInitialLogin, isReloadingUi)
+		if PRM.Store.readOnly or not C_Timer then return end
+		if isInitialLogin or isReloadingUi then
+			C_Timer.After(LOGIN_DELAY + math.random(0, LOGIN_JITTER), LoginPass)
+		end
+	end)
 end

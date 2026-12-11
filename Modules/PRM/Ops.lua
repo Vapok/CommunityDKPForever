@@ -746,9 +746,6 @@ local vvCache = setmetatable({}, { __mode = "k" })        -- [team] = vv (sessio
 local rolesWait = setmetatable({}, { __mode = "k" })      -- [team] = true while an op is ahead of our roles
 -- AD-64 §4.1: session-only fold cache, built by every full Commit; never persisted, never on the wire.
 local fold = setmetatable({}, { __mode = "k" })           -- [team] = cache (see Commit)
--- AD-71 D-71.8: the supplied-values map of the last Commit (session only). AD-64 Patch folds only FAST kinds, none of
--- which is ROSTER_ADD, and its scratch shares this very table (fold cache `supplied`), so the entry stays current.
-local suppliedOf = setmetatable({}, { __mode = "k" })     -- [team] = state.supplied
 
 -- AD-64 §4.1 / D-64.8: drop the cache (an out-of-band mutation happened) and rebuild from the log.
 function Ops:InvalidateFold(teamId)
@@ -1485,7 +1482,6 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting, last, 
 		standby = state.standby, minBids = state.minBids, maxBids = state.maxBids, maxByItem = state.maxByItem,
 		roster = state.roster, db = state.db, supplied = state.supplied,
 	}
-	suppliedOf[team] = state.supplied                       -- AD-71 D-71.8
 end
 
 -- Steps 1-5, as the body of a coroutine. tick() yields when the slice budget is spent.
@@ -1785,7 +1781,7 @@ local function Patch(team, teamId, op)
 	if not s then
 		s = { balances = c.bal, roster = c.roster, db = c.db, maxBids = c.maxBids, maxByItem = c.maxByItem,
 			standby = c.standby, minBids = c.minBids, archive = {}, history = {}, loot = {}, histDeletes = {},
-			lootDeletes = {}, supplied = c.supplied or suppliedOf[team] or {} }   -- AD-71: the live table, never a copy
+			lootDeletes = {}, supplied = c.supplied or {} }   -- AD-71: the live table, never a copy
 		c.scratch = s
 	end
 	s.balances, s.standby, s.minBids = c.bal, c.standby, c.minBids
@@ -2312,7 +2308,8 @@ end
 -- nil: no Commit has run this session for this team (the caller defers). Read-only.
 function Ops:SuppliedValue(teamId, player, field, value)
 	local team = PRM:ResolveTeam(teamId)
-	local sup = team and suppliedOf[team]
+	local c = team and fold[team]
+	local sup = c and c.supplied
 	if not sup then return nil end
 	local f = sup[player] and sup[player][field]
 	return (f ~= nil and f[value] == true) or false

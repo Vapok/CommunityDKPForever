@@ -603,6 +603,7 @@ function CommDKP:ViewLimited(raid, standby, raiders)
 end
 
 -- AD-71 §8.5 (CDKP-066): the invite items at the top of the officer section. The countdown is fixed at open time.
+-- §13a: batch items also pass cooling names so Send can report them; the label counts only invitable ones.
 local function InviteItems(teamId, targets)
 	local Invite, Roster = CommDKP.PRM.Invite, CommDKP.PRM.Roster
 	local state = Roster:StateReader(teamId)
@@ -625,23 +626,27 @@ local function InviteItems(teamId, targets)
 			end
 		end
 	else
-		local names = {}
+		local names, ready = {}, 0
 		for _, player in ipairs(targets) do
-			if Invite:CanSend(teamId, player) then names[#names + 1] = player end
+			local ok, why = Invite:CanSend(teamId, player)
+			if ok then ready = ready + 1 end
+			if ok or why == "ROSTER_INVITE_COOLDOWN" then names[#names + 1] = player end
 		end
-		if #names > 0 then
-			items[1] = Item((L["ROSTER_MENU_INVITE_N"] or "Invite to team (%d)"):format(#names), names, true)
+		if ready > 0 then
+			items[1] = Item((L["ROSTER_MENU_INVITE_N"] or "Invite to team (%d)"):format(ready), names, true)
 		end
 	end
 
-	local all = {}
+	local all, ready = {}, 0
 	for _, entry in pairs(CommDKP:GetTable(CommDKP_DKPTable, true) or {}) do
-		if type(entry) == "table" and entry.player and state(entry) == "notjoined" and Invite:CanSend(teamId, entry.player) then
-			all[#all + 1] = entry.player
+		if type(entry) == "table" and entry.player and state(entry) == "notjoined" then
+			local ok, why = Invite:CanSend(teamId, entry.player)
+			if ok then ready = ready + 1 end
+			if ok or why == "ROSTER_INVITE_COOLDOWN" then all[#all + 1] = entry.player end
 		end
 	end
-	if #all > 0 then
-		items[#items + 1] = Item((L["ROSTER_MENU_INVITE_ALL"] or "Invite all not joined (%d)"):format(#all), all, true)
+	if ready > 0 then
+		items[#items + 1] = Item((L["ROSTER_MENU_INVITE_ALL"] or "Invite all not joined (%d)"):format(ready), all, true)
 	end
 	return items
 end

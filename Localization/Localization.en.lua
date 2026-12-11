@@ -1406,6 +1406,7 @@ core.L = {
   ROSTER_INVITE_REFUSED_JOINED = "%s has already joined %s.",
   ROSTER_INVITE_REFUSED_READONLY = "Team data is read-only, so no invite was sent.",
   ROSTER_INVITE_CAPPED = "Inviting %d players now. Invite again for the rest.",
+  ROSTER_INVITE_SKIPPED = "Players skipped (invited less than a minute ago): %d.",
   ROSTER_INVITE_DLG_TITLE = "Invite not delivered",
   ROSTER_INVITE_DLG_OFFLINE = "%s is offline.",
   ROSTER_INVITE_DLG_NOANSWER = "%s did not answer.",

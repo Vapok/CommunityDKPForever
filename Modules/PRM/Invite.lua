@@ -217,7 +217,7 @@ end
 
 local function LateAck(e)
 	Bucket(pending, e.teamId)[e.name] = nil
-	if GetTime() - e.at > LATE_ACK then return end
+	if not e.at or GetTime() - e.at > LATE_ACK then return end   -- e.at is nil if the send failed
 	e.outcome = "received"
 	local batch = e.batch
 	if batch then
@@ -303,7 +303,7 @@ end
 ------------------------------------------------
 function Invite:Send(teamId, names, opts)
 	if not C_Timer then return 0 end
-	local list, seen, refused = {}, {}, nil
+	local list, seen, refused, skipped = {}, {}, nil, 0
 	for _, raw in ipairs(names or {}) do
 		local n = FullKey(raw)
 		if n and not seen[n] then
@@ -313,8 +313,13 @@ function Invite:Send(teamId, names, opts)
 				list[#list + 1] = n
 			else
 				refused = refused or { name = n, why = why, wait = wait }
+				if why == "ROSTER_INVITE_COOLDOWN" then skipped = skipped + 1 end
 			end
 		end
+	end
+	if skipped > 0 and opts and opts.batch then                      -- UX §4: batches skip cooling players
+		Say("ROSTER_INVITE_SKIPPED", "Players skipped (invited less than a minute ago): %d.", skipped)
+		if #list == 0 then return 0, "ROSTER_INVITE_COOLDOWN" end
 	end
 	if #list == 0 then
 		if refused then SayRefused(teamId, refused.name, refused.why, refused.wait) end

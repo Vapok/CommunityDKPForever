@@ -353,7 +353,8 @@ local RETRYABLE = { readonly = true, restricted = true, syncing = true }
 -- since AceComm multipart whispers can reorder; otherwise the subject catches up on its next pull.
 local function Deliver(teamId, op, name)
 	if CommDKP:IsPlayerInGroup(name) then return end
-	local text = PRM.Wire:EncodeFor(teamId, "OP", op)
+	local env = PRM.Wire:BuildEnvelope(teamId, "OP", op)      -- main has no Wire:EncodeFor (v1 only)
+	local text = env and PRM.Wire:Encode(env)
 	if not text or #text > PRM.Wire.MAX_CTL then
 		PRM:Trace("roster: marker for %s not whispered (%s bytes)", name, tostring(text and #text))
 		return

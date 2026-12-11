@@ -4,11 +4,6 @@ CommunityDKP Forever is an in-game DKP addon for **World of Warcraft: Forever**.
 
 Community Teams give you a second way to run DKP for any group you put together yourself, whether it's in a guild or not. Your guild's own raids still run in **Guild Mode**. The two sit side by side on the main window, each with its own roster, points and history.
 
-- **Game client:** World of Warcraft: Forever `1.60.1` (Interface `16001`)
-- **Install folder:** `World of Warcraft/_forever_/Interface/AddOns/CommunityDKPForever`
-- **Changes:** see [CHANGELOG.md](CHANGELOG.md)
-- **Full guide:** [GitHub Wiki](https://github.com/Vapok/CommunityDKPForever/wiki/Home)
-
 ![Roster window](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/Roster%20Window.png)
 
 ---
@@ -212,7 +207,3 @@ The GitHub Wiki has step-by-step guides, bidding and roster how-tos, and a comma
 
 - [History, Pricing and Exports](https://github.com/Vapok/CommunityDKPForever/wiki/History-Pricing-and-Exports): Looking up loot and DKP history, item prices, and getting your numbers out of the game.
 - [Commands and FAQ](https://github.com/Vapok/CommunityDKPForever/wiki/Commands-and-FAQ): Slash commands, whisper commands, a raid night checklist and common questions.
-
----
-
-CommunityDKP Forever continues CommunityDKP, which was itself forked from [MonolithDKP](https://www.curseforge.com/wow/addons/monolith-dkp). It has been rebuilt for World of Warcraft: Forever.

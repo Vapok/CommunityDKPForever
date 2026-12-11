@@ -683,6 +683,15 @@ function Pull:OnJoined(teamId, from)
 	C_Timer.After(JOIN_RETRY, function() Check(true) end)
 end
 
+-- AD-71 §7.2: an officer invited me to a team I am already in. My verified PULL is what shows them I joined.
+-- true if an attempt started.
+function Pull:OnInvited(teamId, from)
+	local name = Canonical(from)
+	if not name or PRM.Store.readOnly then return false end
+	State(teamId).joinOk[name] = GetTime()
+	return StartAuto(teamId, "invite", { target = name, targetIgnoresGap = true })
+end
+
 ------------------------------------------------
 -- AD-70 §5.5: automatic triggers
 ------------------------------------------------

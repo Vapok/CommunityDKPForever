@@ -3,6 +3,44 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v2.0.0-alpha.5] - 2026-12-11
+
+> **Experimental Alpha build.** Brings the Community Team membership and invite changes from 1.2.3 to 2.0.0. Reminder: v1.X and older will not sync with v2.0.0-alpha.5.
+> Officers: update before your members. Rows added before this build show **Not joined yet** until an updated officer is online.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Added
+
+- **Membership states on the roster.** Every row in a Community Team roster shows one of three states. Team members all see the same ones:
+  - **On team.** The player has joined. Hover for a short explanation.
+  - **Not joined yet.** The player is on the roster but hasn't joined on their side.
+  - **!bid only.** The player isn't joined, and no addon has been seen on that character yet. They bid by chat.
+- **Invite to team.** Officers can right-click a **Not joined yet** or **!bid only** player, or a selection of them, and choose **Invite to team**. The option doesn't appear for players who are already on the team, for non-officers, or in Guild Mode.
+- **Invite all not joined (N).** Invites every **Not joined yet** player on the roster in one click, up to 40 at a time. **!bid only** players are left out, so invite again for the rest.
+- **Invite prompt for the player.** The invited player gets a prompt that names the team and the officer who sent it. Accepting joins them to the team, and their roster and DKP data arrive. Clicking **Not Now** changes nothing. Their state flips to **On team** on your roster once they join.
+- **Invite not delivered.** If the invite can't reach the player (they're offline, they don't answer within a few seconds, or they don't run the addon), the officer gets a message and an **Invite not delivered** box:
+  - The team code is in a box you can select and copy, for Discord or a whisper.
+  - **Whisper invite** sends a plain-language whisper that explains how to install or update CommunityDKP Forever from CurseForge, then how to join the raid and accept the Join prompt. It doesn't include the team code. It works for one player at a time and is greyed out while they're offline.
+- **Existing members are counted.** Players who already synced team data with an updated officer show **On team** after you update, without logging in again. Players you've only seen running the addon in a raid show **Not joined yet** until they join.
+
+### Changed
+
+- **Membership states replace the old Addon check.** A roster-only player no longer looks like a joined member, and roster-only players are no longer labelled **Offline** in roster tooltips or team status.
+- **Joined status survives relogs.** A player who has joined stays **On team** when they log off, or when officers `/reload`.
+
+### Fixed
+
+- **Raid invites from the DKP table no longer error.** **Invite <name> to Raid** and **Invite Selected to Raid** showed a Lua error on the Forever client. They now use the group invite that client supports. If a client can't send group invites at all, you get one chat line saying so.
+
+### Upgrade and Known Limitations
+
+- **Officers: update first.** Rows added before this build show **Not joined yet** until an updated officer is online.
+- If an officer on an older version re-adds a removed player, the row can still read **On team**. To fix it, remove and re-add the player from an updated client.
+- Players on v2.0.0-alpha.4 and older don't see the invite prompt. Use **Whisper invite** to send them the message, or have them join the raid and accept the Join prompt.
+- **Known limitation:** a player who leaves a team still shows **On team**, because leaving only happens on their side and nothing is sent to the team. If someone has left, remove them from the roster to clear it. A fix is planned for a later release.
+
+---
+
 ## [v2.0.0-alpha.4] - 2026-12-10
 
 > **Experimental Alpha build.** Brings the Community Teams sync fixes to 2.0.0. Reminder: v1.X and older will not sync with v2.0.0-alpha.4.

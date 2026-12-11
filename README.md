@@ -4,18 +4,13 @@ CommunityDKP Forever is an in-game DKP addon for **World of Warcraft: Forever**.
 
 Community Teams give you a second way to run DKP for any group you put together yourself, whether it's in a guild or not. Your guild's own raids still run in **Guild Mode**. The two sit side by side on the main window, each with its own roster, points and history.
 
-- **Game client:** World of Warcraft: Forever `1.60.1` (Interface `16001`)
-- **Install folder:** `World of Warcraft/_forever_/Interface/AddOns/CommunityDKPForever`
-- **Changes:** see [CHANGELOG.md](CHANGELOG.md)
-- **Full guide:** [GitHub Wiki](https://github.com/Vapok/CommunityDKPForever/wiki/Home)
-
 ![Roster window](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/Roster%20Window.png)
 
 ---
 
-## Experimental Alpha: 2.0.0 Alpha 2
+## Experimental Alpha: 2.0.0 Alpha 5
 
-The current stable release is **1.2.1**. An experimental **2.0.0 Alpha 2** (v2.0.0-alpha.2) is out for testers: syncing and roster communication changed, so v1.X and older won't sync with it, and Community Teams data saved on the Alpha is read-only on v1.X and older. Report problems on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+The current stable release is **1.2.3**. An experimental **2.0.0 Alpha 5** (v2.0.0-alpha.5) is out for testers: syncing and roster communication changed, so v1.X and older won't sync with it, and Community Teams data saved on the Alpha is read-only on v1.X and older. Alpha 5 adds roster membership states (**On team**, **Not joined yet**, **!bid only**) and lets officers invite roster players to the team. Officers should update before their members. Report problems on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
 
 The [CHANGELOG](CHANGELOG.md) has the full list.
 
@@ -99,7 +94,7 @@ If you want players without the addon to see the drops too, turn on **Raid/Party
 
 ### Community Teams roster and bidding
 
-In a Community Team, the roster `Rank` column and the bidder lists in `Bidding` and `Submit Bid` show `Leader`, `Officer` or `Member`. Hover over a rank to see the exact role, such as `Co-Leader` or `Master Looter`. Team members who are grouped together also share their `Spec`, `Role` and addon `Version` with each other.
+In a Community Team, each roster row shows whether the player is **On team**, **Not joined yet**, or **!bid only**, and officers can right-click those players to **Invite to team**. The roster `Rank` column and the bidder lists in `Bidding` and `Submit Bid` show `Leader`, `Officer` or `Member`. Hover over a rank to see the exact role, such as `Co-Leader` or `Master Looter`. Team members who are grouped together also share their `Spec`, `Role` and addon `Version` with each other.
 
 ### Minimap menu
 
@@ -179,7 +174,3 @@ The GitHub Wiki has step-by-step guides, bidding and roster how-tos, and a comma
 
 - [History, Pricing and Exports](https://github.com/Vapok/CommunityDKPForever/wiki/History-Pricing-and-Exports): Looking up loot and DKP history, item prices, and getting your numbers out of the game.
 - [Commands and FAQ](https://github.com/Vapok/CommunityDKPForever/wiki/Commands-and-FAQ): Slash commands, whisper commands, a raid night checklist and common questions.
-
----
-
-CommunityDKP Forever continues CommunityDKP, which was itself forked from [MonolithDKP](https://www.curseforge.com/wow/addons/monolith-dkp). It has been rebuilt for World of Warcraft: Forever.

@@ -795,12 +795,12 @@ core.L = {
 
   CHANGELOG1 = "CommunityDKP Forever v2.0.0-alpha.4 - Experimental Alpha build (Community Teams sync fixes) for World of Warcraft: Forever 1.60.1 (Interface 16001)",
   CHANGELOG2 = "- EXPERIMENTAL ALPHA BUILD. Syncing and roster communication changed: v1.X and older won't sync with it. Officers: update before your members.",
-  CHANGELOG3 = "- Added: Team data arrives in small whispers with acknowledgments, so lost pieces are re-sent. Members can pull team data from an online officer, and a Sync Now button asks for anything missing.",
-  CHANGELOG4 = "- Added: Waiting for team data panel, and a Waiting for settings strip in Guild Mode while your guild's settings haven't arrived.",
-  CHANGELOG5 = "- Changed: The Context Bar status light has five states. Hover over it to see what each means.",
-  CHANGELOG6 = "- Fixed: Officers re-check team membership after every roster change, so removed players stop receiving team data and new players are recognized without a /reload.",
-  CHANGELOG7 = "- Please report any issues on GitHub Issues.",
-  CHANGELOG8 = "",
+  CHANGELOG3 = "- Added: Community Team rosters show who has joined: On team, Not joined yet, or !bid only. Joined status is kept through relogs, and existing members are counted once you update.",
+  CHANGELOG4 = "- Added: Right-click a player or a selection on a team roster and choose Invite to team. Invite all not joined sends invites to everyone not joined yet, up to 40 at a time.",
+  CHANGELOG5 = "- Added: Invited players get a prompt naming the team and the officer who sent it. If an invite can't be delivered, you get a copyable team code and a Whisper invite button with a plain-language message.",
+  CHANGELOG6 = "- Fixed: raid invites from the DKP table no longer error on the Forever client.",
+  CHANGELOG7 = "- Known limitation: a player who leaves a team still shows On team. Remove them from the roster to clear it. A fix is planned for a later update.",
+  CHANGELOG8 = "- Officers: update first. If an older officer re-added a removed player and it still reads On team, remove and re-add them from an updated client. Players on v2.0.0-alpha.4 and older don't see the invite prompt.",
   CHANGELOG9 = "Maintained by Vapok",
   CHANGELOG10 = "Report issues: https://github.com/Vapok/CommunityDKPForever/issues",
 

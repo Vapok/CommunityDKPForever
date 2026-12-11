@@ -150,13 +150,38 @@ local function DKPTable_OnClick(self)
 	CommDKPSelectionCount_Update()
 end
 
+-- D-66.1 (AD-71 §13c): the only group invite / raid conversion call sites. The API is resolved at call time;
+-- the old global is used only when the C_PartyInfo function is missing.
+local function GroupAPI(name)
+	local fn = C_PartyInfo and C_PartyInfo[name]
+	if type(fn) ~= "function" then fn = _G[name] end
+	if type(fn) == "function" then return fn end
+	CommDKP:Print(L["GROUP_API_MISSING"] or "Group invites are not available on this client.")
+end
+
+function CommDKP:InviteToGroup(name)
+	local fn = GroupAPI("InviteUnit")
+	if not fn then return false end
+	fn(name)
+	return true
+end
+
+function CommDKP:ConvertGroupToRaid()
+	local fn = GroupAPI("ConvertToRaid")
+	if not fn then return false end
+	fn()
+	return true
+end
+
 local function Invite_OnEvent(self, event, arg1, ...)
 	if event == "CHAT_MSG_SYSTEM" then
+		if issecretvalue and issecretvalue(arg1) then return end
 		if strfind(arg1, " joins the party.") then
-			ConvertToRaid()
+			local converted = CommDKP:ConvertGroupToRaid()
 			ConvToRaidEvent:UnregisterEvent("CHAT_MSG_SYSTEM")
+			if not converted then return end
 			for i=InvCount+1, #core.SelectedData do
-				InviteUnit(core.SelectedData[i].player)
+				if not CommDKP:InviteToGroup(core.SelectedData[i].player) then break end
 			end
 		end
 	end
@@ -750,10 +775,10 @@ local function RightClickMenu(self)
 	menu = {
 		{ text = L["MULTIPLESELECT"], isTitle = true, notCheckable = true}, --1
 		{ text = L["INVITESELECTED"], notCheckable = true, func = function()
-			InvCount = 4 - GetNumSubgroupMembers()
+			InvCount = math.max(0, math.min(4 - GetNumSubgroupMembers(), #core.SelectedData))
 			
 			for i=1, InvCount do
-				InviteUnit(core.SelectedData[i].player)
+				if not CommDKP:InviteToGroup(core.SelectedData[i].player) then return end
 			end
 			if #core.SelectedData >= 5 then
 				ConvToRaidEvent:RegisterEvent("CHAT_MSG_SYSTEM")
@@ -858,7 +883,7 @@ local function RightClickMenu(self)
 	if #core.SelectedData < 2 then
 		menu[1].text = core.WorkingTable[self.index].player;
 		menu[2] = { text = L["INVITE"].." "..core.WorkingTable[self.index].player.." "..L["TORAID"], notCheckable = true, func = function()
-			InviteUnit(core.WorkingTable[self.index].player)
+			CommDKP:InviteToGroup(core.WorkingTable[self.index].player)
 		end }
 
 		local StandbySearch = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Standby, true), core.WorkingTable[self.index].player)

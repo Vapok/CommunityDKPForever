@@ -1358,13 +1358,10 @@ core.L = {
   ROSTER_FAIL = "That roster change could not be made: %s.",
   ROSTER_REMOVE_ARCHIVE = "The entry and balance are archived; adding again restores them.",
   ROSTER_FLAGS_TITLE = "Roster flags",
-  ROSTER_LEGEND_ADDON = "Addon: Yes — uses the CommunityDKP Forever addon",
   ROSTER_LEGEND_BID = "!bid only — bids by chat",
   ROSTER_LEGEND_STANDBY = "Standby — tag after the name",
 
   -- Community Teams: roster rows, context menu and filters
-  ROSTER_FLAG_ADDON = "Addon: Yes",
-  ROSTER_FLAG_ADDON_TT = "Uses the CommunityDKP Forever addon.",
   ROSTER_FLAG_BID = "!bid only",
   ROSTER_FLAG_BID_TT = "Bids by chat. The flag flips when this character joins with the addon.",
   ROSTER_STANDBY = "Standby",

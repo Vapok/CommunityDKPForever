@@ -808,7 +808,7 @@ core.L = {
   MIGRATIONCANCELED     = "Migration canceled.|n|nPlease disable MonolithDKP and /reload the UI if you want to continue with CommunityDKP without using your current tables and settings.",
   MIGRATIONCOMPLETED    = "Migration complete.|n|nPlease disable MonolithDKP and /reload the UI.",
 
-  CHANGELOG1 = "CommunityDKP Forever v1.2.2 - Community Teams sync reliability release for World of Warcraft: Forever 1.60.1 (Interface 16001)",
+  CHANGELOG1 = "CommunityDKP Forever v1.2.3 - Community Team membership and invites release for World of Warcraft: Forever 1.60.1 (Interface 16001)",
   CHANGELOG2 = "- Sync Now button in the Community Team bar asks a reachable officer for missing team data.",
   CHANGELOG3 = "- Waiting panels show while team data or settings are still arriving, with a five-state sync indicator.",
   CHANGELOG4 = "- Looting Modes and Options text boxes stage typing right away. Unsaved broadcasts ask Save and Broadcast / Cancel.",

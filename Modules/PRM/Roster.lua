@@ -23,6 +23,7 @@ end
 local BUCKET = "0"
 local WHISPER_RING = 20
 local SUGGEST_MAX = 3
+local MARK_RETRY = { 15, 30, 60 } -- AD-71 §4.3: seconds before each retry of a gated marker
 
 local whispers = {}               -- unique canonical names, newest first
 
@@ -72,6 +73,28 @@ end
 function Roster.Flag(row)
 	if type(row) == "table" and row.src == Roster.FLAG_BID then return Roster.FLAG_BID end
 	return Roster.FLAG_ADDON                                     -- nil: written before CDKP-037
+end
+
+-- AD-71 §3.5: returns fn(row) -> "joined" | "bid" | "notjoined". Team, creator and self are resolved once, so build
+-- one reader per paint pass.
+function Roster:StateReader(teamId)
+	local team = PRM:ResolveTeam(teamId)
+	local creator = team and team.roles and team.roles.creator
+	local me = CommDKP:GetPlayerName()
+	return function(row)
+		if type(row) ~= "table" then return "notjoined" end
+		if row.jn == 1 then return "joined" end
+		if row.player and ((me and CommDKP:SamePlayer(row.player, me))
+			or (creator and CommDKP:SamePlayer(row.player, creator))) then
+			return "joined"
+		end
+		if Roster.Flag(row) == Roster.FLAG_BID then return "bid" end
+		return "notjoined"
+	end
+end
+
+function Roster:StateOf(teamId, row)
+	return self:StateReader(teamId)(row)
 end
 
 -- The active materialized row, or nil (unknown and archived names have none).
@@ -172,7 +195,7 @@ function Roster:Add(teamId, entries, opts)
 	local standby = opts ~= nil and opts.standby == true
 	local sent = {}                                              -- [name] = the src that was sent
 	local result, why = Mutate(teamId, standby, function(job)
-		local result = { added = 0, addon = 0, bid = 0, standby = 0, already = 0, invalid = 0, names = {} }
+		local result = { added = 0, addon = 0, bid = 0, notjoined = 0, standby = 0, already = 0, invalid = 0, names = {} }
 		local rows, seen = {}, {}
 		for _, entry in ipairs(type(entries) == "table" and entries or {}) do
 			local name = type(entry) == "table" and FullName(entry.player) or nil
@@ -183,7 +206,9 @@ function Roster:Add(teamId, entries, opts)
 			else
 				seen[name] = true
 				local src = SourceOf(entry, name)
-				rows[#rows + 1] = { player = name, class = ClassToken(entry.class), src = src }   -- nil keeps a known class
+				-- AD-71 D-71.2: jn is a number; 0 also overwrites the stale 1 of a removed row. nil class keeps a known one.
+				rows[#rows + 1] = { player = name, class = ClassToken(entry.class), src = src,
+					jn = CommDKP:IsSelf(name) and 1 or 0 }
 				result.names[#result.names + 1] = name
 				result.added = result.added + 1
 				sent[name] = src
@@ -210,10 +235,12 @@ function Roster:Add(teamId, entries, opts)
 	end)
 	if not result then return nil, why end
 	-- AD-43 §13.2: the counts describe the settled rows, which may keep a flag other than the one sent
+	local state = self:StateReader(teamId)
 	for _, name in ipairs(result.names) do
 		local row = self:Row(teamId, name)
 		local src = row and Roster.Flag(row) or sent[name]
 		result[src] = result[src] + 1
+		if state(row or { player = name, src = src }) == "notjoined" then result.notjoined = result.notjoined + 1 end
 	end
 	return result, why
 end
@@ -288,6 +315,52 @@ function Roster:Remove(teamId, names)
 		if not sent then return nil, whyNot end
 		return true
 	end)
+end
+
+-- Why a joined marker may not be authored right now (AD-71 D-71.4), or nil.
+local function MarkGate(teamId)
+	if PRM.Store.readOnly then return "readonly" end
+	if CommDKP:IsMessagingRestricted() then return "restricted" end
+	local state = PRM.Trust:State(teamId)
+	if state == "BEHIND" or state == "SYNCING" then return "syncing" end
+	return nil
+end
+
+local RETRYABLE = { readonly = true, restricted = true, syncing = true }
+
+-- AD-71 §4.3: one quiet marker op for those names that have an active row and are not marked yet. Never re-adds a
+-- removed player. A gated call is retried, then dropped. done(marked, why) is called once, when the attempts end.
+-- Returns the marked names (maybe none), or nil, why.
+function Roster:MarkJoined(teamId, names, done, attempt)
+	attempt = attempt or 0
+	local marked, why
+	local gate = MarkGate(teamId)
+	if gate then
+		why = gate
+	else
+		marked, why = Mutate(teamId, false, function(job)
+			local blocked = MarkGate(teamId)                       -- the settle may have changed the trust state
+			if blocked then return nil, blocked end
+			local list, rows = {}, {}
+			for _, e in ipairs(ActiveNames(teamId, names)) do      -- re-checked here: the settle may have folded a removal
+				if e.row.jn ~= 1 then list[#list + 1] = e.name end
+			end
+			if #list == 0 then return list end
+			table.sort(list, function(a, b) return a:lower() < b:lower() end)   -- deterministic op bytes
+			for i, name in ipairs(list) do rows[i] = { player = name, jn = 1 } end   -- the fold keeps src and class
+			local ok, whyNot = Author(job, "ROSTER_ADD", { rows = rows }, true)
+			if not ok then return nil, whyNot end
+			return list
+		end)
+	end
+
+	if not marked and RETRYABLE[why] and MARK_RETRY[attempt + 1] and C_Timer then
+		C_Timer.After(MARK_RETRY[attempt + 1], function() self:MarkJoined(teamId, names, done, attempt + 1) end)
+		return nil, why
+	end
+	if marked and #marked > 0 and PRM.Joined then PRM.Joined:OnMarked(teamId, marked) end
+	if done then done(marked, why) end
+	return marked, why
 end
 
 -- A "!bid only" player was seen with the addon: flip the flag and fill in a missing class. The op, or nil.

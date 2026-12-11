@@ -1017,7 +1017,7 @@ core.L = {
   CTEAM_CREATE_FAIL = "The team could not be created: %s.",
   CTEAM_CREATED = "\"%s\" created. You are the Leader.",
   UI_NOT_READY = "CommunityDKP Forever is still loading. Try again in a few seconds.",
-  UI_BUILD_FAILED = "The window failed to build. Type /reload (Guild Leader: /dkp test for details).",
+  UI_BUILD_FAILED = "The window failed to build. Type /reload. If it keeps happening, report it to the addon author.",
   CTEAM_CODE = "Team Code",
   CTEAM_CODE_COPY = "Press Ctrl+C to copy, then paste it in chat, Discord or a whisper.",
   CTEAM_CODE_COPIED = "Press Ctrl+C — copied",
@@ -1473,7 +1473,7 @@ core.L = {
   GSYNC_PUB_NOTREADY = "Guild settings were not sent: Guild Sync is not ready yet. Try again in a moment.",
   GSYNC_PUB_CATCHUP = "Guild settings were not sent: Guild Sync is still catching up (%d changes). Your edits are kept; try again in a moment.",
   GSYNC_PUB_UNSAVED = "Save or discard your pending changes first. Broadcast sends saved values only.", -- AD-69: unused on 1.2.x (Option 1); 2.0.0 still prints it
-  GSYNC_PREFIX_FAIL = "Guild Sync: could not register %s (code %s). Run /dkp test.",
+  GSYNC_PREFIX_FAIL = "Guild Sync: could not register %s (code %s). Type /reload. If it keeps happening, report it to the addon author.",
 
   -- CDKP-044 (AD-48): Loot Drops window, loot announcements card, /dkp loottest
   LOOTWIN_TITLE = "Loot Drops",

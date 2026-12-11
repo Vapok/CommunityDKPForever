@@ -32,10 +32,12 @@ Wire.KINDS = {                                              -- k -> prefix it ma
 	LIVE = P.RAID,
 	JOINREQ = P.CTL, JOINOK = P.CTL,                        -- AD-41 §5.1: join by code
 	PULL = P.CTL, PULLR = P.CTL, HB = P.CTL,                -- AD-70: member pull, heartbeat
+	INVITE = P.CTL, INVACK = P.CTL,                         -- AD-71 D-71.10: team invite (officer -> player) and its ack
 }
-Wire.TEAMLESS = { JOINREQ = true }                          -- may be built without a local team record
+-- INVACK may be built without a local team record (the invitee is pre-member); INVITE carries a team the officer holds
+Wire.TEAMLESS = { JOINREQ = true, INVACK = true }
 Wire.DROP_IN_LOCKDOWN = { PRES = true, HEAD = true, NEED = true, BATCH = true, BASE = true,    -- AC-32.6
-	PULL = true, PULLR = true, HB = true }
+	PULL = true, PULLR = true, HB = true, INVITE = true }
 Wire.FRAMED_CTL = { PULL = true, PULLR = true, JOINOK = true }   -- AD-70 §3.8: framed when over MAX_CTL
 Wire.MAX_PAGE = 2400          -- BR-32.12: one encoded BATCH/ROLES page
 Wire.MAX_OP = 2000            -- one op, encoded standalone

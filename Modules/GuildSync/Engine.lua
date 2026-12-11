@@ -86,7 +86,7 @@ function E:RegisterPrefix()
 		if not warned then
 			warned = true
 			local fmt = core.L and rawget(core.L, "GSYNC_PREFIX_FAIL")
-				or "Guild Sync: could not register %s (code %s). Run /dkp test."
+				or "Guild Sync: could not register %s (code %s). Type /reload. If it keeps happening, report it to the addon author."
 			CommDKP:Print(fmt:format(GS.PREFIX, tostring(code)))
 		end
 	end

@@ -91,7 +91,7 @@ function Wire:RegisterPrefixes()
 				if not warned then
 					warned = true
 					local fmt = core.L and rawget(core.L, "PRM_PREFIX_FAIL")
-						or "Player-Ran: could not register %s (code %s). Run /dkp test."
+						or "Player-Ran: could not register %s (code %s). Type /reload. If it keeps happening, report it to the addon author."
 					CommDKP:Print(fmt:format(prefix, tostring(code)))
 				end
 			end

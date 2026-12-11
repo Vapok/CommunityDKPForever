@@ -20,6 +20,7 @@ Your saved data carries over as it is.
 - **Membership states on the roster.** Each Community Team roster row shows **On team**, **Not joined yet**, or **!bid only**, so you can tell who has actually joined the team. Hover for what each one means.
 - **Invite to team.** Officers can right-click a player who isn't joined yet, or a selection, and send an invite. **Invite all not joined** sends one to everyone on the roster who isn't joined yet.
 - **Invite not delivered.** If an invite can't reach someone, you get the team code to copy, plus a **Whisper invite** button that sends a plain-language whisper explaining how to join.
+- **Clearer error messages.** Window and sync setup errors now tell you to type `/reload`, and to report it to the addon author if it keeps happening, instead of pointing you at a command meant for the Guild Leader.
 - **Raid invites fixed.** **Invite <name> to Raid** and **Invite Selected to Raid** in the DKP table no longer error on the Forever client.
 
 **Officers: update first.** Rows added before this version show **Not joined yet** until an updated officer is online. If an officer on an older version re-adds a removed player, the row can still read **On team**. To fix it, remove and re-add the player from an updated client.

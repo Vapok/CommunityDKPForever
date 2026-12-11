@@ -29,6 +29,7 @@ Version 1.2.3 makes Community Team membership easy to read. Every roster row now
 ### Fixed
 
 - **Raid invites from the DKP table no longer error.** **Invite <name> to Raid** and **Invite Selected to Raid** showed a Lua error on the Forever client. They now use the group invite that client supports. If a client can't send group invites at all, you get one chat line saying so.
+- **Clearer error messages.** Window and sync setup errors now tell you to type `/reload`, and to report it to the addon author if it keeps happening, instead of pointing you at a command meant for the Guild Leader.
 
 ### Upgrade and Mixed-Version Notes
 

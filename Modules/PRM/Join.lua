@@ -384,7 +384,7 @@ function Join:Approve(teamId, requester)
 	local ok, why = PRM:WithContext(ctx, function()
 		if not OnRoster(team, name) then
 			local op, refused, ops = PRM.Ops:Append(teamId, "ROSTER_ADD",
-				{ rows = { { player = name, class = row.cl or "NONE", src = "addon" } } })
+				{ rows = { { player = name, class = row.cl or "NONE", src = "addon", jn = 0 } } })   -- AD-71: not proof yet
 			if not op then return false, refused end
 			for _, each in ipairs(ops or {}) do PRM.Wire:Send(teamId, "OP", each) end
 		elseif PRM.Roster then

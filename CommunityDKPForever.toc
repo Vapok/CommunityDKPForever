@@ -51,8 +51,10 @@ Modules/PRM/Join.lua
 Modules/PRM/Raid.lua
 Modules/PRM/Meta.lua
 Modules/PRM/Pull.lua
+Modules/PRM/Invite.lua
 Modules/PRM/Toasts.lua
 Modules/PRM/Roster.lua
+Modules/PRM/Joined.lua
 Modules/PRM/TeamDialogs.lua
 Modules/PRM/TeamTab.lua
 Modules/SettingsStaging.lua

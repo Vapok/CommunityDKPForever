@@ -443,6 +443,7 @@ local function OpenStream(teamId, t)
 	local stream, why = PRM.Frames:Open(PRM.Wire.PREFIXES.SYNC, t.target,
 		function() return NextPage(teamId, t) end,
 		{ prio = "BULK", onDone = function(ok)
+			if ok and PRM.Joined then PRM.Joined:Note(teamId, t.target, "push") end   -- AD-71: it only takes frames after accepting
 			if State(teamId).transfer == t then EndTransfer(teamId, ok) end
 		end })
 	if stream then
@@ -730,6 +731,7 @@ HANDLERS.HEAD = function(team, env, from, dist)
 		return true
 	end
 	if not PRM.Trust:IsOfficerNow(team, from) then return false end
+	if PRM.Joined then PRM.Joined:Note(teamId, from, "head") end
 	PRM.Trust:OnDirectHead(team, from, env.d.vv, env.rv)
 	local head = ReadSummary(env)
 	head.at = GetTime()
@@ -816,6 +818,7 @@ local function AnswerPull(teamId, from, env)
 		PRM:Trace("sync: pull from a non-member dropped")
 		return false
 	end
+	if PRM.Joined then PRM.Joined:Note(teamId, from, "pull") end
 	local d = env.d
 	PRM.Trust:NoteHeard(teamId, from)
 	if IsInt(d.fc) and d.fc >= 1 then PRM.Frames:NoteCap(from, d.fc) end
@@ -922,6 +925,7 @@ HANDLERS.HB = function(team, env, from, dist)
 	if dist == "WHISPER" then return false end
 	local teamId = env.t
 	if not PRM.Trust:IsVerifiedMember(team, from) then return false end
+	if PRM.Joined then PRM.Joined:Note(teamId, from, "hb") end
 	PRM.Trust:NoteHeard(teamId, from)
 	local q = env.d.q
 	if not IsSecret(q) and q == true and IsInGroup() and IAmOfficer(teamId) then Engine:ScheduleHead(teamId) end

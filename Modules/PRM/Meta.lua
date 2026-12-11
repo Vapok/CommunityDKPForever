@@ -238,6 +238,19 @@ local function InGroup()
 		or (type(IsInRaid) == "function" and IsInRaid() and true) or false
 end
 
+-- AD-71 §5: backfill runs shortly after a rebuild; Joined itself limits it to once per session per team.
+local BACKFILL_AFTER = 5
+local backfillDue = {}
+
+local function ScheduleBackfill(teamId)
+	if not (teamId and C_Timer) or backfillDue[teamId] then return end
+	backfillDue[teamId] = true
+	C_Timer.After(BACKFILL_AFTER, function()
+		backfillDue[teamId] = nil
+		if PRM.Joined then PRM.Joined:Backfill(teamId) end
+	end)
+end
+
 -- After every Commit (Ops.lua): fill placeholders of rows from the session cache and, for my own row, from the self
 -- overlay. Fill-only, local display data; never sends.
 function Meta:HydrateTeam(team)
@@ -267,6 +280,7 @@ function Meta:HydrateTeam(team)
 	-- was dropped as "not on roster", so force a (debounced, never inline) re-announce.
 	if ownHydrated and InGroup() and team.meta and team.meta.id then self:Schedule(team.meta.id, true) end
 	if changed and CommDKP.QueueRosterRedraw then CommDKP:QueueRosterRedraw() end
+	ScheduleBackfill(team.meta and team.meta.id)
 	return changed
 end
 
@@ -287,6 +301,7 @@ Shell.HANDLERS.META = function(team, env, from, dist)
 	if meta.p ~= nil and Store.CanonicalName(meta.p) ~= from then return Drop(team, from, "name mismatch") end
 	local row = Meta.FindRow(team, from)
 	if not row then return Drop(team, from, "not on roster") end
+	if PRM.Joined then PRM.Joined:Note(team.meta.id, from, "meta") end
 	local changed = Meta.ApplyRow(row, meta, meta.c)
 	Meta:Remember(from, meta)
 	Trace("RECV META team=%s from=%s applied", tostring(team.meta and team.meta.id), tostring(from))

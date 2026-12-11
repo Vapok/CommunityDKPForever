@@ -189,8 +189,8 @@ local function MyTeam(teamId)
 end
 
 -- Kinds that earn no presence here: a join request comes from a non-member, and the HB, PULL and PULLR handlers
--- note the sender only after checking them (AD-70 §4.4).
-local SILENT = { JOINREQ = true, HB = true, PULL = true, PULLR = true }
+-- note the sender only after checking them (AD-70 §4.4). An invite or its ack proves delivery only (AD-71 D-71.11).
+local SILENT = { JOINREQ = true, HB = true, PULL = true, PULLR = true, INVITE = true, INVACK = true }
 
 -- A decoded envelope from the channel sender. true if a handler was run.
 function Shell:OnMessage(prefix, env, sender, dist)

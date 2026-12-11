@@ -637,6 +637,7 @@ end
 ------------------------------------------------
 local vvCache = setmetatable({}, { __mode = "k" })        -- [team] = vv (session only)
 local rolesWait = setmetatable({}, { __mode = "k" })      -- [team] = true while an op is ahead of our roles
+local suppliedOf = setmetatable({}, { __mode = "k" })     -- [team] = the last rebuild's state.supplied (AD-71)
 
 -- Enough shape to fold safely; SavedVariables may have been edited or damaged.
 local function Usable(op)
@@ -1012,6 +1013,7 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting)
 	vvCache[team] = vv
 	team._pinRepair = repair
 	rolesWait[team] = waiting or nil
+	suppliedOf[team] = state.supplied
 end
 
 -- Steps 1-5, as the body of a coroutine. tick() yields when the slice budget is spent.
@@ -1260,6 +1262,17 @@ function Ops:GetVV(teamId)
 	local out = Copy(vv)
 	for a in pairs(team._pinRepair or {}) do out[a] = { s = 0, h = PRM.Hash.ZERO } end
 	return out
+end
+
+-- AD-71 D-71.8: true if some op once supplied value for player's row field, false if none did, nil before the first
+-- rebuild of this session.
+function Ops:SuppliedValue(teamId, player, field, value)
+	local team = PRM:ResolveTeam(teamId)
+	local supplied = team and suppliedOf[team]
+	if not supplied then return nil end
+	local fields = supplied[player]
+	local values = fields and fields[field]
+	return values ~= nil and values[value] == true
 end
 
 -- true if the last rebuild held back an op written under a newer roles version than ours.

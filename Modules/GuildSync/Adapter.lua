@@ -163,7 +163,7 @@ local function FitList(k, x, list)
 	local Ser = LS and LS("AceSerializer-3.0", true)
 	local LD = LS and LS("LibDeflate", true)
 	if not (Ser and LD) then return list end
-	local budget = A.LOOT_FIT_MAX
+	local budget = A.LOOT_FIT_MAX - 48     -- slack: the real hash / ts bytes deflate slightly differently from the placeholders
 	local PRM = CommDKP.PRM
 	local me = PRM and PRM.Store and PRM.Store.CanonicalName(CommDKP:GetPlayerName()) or ""
 	local d = x.d
@@ -175,8 +175,10 @@ local function FitList(k, x, list)
 			for i = 1, n do part[i] = list[i] end
 		end
 		d[A.LOOT_LIST_KEY] = part
-		local env = { v = 1, g = "ffffffff", k = "OP", d = { op = {
-			a = me, c = me .. "#ffff", s = 2147483647, p = "ffffffffffffffff", h = "ffffffffffffffff",
+		-- Header placeholders are worst-case LENGTH and high-entropy (real hashes are incompressible; "ffff..." deflates to almost nothing
+		-- and under-counted the real op by up to ~40 print-safe bytes).
+		local env = { v = 1, g = "9e3779b9", k = "OP", d = { op = {
+			a = me, c = me .. "#c2b2", s = 2147483647, p = "7f4a7c15d1b54a32", h = "c2b2ae3d27d4eb4f",
 			L = 2147483647, ts = 2147483647, e = 2147483647, k = k, t = x.ct or "*", x = x } } }
 		local ok, size = pcall(function()
 			return #LD:EncodeForPrint(LD:CompressDeflate(Ser:Serialize(env), { level = 9 }))

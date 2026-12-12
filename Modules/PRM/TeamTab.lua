@@ -728,7 +728,12 @@ local function BuildLifecycleCard(pane)
 	card.Transfer:HookScript("OnEnter", function(self)
 		if self:IsEnabled() or not GameTooltip then return end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText(L["CTEAM_NEED_COLEADER"] or "Grant a Co-Leader first.", 1, 0.82, 0, 1, true)
+		local tip = L["CTEAM_NEED_COLEADER"] or "Grant a Co-Leader first."
+		if card.cdkpRO then
+			tip = card.cdkpRO == "unknown" and (L["CTEAM_ARCH_UNKNOWN"] or "This team was saved by a newer version of CommunityDKP Forever, so it is read-only in this version. Update the addon to edit it.")
+				or (L["CTEAM_ARCH_V2"] or "This team was upgraded by CommunityDKP Forever v2.0.0, so it is read-only in this version. Update to v2 to edit it.")
+		end
+		GameTooltip:SetText(tip, 1, 0.82, 0, 1, true)
 		GameTooltip:Show()
 	end)
 	card.Transfer:HookScript("OnLeave", HideTip)
@@ -761,6 +766,7 @@ local function FillLifecycle(card, teamId, team)
 	card.Transfer:SetShown(leads)
 	card.Dissolve:SetShown(leads)
 	local ro = PRM.Store:IsTeamReadOnly(teamId)                  -- AD-75 §4.4: upgraded / unknown schema, nothing may change
+	card.cdkpRO = ro and (PRM.Store:TeamReadOnlyReason(team) == "unknown" and "unknown" or "upgraded") or nil
 	card.Transfer:SetEnabled(leads and not ro and HasCoLeader(team))
 	card.Leave:SetShown(member)
 	card.Delete:SetShown(archived)
@@ -777,7 +783,7 @@ local function FillLifecycle(card, teamId, team)
 	end
 	card.Note:SetText(note or "")
 	card.Note:SetShown(note ~= nil)
-	card:SetHeight(CARD_CHROME_H + LINE_H + (note and 20 or 0))
+	card:SetHeight(CARD_CHROME_H + LINE_H + (ro and 36 or note and 20 or 0))   -- the read-only note wraps to 2 lines
 end
 
 ------------------------------------------------

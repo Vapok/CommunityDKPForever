@@ -136,12 +136,12 @@ end
 local function Mutate(teamId, needsStandby, body)
 	local ctx = PRM:TeamContext(teamId)
 	if not (ctx and PRM:ResolveTeam(teamId)) then return nil, "no_team" end
+	if PRM.Store.readOnly then return nil, "readonly" end
+	if PRM.Store:IsTeamReadOnly(teamId) then return nil, "team_readonly" end   -- AD-75 §4.2: no write, no settle
 	if not CommDKP:CanManage("roster.edit", nil, ctx)
 		or (needsStandby and not CommDKP:CanManage("standby.edit", nil, ctx)) then
 		return nil, "not_allowed"
 	end
-	if PRM.Store.readOnly then return nil, "readonly" end
-	if PRM.Store:IsTeamReadOnly(teamId) then return nil, "team_readonly" end   -- AD-75 §4.2: no write, no settle
 
 	Settle(teamId)                                               -- decide against the current op log
 	local job = { teamId = teamId }

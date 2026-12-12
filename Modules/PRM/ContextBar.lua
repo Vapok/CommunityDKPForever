@@ -188,6 +188,24 @@ local function IsArchived(team, member)
 	return not (type(member) == "table" and member.state == "active" and team.meta.state == "active")
 end
 
+-- AD-75 §4.4.1: per-team fail-closed read-only reason ("upgraded" | "unknown"), nil when writable. The global case
+-- has its own handling (PRM is not usable then).
+local function TeamROReason(team)
+	local S = PRM.Store
+	if not (S and S.TeamReadOnlyReason) or S.readOnly or type(team) ~= "table" then return nil end
+	return S:TeamReadOnlyReason(team)
+end
+
+local function ROText(why)
+	if why == "upgraded" then return L["CTEAM_ARCH_V2"] or "This team was upgraded by CommunityDKP Forever v2.0.0, so it is read-only in this version. Update to v2 to edit it." end
+	if why == "unknown" then return L["CTEAM_ARCH_UNKNOWN"] or "This team was saved by a newer version of CommunityDKP Forever, so it is read-only in this version. Update the addon to edit it." end
+	return nil
+end
+
+local function IsTeamRO(team)
+	return TeamROReason(team) ~= nil
+end
+
 local function RoleBadge(team)
 	return ROLE_BADGE[PRM.Roles.RoleOf(team, CommDKP:GetPlayerName())] or ROLE_BADGE.RAIDER
 end
@@ -236,7 +254,13 @@ function CB.Rows()
 				or (L["CTEAM_SUFFIX_ARCHIVED"] or "archived")
 			row.suffix = row.suffix and (row.suffix .. " " .. reason) or reason
 		end
-		if not t.archived and PRM.Trust then
+		local roText = (not t.archived) and ROText(TeamROReason(t.team)) or nil
+		if roText then                                               -- AD-75 §4.4.1: read-only, still in the active section
+			local reason = L["CTEAM_SUFFIX_READONLY"] or "read-only"
+			row.suffix = row.suffix and (row.suffix .. " " .. reason) or reason
+			row.glyph, row.glyphHex = "lock", ARCHIVED_HEX
+			row.tip = roText
+		elseif not t.archived and PRM.Trust then
 			local pip = PIP[(PRM.Trust:DisplayState(t.id))]
 			row.dotHex = pip and pip.hex
 		end
@@ -765,6 +789,8 @@ local function BuildArchiveBanner(f)
 end
 
 local function ArchiveText(team, teamId)
+	local roText = ROText(TeamROReason(team))
+	if roText then return roText end                             -- AD-75: read-only reason outranks dissolved / removed / left
 	if team.meta.state == "dissolved" then
 		local roles = team.roles or {}
 		local rop = roles.chain and roles.chain[team.meta.dissolvedRv]
@@ -801,7 +827,7 @@ end
 local function PipTeam(f)
 	if not f or f.cdkpEmpty then return nil end
 	local team, teamId = ActiveTeam()
-	if not (team and team.meta) or IsTeamArchived(team, teamId) then return nil end
+	if not (team and team.meta) or IsTeamArchived(team, teamId) or IsTeamRO(team) then return nil end
 	return teamId
 end
 
@@ -1225,7 +1251,7 @@ function CB:Layout()
 	if not empty then team, teamId = ActiveTeam() end
 	bar:SetShown(f.cdkpIsPRM == true)
 
-	local archived = IsTeamArchived(team, teamId)
+	local archived = IsTeamArchived(team, teamId) or (team ~= nil and IsTeamRO(team))
 	bar.cdkpArchived = archived
 	CB.PaintBar(bar)
 	LayoutArchiveBanner(f, team, teamId, archived)

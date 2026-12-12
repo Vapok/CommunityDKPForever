@@ -336,6 +336,7 @@ local function WritableTeam(teamId)
 	if IsSecret(teamId) or type(teamId) ~= "string" then return nil, "no_team" end
 	local team = PRM:ResolveTeam(teamId)
 	if not (team and type(team.log) == "table" and type(team.roles) == "table") then return nil, "no_team" end
+	if PRM.Store:TeamReadOnlyReason(team) then return nil, "team_readonly" end   -- AD-75 §4.2
 	return team
 end
 
@@ -1020,6 +1021,7 @@ end
 local function Run(teamId, tick)
 	local team = PRM:ResolveTeam(teamId)
 	if not (team and type(team.mat) == "table") or PRM.Store.readOnly then return end
+	if PRM.Store:TeamReadOnlyReason(team) then return end                 -- AD-75 §4.2: no Commit, Hydrate or trim
 
 	local state = { balances = {}, roster = {}, history = {}, loot = {}, histDeletes = {}, lootDeletes = {},
 		standby = {}, archive = {}, minBids = {}, maxBids = {}, maxByItem = {}, db = {}, supplied = {} }
@@ -1185,6 +1187,7 @@ end
 
 -- Coalesced: a pending rebuild of the same team starts over instead of being queued twice.
 function Ops:ScheduleMaterialize(teamId)
+	if PRM.Store:IsTeamReadOnly(teamId) then return end                  -- AD-75 §4.2: no job, IsPending stays false
 	local job = PendingMaterialize(teamId)
 	if job then
 		job.co = nil
@@ -1194,12 +1197,41 @@ function Ops:ScheduleMaterialize(teamId)
 end
 
 function Ops:MaterializeNow(teamId)
+	if PRM.Store:IsTeamReadOnly(teamId) then return end
 	local pending = PendingMaterialize(teamId)
 	if pending then Remove(pending) end
 	local job = MaterializeJob(teamId)
 	repeat
 		sliceStart = Clock()
 	until Step(job)
+end
+
+-- AD-75 §4.5: rebuild writable teams whose History/Loot an alpha logout strip emptied (schema-2 profiles only).
+function Ops:RehydrateStripped()
+	local Store = PRM.Store
+	if Store.readOnly or Store.profileSchema ~= 2 then return 0 end
+	local n = 0
+	for _, id in ipairs(Store:ListTeamIds()) do
+		local team = Store:GetTeam(id)
+		if not Store.IsReservedKey(id) and type(team) == "table" and type(team.mat) == "table"
+			and type(team.log) == "table" and not Store:TeamReadOnlyReason(team) then
+			local dh = team.mat.DKPHistory
+			if type(dh) == "table" and next(dh["0"] or {}) == nil and next(team.log) ~= nil then
+				self:ScheduleMaterialize(id)
+				n = n + 1
+			end
+		end
+	end
+	return n
+end
+
+-- Runs once the character key is ready (the same hook as the AD-75 §4.4.3 login line).
+if type(PRM.Store.AnnounceReadOnly) == "function" then
+	local announce = PRM.Store.AnnounceReadOnly
+	function PRM.Store:AnnounceReadOnly(key, ...)
+		announce(self, key, ...)
+		if key then pcall(Ops.RehydrateStripped, Ops) end
+	end
 end
 
 -- AD-41 §2.3: a copy ordered by (author, seq descending), stable, so a pinned tip is stored before its ancestors and

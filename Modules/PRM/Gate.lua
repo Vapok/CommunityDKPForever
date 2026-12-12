@@ -31,6 +31,7 @@ end
 local function PrintBlocked(req, reason)
 	local why
 	if reason == "role" then why = L.PRMGATEBLOCKROLE or "your role can't do this."
+	elseif reason == "upgraded" then why = L.PRMGATEBLOCKV2 or "this team was upgraded by v2.0.0 and is read-only in this version."   -- AD-75 §4.2
 	else why = L.PRMGATEBLOCKRO or "this team is read-only." end
 	local line = (L.PRMGATEBLOCKLINE or "%s: %s Nothing was changed: %s."):format(TeamName(req.ctx.teamId), why, req.spec.describe)
 	if req.spec.automated then line = (L.PRMBONUSHELD or "Bonus held: ") .. line end

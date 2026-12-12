@@ -126,6 +126,7 @@ end
 
 -- nil for an unknown team. `sig` is reserved and never set in v1.1.
 function Wire:BuildEnvelope(teamId, k, d)
+	if PRM.Store:IsTeamReadOnly(teamId) then return nil end      -- AD-75 §4.2: a read-only team never originates
 	local team = PRM:ResolveTeam(teamId)
 	local rv
 	if team and type(team.roles) == "table" then
@@ -273,6 +274,7 @@ end
 -- "bad_kind"|"readonly"|"encode" (a framed send can also return "busy", see Frames:SendOne)
 function Wire:Send(teamId, k, d, dist, target)
 	if PRM.Store.readOnly then return false, "readonly" end
+	if PRM.Store:IsTeamReadOnly(teamId) then return false, "team_readonly" end   -- AD-75 §4.2
 	local prefix = k ~= nil and Wire.KINDS[k] or nil
 	if not prefix then return false, "bad_kind" end
 	if not (CommDKP.IsCommGateInstalled and CommDKP:IsCommGateInstalled()) then   -- BR-PR19: never bypass the gate
@@ -313,6 +315,7 @@ end
 -- text, or nil with "bad_kind"|"encode"|"too_large"
 function Wire:EncodeFor(teamId, k, d)
 	if not (k ~= nil and Wire.KINDS[k]) then return nil, "bad_kind" end
+	if PRM.Store:IsTeamReadOnly(teamId) then return nil, "team_readonly" end     -- AD-75 §4.2
 	local env = self:BuildEnvelope(teamId, k, d)
 	local text = env and self:Encode(env)
 	if not text then return nil, "encode" end

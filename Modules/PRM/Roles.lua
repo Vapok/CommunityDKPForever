@@ -86,6 +86,7 @@ end
 ------------------------------------------------
 -- Uses the team's current roles. A team that is not active (dissolved, frozen) is read-only.
 function PRM:RoleAllows(teamId, who, action)
+	if self.Store:IsTeamReadOnly(teamId) then return false end          -- AD-75 §4.2: fail closed
 	local team = self:ResolveTeam(teamId)
 	if not team then return false end
 	if type(team.meta) ~= "table" or team.meta.state ~= "active" then return false end

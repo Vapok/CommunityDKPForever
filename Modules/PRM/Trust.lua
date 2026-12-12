@@ -295,7 +295,7 @@ local sealing = {}                                        -- [teamId .. ":" .. r
 
 -- AD-41 §1.5: the recipient of a TRANSFER endorses it while it is the tip.
 local function ScheduleSeal(team, state)
-	if state.lastOp ~= "TRANSFER" or PRM.Store.readOnly then return end
+	if state.lastOp ~= "TRANSFER" or PRM.Store.readOnly or PRM.Store:TeamReadOnlyReason(team) then return end
 	local me = PRM.Store.CanonicalName(CommDKP:GetPlayerName())
 	if not (me and PRM.Store.IsFullName(me)) or state.creator ~= me then return end
 	local teamId = team.meta.id
@@ -317,6 +317,7 @@ end
 function Trust:RebuildRoles(team)
 	if PRM.Store.readOnly then return false, "readonly" end
 	if type(team) ~= "table" or type(team.meta) ~= "table" or type(team.roles) ~= "table" then return false, "no_team" end
+	if PRM.Store:TeamReadOnlyReason(team) then return false, "team_readonly" end
 	local state, snaps = Replay(team)
 	local before = RoleSignature(team.meta.id)                 -- ahead of the writes below
 	local roles = team.roles
@@ -474,6 +475,7 @@ end
 function Trust:IngestRolesChain(team, rops, from)
 	if PRM.Store.readOnly or type(rops) ~= "table" then return 0 end
 	if type(team) ~= "table" or type(team.meta) ~= "table" or type(team.roles) ~= "table" then return 0 end
+	if PRM.Store:TeamReadOnlyReason(team) then return 0 end
 	local list = {}
 	for _, raw in pairs(rops) do
 		local rop, why = ReadRop(team.meta.id, raw)
@@ -551,6 +553,7 @@ local function Author(teamId, kind, action, fields)
 	local team = PRM:ResolveTeam(teamId)
 	local ctx = team and PRM:TeamContext(teamId)
 	if not (ctx and type(team.roles) == "table") then return false, "no_team" end
+	if PRM.Store:TeamReadOnlyReason(team) then return false, "team_readonly" end
 	if not CommDKP:CanManage(action, nil, ctx) then return false, "role" end
 
 	local rv = team.roles.rv
@@ -640,6 +643,7 @@ function Trust:AuthorRoles(teamId, kind, fields)
 		if PRM.Store.readOnly then return false, "readonly" end
 		local team = PRM:ResolveTeam(teamId)
 		if not (team and type(team.roles) == "table") then return false, "no_team" end
+		if PRM.Store:TeamReadOnlyReason(team) then return false, "team_readonly" end
 		local ok, why = prepare(team, teamId, fields)
 		if not ok then return false, why end
 	end
@@ -832,7 +836,7 @@ end
 
 -- The version vector an officer reported themselves. true if kept as their attestation.
 function Trust:OnDirectHead(team, from, vv, rv)
-	if PRM.Store.readOnly or not self:IsOfficerNow(team, from) or not IsInt(rv, 1) then return false end
+	if PRM.Store.readOnly or PRM.Store:TeamReadOnlyReason(team) or not self:IsOfficerNow(team, from) or not IsInt(rv, 1) then return false end
 	local who = PRM.Store.CanonicalName(from)
 	local now = GetServerTime()
 	team.attest = team.attest or {}
@@ -958,6 +962,9 @@ function PRM:AwardGate(ctx, action)
 	local key = self.Store:GetMyCharKey()
 	local entry = key and self.Store:GetCharEntry(key)
 	local membership = entry and entry.member and entry.member[ctx.teamId]
+	if self.Store:IsTeamReadOnly(ctx.teamId) then
+		return Gate("BLOCK", self.Store.readOnly and "read_only" or "upgraded")   -- AD-75 §4.2
+	end
 	if self.Store.readOnly or not (team and type(team.meta) == "table" and team.meta.state == "active")
 		or not (membership and membership.state == "active") then
 		return Gate("BLOCK", "read_only")

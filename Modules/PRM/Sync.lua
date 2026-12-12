@@ -107,7 +107,7 @@ end
 
 -- Am I a current officer and active member of an active team?
 local function IAmOfficer(teamId)
-	if PRM.Store.readOnly then return false end
+	if PRM.Store.readOnly or PRM.Store:IsTeamReadOnly(teamId) then return false end   -- AD-75 §4.2
 	local ctx = PRM:TeamContext(teamId)
 	return ctx ~= nil and PRM:ResolveTeam(teamId) ~= nil and CommDKP:CanManage("any.officer", nil, ctx) == true
 end
@@ -667,7 +667,7 @@ end
 -- Records team.cpOk[h] for every checkpoint my tables can be compared with right now. Balances are never changed.
 -- Must run straight after a rebuild, or while none is pending.
 function Engine:VerifyCheckpoints(teamId)
-	if PRM.Store.readOnly then return end
+	if PRM.Store.readOnly or PRM.Store:IsTeamReadOnly(teamId) then return end   -- AD-75 §4.2: it writes team.cpOk
 	local team = PRM:ResolveTeam(teamId)
 	if not (team and type(team.log) == "table" and type(team.roles) == "table") or PRM.Ops:WaitingForRoles(teamId) then
 		return
@@ -697,6 +697,7 @@ end
 
 -- Officers only, at most once per 10 minutes per team. The op, or nil + why.
 function Engine:MakeCheckpoint(teamId)
+	if PRM.Store:IsTeamReadOnly(teamId) then return nil, "team_readonly" end   -- AD-75 §4.2
 	if not IAmOfficer(teamId) then return nil, "role" end
 	local st = State(teamId)
 	if st.lastCheckpoint and GetTime() - st.lastCheckpoint < CP_INTERVAL then return nil, "interval" end
@@ -935,6 +936,7 @@ end
 -- Officers announce; members ask the officers to.
 function Engine:GroupCatchUp(teamId)
 	if PRM.Store.readOnly or not (teamId and IsInGroup()) then return end
+	if PRM.Store:IsTeamReadOnly(teamId) then return end                  -- AD-75 §4.2: no HEAD, no HB request
 	if IAmOfficer(teamId) then return self:ScheduleHead(teamId) end
 	local st = State(teamId)
 	st.catchUp = st.catchUp or {}
@@ -947,7 +949,7 @@ end
 local function Beat()
 	if PRM.Store.readOnly or not IsInGroup() then return end
 	local teamId = ActiveTeamId()
-	if not teamId then return end
+	if not teamId or PRM.Store:IsTeamReadOnly(teamId) then return end    -- AD-75 §4.2: no heartbeat, no state
 	local st = State(teamId)
 	st.hbJitter = st.hbJitter or math.random(0, HB_JITTER)
 	local officer = IAmOfficer(teamId)

@@ -29,6 +29,58 @@ local function TableOr(v)
 	return type(v) == "table" and v or {}
 end
 
+-- AD-75 §4.1: per-team fail-closed read-only detection (v1.2.4 never writes team.schema or __prm.schema).
+local CENSUS_MAX = 200000          -- total op slots the census may visit per session; beyond: fail closed
+local censusBudget = CENSUS_MAX
+local roCache = setmetatable({}, { __mode = "k" })
+Store.profileSchema = nil
+
+-- "upgraded" | "unknown" | nil. Iteration only: no hash, no fold, no write.
+local function Census(team)
+	local log = rawget(team, "log")
+	if type(log) ~= "table" then return "unknown" end
+	local kinds = PRM.Ops and PRM.Ops.KINDS
+	if type(kinds) ~= "table" then return "unknown" end
+	for _, chain in pairs(log) do
+		if type(chain) ~= "table" then return "unknown" end
+		for _, x in pairs(chain) do
+			censusBudget = censusBudget - 1
+			if censusBudget <= 0 then censusBudget = 0; return "unknown" end
+			if type(x) ~= "table" then return "unknown" end
+			local ok = x.ok
+			if ok == "COMPACT" or (ok == "CHECKPOINT" and type(x.x) == "table" and x.x.v ~= nil) then return "upgraded" end   -- the v2 marker is op.x.v (AD-75 §3.2 IsV2Artifact)
+			if not kinds[ok] then return "unknown" end
+		end
+	end
+	return nil
+end
+
+-- nil (writable) | "global" | "upgraded" | "unknown". O(1) apart from the once-per-session cached census.
+function Store:TeamReadOnlyReason(team)
+	if self.readOnly then return "global" end
+	if type(team) ~= "table" then return nil end
+	local m = rawget(team, "schema")
+	if m ~= nil and m ~= 1 then return m == 2 and "upgraded" or "unknown" end
+	local b = rawget(team, "base")
+	if b ~= nil then
+		if type(b) ~= "table" or (b.v ~= nil and b.v ~= 1) then
+			return (type(b) == "table" and b.v == 2) and "upgraded" or "unknown"
+		end
+	end
+	if rawget(team, "_baseV1") ~= nil then return "upgraded" end
+	if m == nil and Store.profileSchema == 2 then
+		local c = roCache[team]
+		if c == nil then c = Census(team) or false; roCache[team] = c end
+		return c or nil
+	end
+	return nil
+end
+
+function Store:IsTeamReadOnly(teamId)
+	if self.readOnly then return true end
+	return self:TeamReadOnlyReason(self:GetTeam(teamId)) ~= nil
+end
+
 ------------------------------------------------
 -- AD-37.5.1: schema v1
 ------------------------------------------------
@@ -44,15 +96,22 @@ function Store:MigratePRM(db)
 		p = {}
 		rawset(db, "__prm", p)
 	end
-	if p.schema == nil then p.schema = SCHEMA end
-	if type(p.schema) ~= "number" or p.schema > SCHEMA then
-		self.readOnly = true                                  -- newer client's data: never touch
+	if p.schema == nil then p.schema = SCHEMA end                 -- the only schema write (v1.2.3 behaviour); never team.schema
+	local s = p.schema
+	if type(s) ~= "number" or s % 1 ~= 0 or s < 1 or s > 2 then   -- D-75.7: only genuinely unreadable
+		self.readOnly = true                                      -- newer client's data: never touch
 		return true
 	end
+	Store.profileSchema = s                                       -- session only; never written back
 	p.prefs = TableOr(p.prefs)
 	p.chars = TableOr(p.chars)
 	p.teams = TableOr(p.teams)
-	if self.AttachDefaultsProxy then                          -- metatables are not saved (§5.5, chunk 31B-2)
+	roCache = setmetatable({}, { __mode = "k" })                  -- reset (fixtures call MigratePRM repeatedly)
+	censusBudget = CENSUS_MAX
+	for id, team in pairs(p.teams) do                             -- classify BEFORE attaching proxies
+		if not Store.IsReservedKey(id) and type(team) == "table" then Store:TeamReadOnlyReason(team) end
+	end
+	if self.AttachDefaultsProxy then                              -- metatables are not saved (§5.5, chunk 31B-2)
 		for _, team in pairs(p.teams) do self:AttachDefaultsProxy(team) end
 	end
 	return true
@@ -204,13 +263,37 @@ function Store:EnsureCharEntry(key)
 	return e
 end
 
+-- AD-75 §4.4.3: at most one chat line per session.
+local announced = false
+function Store:AnnounceReadOnly(key)
+	if announced then return end
+	announced = true
+	local L = core.L or {}
+	if self.readOnly then
+		CommDKP:Print(L["PRM_STORE_READONLY_LOGIN"] or "Community Teams data was saved by a newer version of CommunityDKP Forever and is read-only here. Update the addon.")
+		return
+	end
+	local e = self:GetCharEntry(key)
+	local n = 0
+	if e and type(e.member) == "table" then
+		for id in pairs(e.member) do
+			if self:IsTeamReadOnly(id) then n = n + 1 end
+		end
+	end
+	if n > 0 then
+		local fmt = L["PRM_TEAMS_READONLY_LOGIN"] or "Community Teams: %d team(s) were upgraded by CommunityDKP Forever v2.0.0 and are read-only in this version. Update to v2 to edit them."
+		CommDKP:Print(fmt:format(n))
+	end
+end
+
 -- Runs in either mode, with or without a guild or team. The saved mode is not acted on here.
 function Store:RegisterCharacterWhenReady(tries)
-	if self.readOnly then return end
+	if self.readOnly then self:AnnounceReadOnly(); return end
 	tries = tries or 0
 	local key = self:GetMyCharKey()
 	if key then
 		self:EnsureCharEntry(key)
+		self:AnnounceReadOnly(key)
 	elseif tries < REGISTER_MAX_TRIES then
 		C_Timer.After(REGISTER_RETRY_SECONDS, function() self:RegisterCharacterWhenReady(tries + 1) end)
 	else
@@ -330,6 +413,7 @@ function Store:SetMembership(key, id, state)
 	if self.readOnly then return false, "store_readonly" end
 	if not self.IsValidTeamId(id) then return false, "invalid_id" end
 	if not MEMBER_STATES[state] then return false, "invalid_state" end
+	if self:IsTeamReadOnly(id) then return false, "team_readonly" end
 	local e = self:EnsureCharEntry(key)
 	if not e then return false, "not_ready" end
 	local existing = e.member[id]
@@ -357,6 +441,7 @@ end
 function Store:DeleteLocalArchive(key, id)
 	if self.readOnly then return false, "store_readonly" end
 	if not self.IsValidTeamId(id) then return false, "invalid_id" end
+	if self:IsTeamReadOnly(id) then return false, "team_readonly" end
 	local e = self:GetCharEntry(key)
 	local member = e and type(e.member) == "table" and e.member[id]
 	if type(member) ~= "table" then return false, "not_member" end
@@ -407,7 +492,7 @@ end
 function Store:AttachDefaultsProxy(team)
 	local d = type(team) == "table" and type(team.db) == "table" and team.db.defaults
 	if type(d) ~= "table" then return end
-	if rawget(d, "CurrentTeam") == nil then rawset(d, "CurrentTeam", "0") end
+	if rawget(d, "CurrentTeam") == nil and not self:TeamReadOnlyReason(team) then rawset(d, "CurrentTeam", "0") end
 	setmetatable(d, {
 		__index = function(_, k)
 			local g = GMDefaults()

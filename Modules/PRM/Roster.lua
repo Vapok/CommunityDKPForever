@@ -136,11 +136,12 @@ end
 local function Mutate(teamId, needsStandby, body)
 	local ctx = PRM:TeamContext(teamId)
 	if not (ctx and PRM:ResolveTeam(teamId)) then return nil, "no_team" end
+	if PRM.Store.readOnly then return nil, "readonly" end
+	if PRM.Store:IsTeamReadOnly(teamId) then return nil, "team_readonly" end   -- AD-75 §4.2: no write, no settle
 	if not CommDKP:CanManage("roster.edit", nil, ctx)
 		or (needsStandby and not CommDKP:CanManage("standby.edit", nil, ctx)) then
 		return nil, "not_allowed"
 	end
-	if PRM.Store.readOnly then return nil, "readonly" end
 
 	Settle(teamId)                                               -- decide against the current op log
 	local job = { teamId = teamId }
@@ -320,6 +321,7 @@ end
 -- Why a joined marker may not be authored right now (AD-71 D-71.4), or nil.
 local function MarkGate(teamId)
 	if PRM.Store.readOnly then return "readonly" end
+	if PRM.Store:IsTeamReadOnly(teamId) then return "team_readonly" end   -- AD-75 §4.2 (not retryable)
 	if CommDKP:IsMessagingRestricted() then return "restricted" end
 	local state = PRM.Trust:State(teamId)
 	if state == "BEHIND" or state == "SYNCING" then return "syncing" end
@@ -404,7 +406,7 @@ local tried = {}   -- [teamId] = { [name] = true }; Lua session only, never save
 -- sightings = { [canonicalName] = token }. At most one ROSTER_ADD per call. Silent: never prints.
 function Roster:BackfillClasses(teamId, sightings)
 	local ctx = PRM:TeamContext(teamId)
-	if not ctx or PRM.Store.readOnly or InCombatLockdown() then return nil end
+	if not ctx or PRM.Store.readOnly or PRM.Store:IsTeamReadOnly(teamId) or InCombatLockdown() then return nil end   -- AD-75 §4.2
 	if not CommDKP:CanManage("roster.edit", nil, ctx) then return nil end   -- cheap pre-check; Mutate checks again
 	return (Mutate(teamId, false, function(job)
 		local done, rows = tried[teamId] or {}, {}

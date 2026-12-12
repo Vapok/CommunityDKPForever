@@ -202,6 +202,8 @@ function Shell:OnMessage(prefix, env, sender, dist)
 		PRM:Trace("shell: %s envelope refused", tostring(prefix))
 		return false
 	end
+	-- AD-75 §4.2 / §6.3 Gate 3: a read-only team hears nothing. Before MyTeam, PREMEMBER and NoteHeard.
+	if PRM.Store:IsTeamReadOnly(env.t) then return false end
 	local team = MyTeam(env.t)
 	if not team then
 		local pre = rawget(self.PREMEMBER, env.k)

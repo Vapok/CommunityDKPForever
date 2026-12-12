@@ -127,13 +127,14 @@ local function Membership(teamId)
 	return membership ~= nil and membership.state == "active"
 end
 
--- The team, or nil + "readonly"|"not_member"|"archived".
+-- The team, or nil + "readonly"|"team_readonly"|"not_member"|"archived".
 local function Eligible(teamId)
 	if PRM.Store.readOnly then return nil, "readonly" end
 	local team = teamId and PRM:ResolveTeam(teamId)
 	if not (team and type(team.meta) == "table" and type(team.roles) == "table" and Membership(teamId)) then
 		return nil, "not_member"
 	end
+	if PRM.Store:IsTeamReadOnly(teamId) then return nil, "team_readonly" end   -- AD-75 §4.2
 	if team.meta.state ~= "active" then return nil, "archived" end
 	return team
 end
@@ -664,7 +665,7 @@ end
 ------------------------------------------------
 function Pull:OnJoined(teamId, from)
 	local name = Canonical(from)
-	if not name or PRM.Store.readOnly then return end
+	if not name or PRM.Store.readOnly or PRM.Store:IsTeamReadOnly(teamId) then return end   -- AD-75 §4.2
 	local st = State(teamId)
 	local join = { from = name, at = GetTime() }
 	st.join = join
@@ -687,7 +688,7 @@ end
 -- true if an attempt started.
 function Pull:OnInvited(teamId, from)
 	local name = Canonical(from)
-	if not name or PRM.Store.readOnly then return false end
+	if not name or PRM.Store.readOnly or PRM.Store:IsTeamReadOnly(teamId) then return false end   -- AD-75 §4.2
 	State(teamId).joinOk[name] = GetTime()
 	return StartAuto(teamId, "invite", { target = name, targetIgnoresGap = true })
 end

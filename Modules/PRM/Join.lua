@@ -130,13 +130,14 @@ function Join:RateLeft(teamId)
 	return (left > 0 and left <= RATE_SECONDS) and left or 0
 end
 
--- ok, why: "sent"|"rate"|"cap"|"already"|"bare_ungrouped"|"not_ready"|"readonly"|"invalid_id"|"not_full_name"|
+-- ok, why: "sent"|"rate"|"cap"|"already"|"bare_ungrouped"|"not_ready"|"readonly"|"team_readonly"|"invalid_id"|"not_full_name"|
 -- <Wire reason>. When sent, a third value says where: "whisper"|"group".
 function Join:Request(teamId, contact)
 	local Store = PRM.Store
 	if Store.readOnly then return false, "readonly" end
 	if not Store:GetMyCharKey() then return false, "not_ready" end
 	if not Store.IsValidTeamId(teamId) then return false, "invalid_id" end
+	if Store:IsTeamReadOnly(teamId) then return false, "team_readonly" end   -- AD-75 §4.2
 	if contact ~= nil then
 		contact = Store.CanonicalName(contact)
 		if not (contact and Store.IsFullName(contact)) then return false, "not_full_name" end
@@ -472,7 +473,8 @@ end
 -- "removed" (just now), "waiting" (looks removed, not yet trustworthy) or nil.
 CheckRemoved = function(teamId)
 	local team = PRM:ResolveTeam(teamId)
-	if PRM.Store.readOnly or not (team and team.meta and team.roles and IsActiveMember(teamId)) then return nil end
+	if PRM.Store.readOnly or PRM.Store:IsTeamReadOnly(teamId) then return nil end   -- AD-75 §4.2
+	if not (team and team.meta and team.roles and IsActiveMember(teamId)) then return nil end
 	local me = Me()
 	local archive = team.mat and team.mat.Archive and team.mat.Archive[BUCKET]
 	local gone = me and me ~= team.roles.creator and archive and type(archive[me]) == "table"

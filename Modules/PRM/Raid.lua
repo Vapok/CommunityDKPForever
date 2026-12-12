@@ -237,6 +237,7 @@ end
 -- (non-member rule) and the team is not known to be dissolved.
 function Raid:JoinOffer(teamId)
 	if PRM.Store.readOnly or IsActiveMember(teamId) then return nil end
+	if PRM.Store:IsTeamReadOnly(teamId) then return nil end               -- AD-75 §4.2: no claim or offer
 	local team = PRM.Store:GetTeam(teamId)
 	if team and team.meta and team.meta.state == "dissolved" then return nil end
 	local mine = {}
@@ -272,7 +273,8 @@ local function OfferFor(self, res)
 	if PRM:IsPRMContext(active) and active.teamId == res.target then return nil end
 	if not IsActiveMember(res.target) then return self:JoinOffer(res.target) end
 	local team = PRM.Store:GetTeam(res.target)
-	if PRM.Store.readOnly or not (team and team.meta and team.meta.state == "active") then return nil end
+	if PRM.Store.readOnly or PRM.Store:IsTeamReadOnly(res.target) then return nil end   -- AD-75 §4.2
+	if not (team and team.meta and team.meta.state == "active") then return nil end
 	if not self:IsVerified(res) then
 		PRM:Trace("raid: unverified claim, no switch offer")
 		return nil

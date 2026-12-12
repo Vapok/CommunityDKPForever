@@ -239,7 +239,7 @@ function Model.OnBidEnd(s, now)
 	return row
 end
 
-function Model.OnAward(s, itemKey, winner, cost, class, scope)
+function Model.OnAward(s, itemKey, winner, cost, class, scope, spec)
 	itemKey = itemKey ~= nil and tostring(itemKey) or nil
 	if not itemKey then return nil end
 	local row = FindRow(s, itemKey, { ACTIVE = true }, scope) or FindRow(s, itemKey, { NOBIDS = true }, scope) or FindRow(s, itemKey, { WAITING = true }, scope)
@@ -247,6 +247,8 @@ function Model.OnAward(s, itemKey, winner, cost, class, scope)
 	row.winner = (type(winner) == "string" and (CommDKP:StripRealm(winner) or winner)) or winner
 	row.winnerClass = class
 	row.cost = math.abs(tonumber(cost) or 0)
+	local ST = CommDKP.SpecTier
+	row.winnerSpec = ST and ST.Norm(spec) or nil          -- AD-73 10.6: session-only display field
 	return Resolve(s, row, STATES.WINNER)
 end
 
@@ -308,7 +310,7 @@ end
 -- whose section passes match(sec); every other row's ack is dropped. ack == nil clears all. Returns changed.
 local function AckEq(a, b)
 	if a == nil or b == nil then return a == b end
-	return a.kind == b.kind and a.amount == b.amount and a.pct == b.pct and a.lo == b.lo and a.hi == b.hi
+	return a.kind == b.kind and a.amount == b.amount and a.pct == b.pct and a.lo == b.lo and a.hi == b.hi and a.spec == b.spec
 end
 
 function Model.SetAck(s, ack, match)
@@ -318,7 +320,7 @@ function Model.SetAck(s, ack, match)
 		if ack ~= nil and not placed and row.state == STATES.ACTIVE and row.phase == "open" and not sec.retired
 			and row.itemKey == tostring(ack.itemKey) and type(match) == "function" and match(sec) == true then
 			placed = true
-			want = { kind = ack.kind, amount = ack.amount, pct = ack.pct, lo = ack.lo, hi = ack.hi }
+			want = { kind = ack.kind, amount = ack.amount, pct = ack.pct, lo = ack.lo, hi = ack.hi, spec = ack.spec }
 		end
 		if not AckEq(row.ack, want) then row.ack = want; changed = true end
 	end

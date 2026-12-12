@@ -24,6 +24,14 @@ end
 
 local function PRM() return CommDKP.PRM end
 
+-- AD-73: resolved at call time (Modules/SpecTier.lua loads before first use).
+local function NormSpec(v)
+	local T = CommDKP.SpecTier
+	if T and T.Norm then return T.Norm(v) end
+	if v == "MS" or v == "OS" then return v end
+	return nil
+end
+
 local function IsTeamCtx(ctx)
 	local p = PRM()
 	return p ~= nil and type(p.IsPRMContext) == "function" and p:IsPRMContext(ctx) and true or false
@@ -56,8 +64,7 @@ function BA.ItemKeyOf(link)
 	return link:match("|Hitem:(%d+)")
 end
 
-function BA.EntryAck(entry, modes, cost)
-	if type(entry) ~= "table" then return nil end
+local function EntryAckBase(entry, modes, cost)
 	if entry.roll ~= nil then
 		local lo, hi = tostring(entry.range or ""):match("(%d+)%-(%d+)")
 		lo, hi = tonumber(lo), tonumber(hi)
@@ -78,28 +85,36 @@ function BA.EntryAck(entry, modes, cost)
 	return nil
 end
 
+function BA.EntryAck(entry, modes, cost)
+	if type(entry) ~= "table" then return nil end
+	local ack = EntryAckBase(entry, modes, cost)
+	if ack then ack.spec = NormSpec(entry.spec) end
+	return ack
+end
+
 function BA.SameAck(a, b)
 	if a == nil and b == nil then return true end
 	if a == nil or b == nil then return false end
-	return a.kind == b.kind and a.amount == b.amount and a.pct == b.pct and a.lo == b.lo and a.hi == b.hi
+	return a.kind == b.kind and a.amount == b.amount and a.pct == b.pct and a.lo == b.lo and a.hi == b.hi and a.spec == b.spec
 end
 
 function BA.Encode(val, cid, itemKey)
 	if val == nil then return { v = BA.WIRE_V, c = cid, i = itemKey, k = "x" } end
 	if val.kind == "roll" then
-		return { v = BA.WIRE_V, c = cid, i = itemKey, k = "r", a = val.amount, lo = val.lo, hi = val.hi }
+		return { v = BA.WIRE_V, c = cid, i = itemKey, k = "r", a = val.amount, lo = val.lo, hi = val.hi, s = val.spec }
 	end
-	return { v = BA.WIRE_V, c = cid, i = itemKey, k = "d", a = val.amount, p = val.pct or nil }
+	return { v = BA.WIRE_V, c = cid, i = itemKey, k = "d", a = val.amount, p = val.pct or nil, s = val.spec }
 end
 
 local function IsInt(n) return n == math.floor(n) end
 
 function BA.Validate(t)
 	if type(t) ~= "table" or secret(t) then return nil, "type" end
-	local v, c, i, k, a, p, lo, hi = t.v, t.c, t.i, t.k, t.a, t.p, t.lo, t.hi
-	for _, f in ipairs({ v, c, i, k, a, p, lo, hi }) do
+	local v, c, i, k, a, p, lo, hi, s = t.v, t.c, t.i, t.k, t.a, t.p, t.lo, t.hi, t.s
+	for _, f in ipairs({ v, c, i, k, a, p, lo, hi, s }) do
 		if secret(f) then return nil, "secret" end
 	end
+	local spec = IsText(s) and NormSpec(s) or nil   -- unknown values are dropped, never rejected
 	if v ~= BA.WIRE_V then return nil, "version" end
 	if not (c == "g" or ValidTeamId(c)) then return nil, "ctx" end
 	if not (IsText(i) and #i <= 10 and i:match("^%d+$")) then return nil, "item" end
@@ -108,12 +123,12 @@ function BA.Validate(t)
 		return { cid = c, itemKey = i, clear = true }
 	elseif k == "d" then
 		if not (IsNum(a) and a >= 0 and a <= BA.MAX_VALUE) then return nil, "amount" end
-		return { cid = c, itemKey = i, clear = false, kind = "dkp", amount = a, pct = (p == true) or nil }
+		return { cid = c, itemKey = i, clear = false, kind = "dkp", amount = a, pct = (p == true) or nil, spec = spec }
 	elseif k == "r" then
 		if not (IsNum(a) and IsNum(lo) and IsNum(hi)) then return nil, "roll" end
 		if not (IsInt(a) and IsInt(lo) and IsInt(hi)) then return nil, "roll" end
 		if lo < 0 or hi > BA.MAX_VALUE or lo > hi or a < lo or a > hi then return nil, "roll" end
-		return { cid = c, itemKey = i, clear = false, kind = "roll", amount = a, lo = lo, hi = hi }
+		return { cid = c, itemKey = i, clear = false, kind = "roll", amount = a, lo = lo, hi = hi, spec = spec }
 	end
 	return nil, "kind"
 end
@@ -134,13 +149,15 @@ function BA.FormatAmount(a, pct)
 end
 
 function BA.Text(val)
-	if type(val) ~= "table" then return "", "" end
+	if type(val) ~= "table" then return "", "", "" end
+	local spec = NormSpec(val.spec)
+	local suffix = spec and (L.BIDACK_SPEC or "(%s)"):format(L["MSOS_" .. spec] or spec) or ""
 	if val.kind == "roll" then
 		return L.BIDACK_ROLL or "Roll accepted:",
-			(L.BIDACK_ROLLVAL or "%d (%d-%d)"):format(val.amount or 0, val.lo or 0, val.hi or 0)
+			(L.BIDACK_ROLLVAL or "%d (%d-%d)"):format(val.amount or 0, val.lo or 0, val.hi or 0), suffix
 	end
 	return L.BIDACK_BID or "Bid accepted:",
-		(L.BIDACK_DKP or "%s DKP"):format(BA.FormatAmount(val.amount, val.pct))
+		(L.BIDACK_DKP or "%s DKP"):format(BA.FormatAmount(val.amount, val.pct)), suffix
 end
 
 ------------------------------------------------------------------ bidder side
@@ -211,7 +228,7 @@ function BA:Apply(t, from, source)
 	if v.clear then
 		self:Clear("withdrawn")
 	else
-		self.current = { cid = v.cid, itemKey = v.itemKey, kind = v.kind, amount = v.amount, pct = v.pct, lo = v.lo, hi = v.hi }
+		self.current = { cid = v.cid, itemKey = v.itemKey, kind = v.kind, amount = v.amount, pct = v.pct, lo = v.lo, hi = v.hi, spec = v.spec }
 		self:Notify()
 	end
 	Trace("RECV BIDACK from=%s applied k=%s", tostring(from), v.clear and "x" or (v.kind == "roll" and "r" or "d"))

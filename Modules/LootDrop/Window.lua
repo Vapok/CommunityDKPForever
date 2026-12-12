@@ -503,12 +503,44 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 			rf.AckCheck:ClearAllPoints(); rf.AckCheck:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 12, -26)
 			rf.Ack:ClearAllPoints(); rf.Ack:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 26, -25)
 			rf.Ack:SetWidth(ackW)
-			local lead, value = BA.Text(ack)
-			rf.Ack:SetText(Tint(GREEN, lead) .. " " .. Tint(P("gold"), value))
+			local lead, value, suffix = BA.Text(ack)
+			local ST = CommDKP.SpecTier
+			if not (ST and ST.Enabled(core.DB and core.DB.modes)) then suffix = "" end
+			local valCol = P("gold")
+			if suffix ~= "" and ack.spec == "OS" then valCol = { 0.788, 0.824, 0.875, 1 } end   -- #C9D2DF; MS keeps gold (prmHi in Team)
+			local function Build(ld, val)
+				return Tint(GREEN, ld) .. " " .. Tint(valCol, val) .. ((suffix ~= "" and (" " .. Tint(valCol, suffix))) or "")
+			end
+			rf.Ack:SetText(Build(lead, value))
+			if (rf.Ack:GetStringWidth() or 0) > ackW then
+				lead = (ack.kind == "roll" and L.BIDACK_ROLL_SHORT or L.BIDACK_BID_SHORT) or lead
+				rf.Ack:SetText(Build(lead, value))
+				local n = #value
+				while (rf.Ack:GetStringWidth() or 0) > ackW and n > 1 do   -- only now truncate the amount; the suffix is kept
+					n = n - 1
+					rf.Ack:SetText(Build(lead, value:sub(1, n) .. "..."))
+				end
+			end
 			shownAck = true
 		end
 	end
 	SetShown(rf.AckSep, shownAck); SetShown(rf.AckCheck, shownAck); SetShown(rf.Ack, shownAck)
+	-- AD-73 U-69.4: winner's recorded spec chip at the end of the cost text + 7 px (WINNER rows only, toggle ON)
+	local ST, W, chip = CommDKP.SpecTier, CommDKP.Widgets, rf.WinnerSpec
+	if st == "WINNER" and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) and not chip and W.CreateSpecChip then
+		chip = W.CreateSpecChip(rf, 22, 13)                       -- pooled with the row, created once on the first awarded paint
+		rf.WinnerSpec = chip
+	end
+	if chip then
+		if st == "WINNER" and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) then
+			chip:ClearAllPoints()
+			chip:SetPoint("TOPLEFT", rf, "TOPLEFT", TEXT_LEFT + ceil(rf.State:GetStringWidth() or 0) + 7, -24)
+			W.PaintSpecChip(chip, row.winnerSpec)
+			chip:Show()
+		else
+			W.PaintSpecChip(chip, nil)
+		end
+	end
 	rf.Hit:SetWidth(min(260, budget + 30))
 	if open then Win:UpdateTimer(Win.lastRemaining, rf) end
 	rf:Show()

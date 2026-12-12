@@ -241,6 +241,7 @@ local function GetWF()
 			NOTSUBMITTEDBID = L["NOTSUBMITTEDBID"], ONLYONEROLLWARN = L["ONLYONEROLLWARN"], ROLLNOTACCEPTED = L["ROLLNOTACCEPTED"],
 			CANTCANCELROLL = L["CANTCANCELROLL"], DKPAVAILABLE = L["DKPAVAILABLE"], NOBIDINPROGRESS = L["NOBIDINPROGRESS"],
 			BIDCANCELLED = L["BIDCANCELLED"],
+			ROLLSPEC = (L["MSOS_ROLLSPEC"] or ""):match("^([^%%]*)"), ROLLLOCKED = (L["MSOS_ROLLLOCKED"] or ""):match("^([^%%]*)"),
 			manualDenied = L["YOURBID"].." "..L["MANUALLYDENIED"],
 		}
 	end
@@ -282,6 +283,10 @@ ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER_INFORM", function(self, event,
 		elseif strfind(msg, wf.NOBIDINPROGRESS) == 1 then
 			return true
 		elseif strfind(msg, wf.BIDCANCELLED) == 1 then
+			return true
+		elseif wf.ROLLSPEC ~= "" and strfind(msg, wf.ROLLSPEC, 1, true) == 1 then
+			return true
+		elseif wf.ROLLLOCKED ~= "" and strfind(msg, wf.ROLLLOCKED, 1, true) == 1 then
 			return true
 		end
 	end

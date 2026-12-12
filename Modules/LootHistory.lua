@@ -218,6 +218,8 @@ local function DeleteLootHistoryEntry(index)
 		index = newIndex,
 		deletes = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]].index
 	}
+	local origSpec = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]].spec
+	if origSpec ~= nil then tempTable.spec = origSpec end   -- AD-73 §3.3 / §10.5: only when present (byte-identical otherwise)
 
 	if search_player then
 		CommDKP:GetTable(CommDKP_DKPTable, true)[search_player[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search_player[1][1]].dkp + tempTable.cost 							-- refund previous looter
@@ -546,8 +548,22 @@ local COLUMNS = {   -- AD-22.2.1 (CDKP-015a): Σ 510; Date text area 84 − 12 =
 	{ key = "cost",   w = 52,  align = "RIGHT", label = function() return L["LOGCOL_COST"] or "Cost" end },
 	{ key = "boss",   w = 102, align = "LEFT",  label = function() return L["LOGCOL_BOSSZONE"] or "Boss / Zone" end },
 }
-local function ColW(key) for _, c in ipairs(COLUMNS) do if c.key == key then return c.w end end return 0 end
-local BOSS_TEXT_W = ColW("boss") - 2 * CELL_PAD      -- 90; BR-15.2.3: looked up by key, never by index
+local COLUMNS_MSOS = {  -- AD-73 §10.5 (U-69.6): Σ 510; item 176 -> 156 and boss 102 -> 86, plus the 36 px Spec column
+	{ key = "date",   w = 84,  align = "LEFT",   label = COLUMNS[1].label },
+	{ key = "player", w = 96,  align = "LEFT",   label = COLUMNS[2].label },
+	{ key = "item",   w = 156, align = "LEFT",   label = COLUMNS[3].label },
+	{ key = "spec",   w = 36,  align = "CENTER", label = function() return L["MSOS_SPEC"] or "Spec" end },
+	{ key = "cost",   w = 52,  align = "RIGHT",  label = COLUMNS[4].label },
+	{ key = "boss",   w = 86,  align = "LEFT",   label = COLUMNS[5].label },
+}
+local function ColW(key, cols)
+	for _, c in ipairs(cols or COLUMNS) do if c.key == key then return c.w end end
+	return 0
+end
+local BOSS_TEXT_W_BY = { [false] = ColW("boss") - 2 * CELL_PAD, [true] = ColW("boss", COLUMNS_MSOS) - 2 * CELL_PAD }   -- 90 / 74; BR-15.2.3: by key
+local BOSS_TEXT_W = BOSS_TEXT_W_BY[false]
+local LABEL_KEYS = { "date", "player", "item", "spec", "cost", "boss" }
+local MS_HEX_FALLBACK, OS_HEX = "ffd4af37", "ff8C97A6"
 local ITEM_ICON_X, ITEM_TEXT_X = 5, 26               -- §13.5.2: 16x16 icon at +5, link text at +26
 local GUIDE_COLOR = { 0.478, 0.373, 0.165, 0.35 }    -- trimQuiet @ 35 % (§13.5.1)
 
@@ -653,9 +669,28 @@ end
 -- Tooltip (shipped :575-672, moved verbatim into the row; reads row.entry). Additions: (Reassigned) and the
 -- UX "Zone: Boss  MM/DD/YY HH:MM" last line.
 ---------------------------------------
+local SpecTier = CommDKP.SpecTier                          -- nil only in a sandbox that skips SpecTier.lua: then MS/OS stays off
+local function LootMsOs()                                 -- AD-73 §10.5: the officer's local toggle (history is not an auction)
+	return SpecTier ~= nil and SpecTier.Enabled(core.DB and core.DB.modes) or false
+end
+
+-- "ffRRGGBB" for the MS tier: gold in Guild, the Team accent inside a Team window; slate for OS.
+local function TierHex(spec, frame)
+	if spec == "OS" then return OS_HEX end
+	local col
+	if frame and W.InPRMWindow(frame) and CommDKP.Theme and CommDKP.Theme.Color then
+		local r, g, b = CommDKP.Theme:Color("prmHi")
+		if r then col = { r, g, b } end
+	end
+	col = col or C("gold")
+	if type(col) ~= "table" or not col[1] then return MS_HEX_FALLBACK end
+	return ("ff%02x%02x%02x"):format(math.floor(col[1] * 255 + 0.5), math.floor(col[2] * 255 + 0.5), math.floor(col[3] * 255 + 0.5))
+end
+
 local function Row_OnEnter(self)
 	local entry = self.entry
 	if not entry then return end
+	local msos = LootMsOs()
 	local filter = activeFilter
 	local itemToLink = entry["loot"]
 	local history = 0;
@@ -666,6 +701,11 @@ local function Row_OnEnter(self)
 		tooltip:SetHyperlink(itemToLink)
 	else
 		tooltip:SetText(tostring(itemToLink or ""))
+	end
+	local awardSpec = msos and SpecTier.Norm(entry.spec) or nil
+	if awardSpec then                                        -- AD-73 §10.5: line under the item, hover only
+		tooltip:AddLine("|cff8c97a6"..(L["MSOS_AWARDED_AS"] or "Awarded as:").."|r |c"..TierHex(awardSpec, self)..
+			(awardSpec == "MS" and (L["MSOS_MS_LONG"] or "MS (Main Spec)") or (L["MSOS_OS_LONG"] or "OS (Off Spec)")).."|r")
 	end
 	tooltip:AddLine(" ")
 
@@ -688,22 +728,32 @@ local function Row_OnEnter(self)
 			for j = 1, #src do list[j] = src[j] end
 			return list
 		end
+		-- AD-73 §10.5: tier first (toggle ON only), then the shipped value-descending comparator.
+		local function TieredSort(list, inner)
+			table.sort(list, function(a, b)
+				if msos then
+					local ra, rb = SpecTier.Rank(a), SpecTier.Rank(b)
+					if ra ~= rb then return ra < rb end
+				end
+				return inner(a, b)
+			end)
+		end
 		if entry.bids then
 			tooltip:AddLine(L["BIDS"]..":", 0.25, 0.75, 0.90)
 			path = CopyOf(entry.bids)
-			table.sort(path, function(a, b)
+			TieredSort(path, function(a, b)
 				return a["bid"] > b["bid"]
 			end)
 		elseif entry.dkp then
 			tooltip:AddLine(L["DKPVALUES"]..":", 0.25, 0.75, 0.90)
 			path = CopyOf(entry.dkp)
-			table.sort(path, function(a, b)
+			TieredSort(path, function(a, b)
 				return a["dkp"] > b["dkp"]
 			end)
 		elseif entry.rolls then
 			tooltip:AddLine(L["ROLLS"]..":", 0.25, 0.75, 0.90)
 			path = CopyOf(entry.rolls)
-			table.sort(path, function(a, b)
+			TieredSort(path, function(a, b)
 				return CommDKP.RollRules.RollValue(a.roll) > CommDKP.RollRules.RollValue(b.roll)   -- D-39.A
 			end)
 		end
@@ -712,10 +762,13 @@ local function Row_OnEnter(self)
 			local bidder = path[j].bidder
 			local path2 = path[j].bid or path[j].dkp or path[j].roll
 			col = { hex = CommDKP:ClassHexFor(bidder, dkpRows) }
+			local tag = ""
+			local subSpec = msos and SpecTier.Norm(path[j].spec) or nil   -- missing / invalid spec: no tag
+			if subSpec then tag = "  |c"..TierHex(subSpec, self)..(L["MSOS_"..subSpec] or subSpec).."|r" end
 			if bidder == entry.player then
-				tooltip:AddLine("|c"..col.hex..bidder.."|r: |cff00ff00"..path2.."|r")
+				tooltip:AddLine("|c"..col.hex..bidder.."|r: |cff00ff00"..path2.."|r"..tag)
 			else
-				tooltip:AddLine("|c"..col.hex..bidder.."|r: |cffff0000"..path2.."|r")
+				tooltip:AddLine("|c"..col.hex..bidder.."|r: |cffff0000"..path2.."|r"..tag)
 			end
 		end
 	end
@@ -795,10 +848,8 @@ end
 ---------------------------------------
 local Refresh
 
-local function CreateCell(row, col, x)
-	local fs = W.CreateText(row, "body", nil, col.align)
-	fs:SetWordWrap(false)
-	fs:SetHeight(ROW_H)
+local function AnchorCell(fs, row, col, x)
+	fs:ClearAllPoints()
 	if col.key == "item" then
 		fs:SetPoint("LEFT", row, "LEFT", x + ITEM_TEXT_X, 0)
 		fs:SetWidth(col.w - ITEM_TEXT_X - CELL_PAD)
@@ -806,7 +857,67 @@ local function CreateCell(row, col, x)
 		fs:SetPoint("LEFT", row, "LEFT", x + CELL_PAD, 0)
 		fs:SetWidth(col.w - 2 * CELL_PAD)
 	end
+end
+
+local function CreateCell(row, col, x)
+	local fs = W.CreateText(row, "body", nil, col.align)
+	fs:SetWordWrap(false)
+	fs:SetHeight(ROW_H)
+	AnchorCell(fs, row, col, x)
 	return fs
+end
+
+-- AD-73 §10.5: re-anchors the strip labels / ticks, the row cells, the Spec chips and the guides ONLY when `msos`
+-- changed (tab.LogTable.cdkpMsOs cache). Both cell sets exist from creation; the Spec label / chip hide when OFF.
+local function ApplyLootColumns(tab, msos)
+	local sf, strip, grid, rows = tab.LogTable, tab.LogStrip, tab.LogGrid, tab.LogRows
+	if not (sf and strip and grid and rows) then return end
+	msos = msos and true or false
+	if sf.cdkpMsOs == msos then return end
+	sf.cdkpMsOs = msos
+	local cols = msos and COLUMNS_MSOS or COLUMNS
+	local xs, x = {}, 0
+	for ci, col in ipairs(cols) do xs[ci] = x; x = x + col.w end
+	for _, key in ipairs(LABEL_KEYS) do strip.LabelByKey[key]:Hide() end
+	for ci, col in ipairs(cols) do
+		local lbl = strip.LabelByKey[col.key]
+		lbl:ClearAllPoints()
+		lbl:SetPoint("LEFT", strip, "LEFT", xs[ci] + CELL_PAD, 0)
+		lbl:SetWidth(col.w - 2 * CELL_PAD)
+		lbl:Show()
+	end
+	for ti, tick in ipairs(strip.Ticks) do
+		if ti + 1 <= #cols then
+			tick:ClearAllPoints(); tick:SetPoint("LEFT", strip, "LEFT", xs[ti + 1], 0); tick:Show()
+		else
+			tick:Hide()
+		end
+	end
+	for gi, g in ipairs(grid.Guides) do
+		if gi + 1 <= #cols then
+			g:ClearAllPoints()
+			g:SetPoint("TOPLEFT", grid, "TOPLEFT", xs[gi + 1], 0)
+			g:SetPoint("BOTTOMLEFT", grid, "BOTTOMLEFT", xs[gi + 1], 0)
+			g:Show()
+		else
+			g:Hide()
+		end
+	end
+	for _, row in ipairs(rows) do
+		for ci, col in ipairs(cols) do
+			if col.key == "spec" then
+				row.SpecChip:ClearAllPoints()
+				row.SpecChip:SetPoint("CENTER", row, "LEFT", xs[ci] + col.w / 2, 0)
+			else
+				AnchorCell(row.cells[col.key], row, col, xs[ci])
+				if col.key == "item" then
+					row.icon:ClearAllPoints()
+					row.icon:SetPoint("LEFT", row, "LEFT", xs[ci] + ITEM_ICON_X, 0)
+				end
+			end
+		end
+		if not msos then W.PaintSpecChip(row.SpecChip, nil) end   -- hidden in the shipped layout (stored spec untouched)
+	end
 end
 
 local function BuildLootLogTable(tab)
@@ -819,22 +930,19 @@ local function BuildLootLogTable(tab)
 	local strip = W.CreateColumnStrip(body, 24)
 	strip:SetPoint("TOPLEFT", body, "TOPLEFT", 4, 0)
 	strip:SetWidth(TABLE_W)
-	strip.Labels, strip.Ticks = {}, {}
+	strip.Labels, strip.Ticks, strip.LabelByKey = {}, {}, {}
 	local x = 0
-	for ci, col in ipairs(COLUMNS) do
-		local lbl = W.CreateText(strip, "label", col.label(), col.align, "gold")
+	for ci, col in ipairs(COLUMNS_MSOS) do                 -- the superset: 6 labels, 5 ticks; ApplyLootColumns lays out + hides
+		local lbl = W.CreateText(strip, "label", col.label(), col.align, "gold")   -- the Spec header is a plain label (no sort)
 		lbl:SetWordWrap(false)
-		lbl:SetPoint("LEFT", strip, "LEFT", x + CELL_PAD, 0)
-		lbl:SetWidth(col.w - 2 * CELL_PAD)
 		strip.Labels[ci] = lbl
+		strip.LabelByKey[col.key] = lbl
 		if ci > 1 then
 			local tick = strip:CreateTexture(nil, "ARTWORK")
 			tick:SetColorTexture(unpack(C("rule")))
 			tick:SetWidth(1); tick:SetHeight(16)
-			tick:SetPoint("LEFT", strip, "LEFT", x, 0)
 			strip.Ticks[#strip.Ticks + 1] = tick
 		end
-		x = x + col.w
 	end
 
 	local sf = CreateFrame("ScrollFrame", "CommDKPLootLogScroll", body, "FauxScrollFrameTemplate")
@@ -862,6 +970,8 @@ local function BuildLootLogTable(tab)
 			end
 			cx = cx + col.w
 		end
+		row.SpecChip = W.CreateSpecChip(row, 22, 14)       -- AD-73 §10.5: built once per row; hidden in the shipped layout
+		row.SpecChip:Hide()
 		-- Day break: 1 px trim @ 30 % at the top of the first row of a new date.
 		row.dayRule = row:CreateTexture(nil, "ARTWORK")
 		row.dayRule:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
@@ -890,17 +1000,11 @@ local function BuildLootLogTable(tab)
 	grid:SetFrameLevel((rows[NUM_ROWS]:GetFrameLevel() or 0) + 2)
 	if grid.EnableMouse then grid:EnableMouse(false) end
 	grid.Guides = {}
-	x = 0
-	for ci, col in ipairs(COLUMNS) do
-		if ci > 1 then
-			local g = grid:CreateTexture(nil, "OVERLAY")
-			g:SetColorTexture(unpack(GUIDE_COLOR))
-			g:SetWidth(1)
-			g:SetPoint("TOPLEFT", grid, "TOPLEFT", x, 0)
-			g:SetPoint("BOTTOMLEFT", grid, "BOTTOMLEFT", x, 0)
-			grid.Guides[#grid.Guides + 1] = g
-		end
-		x = x + col.w
+	for ci = 2, #COLUMNS_MSOS do
+		local g = grid:CreateTexture(nil, "OVERLAY")
+		g:SetColorTexture(unpack(GUIDE_COLOR))
+		g:SetWidth(1)
+		grid.Guides[#grid.Guides + 1] = g
 	end
 
 	W.AttachFauxRail(sf, body)
@@ -910,10 +1014,13 @@ local function BuildLootLogTable(tab)
 	tab.LogGrid = grid
 	tab.LogRows = rows
 	tab.rows = tab.rows or {}
+	sf.cdkpMsOs = nil
+	ApplyLootColumns(tab, LootMsOs())                      -- initial layout (shipped when OFF)
 	return sf
 end
 
 local function PaintRow(row, entry, prev)
+	local msos = LootMsOs()
 	row.entry = entry
 	local cells = row.cells
 	local deletedView = activeFilter == L["DELETEDENTRY"]
@@ -960,10 +1067,13 @@ local function PaintRow(row, entry, prev)
 	if zone ~= "" and not deletedView then
 		cells.boss:SetText(boss.." |cffb9a789"..zone.."|r")
 		local w = cells.boss:GetStringWidth() or 0
-		if w > BOSS_TEXT_W then cells.boss:SetText(boss) end
+		if w > BOSS_TEXT_W_BY[msos] then cells.boss:SetText(boss) end
 	else
 		cells.boss:SetText(boss)
 	end
+
+	-- Spec chip: legacy rows without a valid spec stay blank (never inferred as MS); hidden when the toggle is OFF
+	W.PaintSpecChip(row.SpecChip, msos and SpecTier.Norm(entry.spec) or nil)
 
 	row.dayRule:SetShown(prev ~= nil and SplitDate(DisplayDate(prev)) ~= day)
 	row.reassignBar:SetShown(entry.reassigned and true or false)
@@ -1044,6 +1154,7 @@ function CommDKP:LootHistory_Update(filter)				-- if "filter" is included in cal
 	end
 
 	if not BuildLootLogTable(tab) then return end
+	ApplyLootColumns(tab, LootMsOs())                          -- AD-73 §10.5: before painting; no-op unless the toggle flipped
 	Refresh()
 end
 

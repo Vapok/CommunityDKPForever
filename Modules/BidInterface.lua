@@ -35,10 +35,12 @@ end
 -- AD-42 §6.5 (36F): both add the team line and footer offer while shown.
 -- AD-54 S-3: the accepted-bid strip grows the CONTENT (window and Your Bid card, top edge fixed), not a W.GrowWindow
 -- slot (GrowWindow keeps Content's height constant), so the growth is a window-local term in BIDINT_HEIGHT.
+-- AD-73 §10.1.2: the MS/OS selector row grows the content the same way (window-local term, +28).
 local ACK_GROW, YOURBID_H = 28, 124
+local SPEC_GROW = 28
 local function BIDINT_HEIGHT(collapsed)
   local f = core.BidInterface
-  local grown = W.GrownHeight(f) + ((f and f.cdkpAckGrow) or 0)
+  local grown = W.GrownHeight(f) + ((f and f.cdkpAckGrow) or 0) + ((f and f.cdkpSpecGrow) or 0)
   if collapsed then return 328 + grown end
   return 556 + grown
 end
@@ -47,11 +49,33 @@ local function SetAckGrow(f, px)
   local old = f.cdkpAckGrow or 0
   if old == px then return end
   f.cdkpAckGrow = px
-  f.YourBidCard:SetHeight(YOURBID_H + px)
+  f.YourBidCard:SetHeight(YOURBID_H + px + (f.cdkpSpecGrow or 0))
   local left, top = f:GetLeft(), f:GetTop()
   if left and top then f:ClearAllPoints(); f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top) end   -- same re-anchor as W.GrowWindow
   f:SetHeight(f:GetHeight() + px - old)
 end
+
+-- AD-73 §10.1.2: the selector row pushes the action row (-64) and the ack strip (-92) down by `px`. These are the
+-- only places that anchor them after creation.
+local function SetSpecGrow(f, px)
+  local old = f.cdkpSpecGrow or 0
+  if old == px then return end
+  f.cdkpSpecGrow = px
+  f.YourBidCard:SetHeight(YOURBID_H + px + (f.cdkpAckGrow or 0))
+  local body = f.YourBidCard.Body
+  if f.SubmitBid then f.SubmitBid:SetPoint("TOPLEFT", body, "TOPLEFT", W.PAD, -64 - px) end
+  local strip = f.BidAckStrip
+  if strip then
+    strip:SetPoint("TOPLEFT", body, "TOPLEFT", W.PAD, -92 - px)
+    strip:SetPoint("TOPRIGHT", body, "TOPRIGHT", -W.PAD, -92 - px)
+  end
+  local left, top = f:GetLeft(), f:GetTop()
+  if left and top then f:ClearAllPoints(); f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top) end
+  f:SetHeight(f:GetHeight() + px - old)
+end
+
+local RefreshSpecRow   -- forward: defined after AuctionIsRoll (AD-73 §10.1)
+local OS_BRIGHT = { 0.788, 0.824, 0.875, 1 }   -- #C9D2DF (UX §1: selected OS text)
 
 local function RGBA(c, fb)
   c = c or fb
@@ -67,16 +91,33 @@ local function PaintBidAck(f)
   if not strip then return end
   local BA = CommDKP.BidAck
   local ack = BA and BA:Get() or nil
-  if not ack then strip:Hide(); SetAckGrow(f, 0); return end
-  local lead, value = BA.Text(ack)
+  if not ack then
+    strip:Hide(); SetAckGrow(f, 0)
+    if RefreshSpecRow then RefreshSpecRow(f) end
+    return
+  end
+  local lead, value, suffix = BA.Text(ack)
   local prm = W.InPRMWindow(f)
   local accent = prm and { CommDKP.Theme:Color("prmHi") } or RGBA(core.Palette and core.Palette.gold, { 1, 0.82, 0 })
   local card = prm and { CommDKP.Theme:Color("prmBgCard") } or RGBA(core.Palette and core.Palette.bg1, { 0.13, 0.10, 0.08 })
   strip.Fill:SetColorTexture(Mix(card, BA.GREEN, 0.14))
   strip.Lead:SetText(W.SafeText(lead)); strip.Lead:SetTextColor(unpack(BA.GREEN))
   strip.Amount:SetText(W.SafeText(value)); strip.Amount:SetTextColor(accent[1], accent[2], accent[3], 1)
+  -- AD-73 §10.1.7: tier suffix right of the amount (accent for MS, #C9D2DF for OS; empty = hidden).
+  strip.Amount:ClearAllPoints()
+  strip.Amount:SetPoint("LEFT", strip.Lead, "RIGHT", 4, 0)
+  if suffix and suffix ~= "" and strip.Suffix then
+    strip.Suffix:SetText(W.SafeText(suffix))
+    if ack.spec == "OS" then strip.Suffix:SetTextColor(OS_BRIGHT[1], OS_BRIGHT[2], OS_BRIGHT[3], 1)
+    else strip.Suffix:SetTextColor(accent[1], accent[2], accent[3], 1) end
+    strip.Suffix:Show()
+  else
+    strip.Amount:SetPoint("RIGHT", strip, "RIGHT", -8, 0)   -- shipped (alpha.5) anchors
+    if strip.Suffix then strip.Suffix:SetText(""); strip.Suffix:Hide() end
+  end
   strip:Show()
   SetAckGrow(f, ACK_GROW)
+  if RefreshSpecRow then RefreshSpecRow(f) end
 end
 
 function CommDKP:BidInterface_SetAck() PaintBidAck(core.BidInterface) end   -- called by BidAck:Notify
@@ -175,7 +216,8 @@ end
 
 local function SortBidTable()
   mode = core.DB.modes.mode;
-  table.sort(Bids_Submitted, function(a, b)
+  -- AD-73 §8.1: tier first (SpecTier.Compare), then the unchanged mode comparator. A missing spec ranks as MS.
+  local function inner(a, b)
       if AuctionIsRoll() then
         return CommDKP.RollRules.CompareEntries(a, b)
       elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
@@ -184,7 +226,52 @@ local function SortBidTable()
         return a["dkp"] > b["dkp"]
       end
       return false
-    end)
+  end
+  local T = CommDKP.SpecTier
+  table.sort(Bids_Submitted, function(a, b) return T.Compare(a, b, inner) end)
+end
+
+-- AD-73 §10.1 items 1, 3, 8, 9: one place decides the selector row's visibility, growth, lock and note.
+-- The caption stays hidden unless the amber "unsent" note or the roll-lock note is active (Gate 1 ruling).
+RefreshSpecRow = function(f)
+  if not (f and f.SpecRow and f.SpecSel) then return end
+  local on = f.cdkpMsOs and true or false
+  f.SpecRow:SetShown(on)
+  SetSpecGrow(f, on and SPEC_GROW or 0)
+  local cap, icon = f.SpecCaption, f.SpecWarnIcon
+  local function hideNote() cap:Hide(); cap:SetText(""); icon:Hide() end
+  if not on then
+    f.SpecSel:SetEnabled(true)
+    hideNote()
+    return
+  end
+  local BA = CommDKP.BidAck
+  local ack = BA and BA:Get() or nil
+  if ack and ack.kind == "roll" then
+    f.SpecSel:SetSpec(ack.spec or "MS")      -- D-73.9: locked to the rolled tier
+    f.SpecSel:SetEnabled(false)
+    icon:Hide()
+    cap:ClearAllPoints(); cap:SetPoint("LEFT", f.SpecRow, "LEFT", 160, 0)
+    cap:SetTextColor(MutedRGBA())
+    cap:SetText(W.SafeText(L["MSOS_LOCKED_ROLL"]))
+    cap:Show()
+    return
+  end
+  f.SpecSel:SetEnabled(true)
+  local sel = f.SpecSel:GetSpec()
+  if ack and ack.spec and sel and ack.spec ~= sel and not AuctionIsRoll() then
+    local w = (core.Palette and core.Palette.warning) or { 0.941, 0.635, 0.231, 1 }
+    local wr, wg, wb = w[1] or w.r or 1, w[2] or w.g or 1, w[3] or w.b or 1
+    icon:SetVertexColor(wr, wg, wb, 1)
+    icon:Show()
+    cap:ClearAllPoints(); cap:SetPoint("LEFT", f.SpecRow, "LEFT", 176, 0)
+    cap:SetWidth(170)
+    cap:SetTextColor(wr, wg, wb, 1)
+    cap:SetText(W.SafeText((L["MSOS_UNSENT"] or "Press Submit Bid to send %s"):format(L["MSOS_" .. sel] or sel)))
+    cap:Show()
+  else
+    hideNote()
+  end
 end
 
 -- D-39.C/D: returns lo, hi from the shared RollRules.Range, or nil when the player is not on the roster.
@@ -320,6 +407,15 @@ local function QueueProfile(name)
   end
 end
 
+-- AD-73 §10.1.6: Spec 34 px beside the Player cell in an #S auction; the shipped layout otherwise.
+local SPEC_COL = 34
+local function ApplyRowLayout(row, msos)
+  row.cdkpMsOsLayout = msos
+  row.Strings[1]:SetWidth((width / 2) - 10 - (msos and SPEC_COL or 0))
+  row.Strings[2]:ClearAllPoints()
+  row.Strings[2]:SetPoint("LEFT", row.Strings[1], "RIGHT", msos and (SPEC_COL - 9) or -9, 0)
+end
+
 local function BIMetaFor(entry, rows, stamp, rrev, ctx)
   if biSig.rows ~= rows or biSig.stamp ~= stamp or biSig.rrev ~= rrev or biSig.ctx ~= ctx then
     for k in pairs(BI_META) do BI_META[k] = nil end
@@ -359,6 +455,8 @@ function CommDKP_BidInterface_Update()
     local isRoll = AuctionIsRoll()
     local tieTop, tieN = CommDKP.RollRules.TopTie(Bids_Submitted)
     tieN = tieN or 0
+    local msos = core.BidInterface.cdkpMsOs and true or false   -- AD-73 §10.1.6: the auction's #S, never the local setting
+    local T = CommDKP.SpecTier
     for i=1, numrows do
       row = core.BidInterface.bidTable.Rows[i]
       row:Hide()
@@ -379,6 +477,20 @@ function CommDKP_BidInterface_Update()
             local playerDKP = r and r.dkp or 0
             rank = m and m.rank or ""
             row:Show()
+            if row.cdkpMsOsLayout ~= msos then ApplyRowLayout(row, msos) end
+            W.PaintSpecChip(row.Spec, msos and (T.Norm(entry.spec) or "MS") or nil)   -- AC-69.10: missing = MS
+            if msos and index > 1 and T.Rank(entry) == 2 and T.Rank(Bids_Submitted[index - 1]) == 1 then
+              local tr = (core.Palette and core.Palette.trim) or { 1, 0.82, 0 }
+              local r2, g2, b2 = tr[1] or tr.r or 1, tr[2] or tr.g or 1, tr[3] or tr.b or 1
+              if W.InPRMWindow(row) and CommDKP.Theme and CommDKP.Theme.Color then
+                local pr, pg, pb = CommDKP.Theme:Color("prm")
+                if pr then r2, g2, b2 = pr, pg, pb end
+              end
+              row.TierRule:SetColorTexture(r2, g2, b2, 0.55)
+              row.TierRule:Show()
+            else
+              row.TierRule:Hide()
+            end
             row.index = index
             row.player = entry.player
             row.Strings[1].rowCounter:SetText(index)
@@ -415,14 +527,16 @@ local function ApplyRaiderHeaders(f)
   local mode = core.DB.modes.mode;
   if not (f and f.headerButtons) then return end
   if not core.DB.modes.BroadcastBids or (core.BiddingWindow and core.BiddingWindow:IsShown()) then return end
+  local msos = f.cdkpMsOs and true or false   -- AD-73 §10.1.6
+  local pcut = msos and SPEC_COL or 0
   for k, v in pairs(f.headerButtons) do
     v:SetHighlightTexture("Interface\\BUTTONS\\BlueGrad64_faded.blp");
     if k == "player" then
       if AuctionIsRoll() or mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-        v:SetSize((width/2)-1, height)
+        v:SetSize((width/2)-1-pcut, height)
         v:Show()
       elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-        v:SetSize((width*0.75)-1, height)
+        v:SetSize((width*0.75)-1-pcut, height)
         v:Show()
       end
     else
@@ -439,6 +553,10 @@ local function ApplyRaiderHeaders(f)
       end
     end
   end
+
+  f.headerButtons.bid:ClearAllPoints()
+  f.headerButtons.bid:SetPoint("LEFT", f.headerButtons.player, "RIGHT", pcut, 0)
+  if f.SpecHeader then f.SpecHeader:SetShown(msos) end
 
   if AuctionIsRoll() then
     f.headerButtons.bid.t:SetText(L["PLAYERROLL"])
@@ -525,6 +643,15 @@ local function BidWindowCreateRow(parent, id) -- Create 3 buttons for each row i
       f.Strings[i]:SetTextColor(1, 1, 1, 1);
   end
 
+  -- AD-73 §10.1.6: pooled with the row (no frame per bid); shown only in an #S auction (paint).
+  f.Spec = W.CreateSpecChip(f, 22, 14)
+  f.Spec:Hide()
+  f.TierRule = f:CreateTexture(nil, "OVERLAY")
+  f.TierRule:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+  f.TierRule:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
+  f.TierRule:SetHeight(1)
+  f.TierRule:Hide()
+
   f.Strings[1].rowCounter = W.CreateText(f, "caption", nil, "LEFT")
   f.Strings[1].rowCounter:SetTextColor(MutedRGBA()) -- AD-22.8.3 (BR-084.4): textMuted, alpha 1 (was white @ 0.3)
   f.Strings[1].rowCounter:SetPoint("LEFT", f, "LEFT", 3, -1);
@@ -540,12 +667,14 @@ local function BidWindowCreateRow(parent, id) -- Create 3 buttons for each row i
     f.Strings[1]:SetPoint("LEFT", f, "LEFT", 20, 0)
     f.Strings[2]:SetPoint("LEFT", f.Strings[1], "RIGHT", -9, 0)
     f.Strings[3]:SetPoint("RIGHT", 0, 0)
+    f.Spec:SetPoint("LEFT", f.Strings[1], "RIGHT", 1, 0)   -- first px of the 34 px Spec column; Strings[2] is offset by ApplyRowLayout
+    f.cdkpMsOsLayout = false
 
     return f
 end
 
 -- populate bid window
-function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag)
+function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag)
   CurrItemForBid = item;
   CurrItemIcon = icon;
 
@@ -568,11 +697,11 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag)
     if type(item) == "string" and item:find("|Hitem:") then
       local itemObj = Item:CreateFromItemLink(item)
       if not itemObj:IsItemEmpty() then
-        itemObj:ContinueOnItemLoad(function () CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag); end)
+        itemObj:ContinueOnItemLoad(function () CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag); end)
         return;
       end
     end
-    C_Timer.After(0.5, function () CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag); end);  -- not a link (legacy path): poll as before
+    C_Timer.After(0.5, function () CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag); end);  -- not a link (legacy path): poll as before
     return;
   end
 
@@ -587,6 +716,17 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag)
   
   core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()
   core.BidInterface.cdkpRoll = (rollFlag == "R") or nil   -- AD-45 §6.4: every BidInfo resets the marker
+  do   -- AD-73 §4.6 / §10.1.4: the auction's "#S" marker (absent = false); the selection resets only when the auction key changes
+    local f, BA = core.BidInterface, CommDKP.BidAck
+    f.cdkpMsOs = (msosFlag == "S") or nil
+    local a = BA and BA.auction
+    local key = a and (tostring(a.cid) .. ":" .. tostring(a.itemKey)) or nil
+    if key == nil or f.cdkpSpecKey ~= key then
+      f.cdkpSpecKey = key
+      f.cdkpDeclared = nil
+      if f.SpecSel then f.SpecSel:SetSpec("MS"); f.SpecSel:SetEnabled(true) end
+    end
+  end
   ApplyRaiderHeaders(core.BidInterface)                   -- CDKP-039 F-1: headers follow the new marker immediately
   UpdateBidderWindow()
 
@@ -623,10 +763,13 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag)
       if BiddingLocked() then return end
       local message;
 
-      if core.BidInterface.Bid:IsShown() then
-        message = "!bid "..CommDKP_round(core.BidInterface.Bid:GetNumber(), core.DB.modes.rounding)
+      -- AD-73 §4.1: MS sends the alpha.5 bytes; OS adds the token. A selector change alone never sends.
+      local bi = core.BidInterface
+      local isOS = bi.cdkpMsOs and bi.SpecSel and bi.SpecSel:GetSpec() == "OS"
+      if bi.Bid:IsShown() then
+        message = "!bid "..(isOS and "os " or "")..CommDKP_round(bi.Bid:GetNumber(), core.DB.modes.rounding)
       else
-        message = "!bid";
+        message = isOS and "!bid os" or "!bid";
       end
       SendBidder(tostring(message))
       core.BidInterface.Bid:ClearFocus();
@@ -641,9 +784,20 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag)
         return
       end
 
+      -- AD-73 §6.2 / §10.1.9: declare the tier before rolling, only when one is owed (OS, or a switch after declaring).
+      local bi = core.BidInterface
+      if bi.cdkpMsOs and bi.SpecSel then
+        local sel = bi.SpecSel:GetSpec() or "MS"
+        if sel == "OS" or bi.cdkpDeclared ~= nil then
+          if BiddingLocked() then return end
+          SendBidder("!bid " .. sel:lower())
+          bi.cdkpDeclared = sel
+        end
+      end
       RandomRoll(min, max);
     end)
   end
+  RefreshSpecRow(core.BidInterface)   -- AD-73: visibility, growth, lock and note follow the auction just set
 
   if not core.DB.modes.BroadcastBids or core.BidInProgress then
     core.BidInterface:SetHeight(BIDINT_HEIGHT(true));
@@ -912,6 +1066,27 @@ function CommDKP:BidInterface_Create()
     core.BidInterface:Hide()
   end)
 
+  -- AD-73 §10.1.1 (U-69.2): MS/OS selector row; hidden (and no growth) unless the auction carries "#S".
+  f.SpecRow = CreateFrame("Frame", nil, yb)
+  f.SpecRow:SetPoint("TOPLEFT", yb, "TOPLEFT", W.PAD, -64)
+  f.SpecRow:SetSize(346, 22)
+  f.SpecRow.cdkpNoTint = true
+  f.SpecSel = W.CreateSpecSelector(f.SpecRow, L["MSOS_BIDAS"], function() RefreshSpecRow(f) end)
+  f.SpecSel:SetPoint("LEFT", f.SpecRow, "LEFT", 0, 0)
+  f.SpecSel:SetSpec("MS")
+  f.SpecWarnIcon = f.SpecRow:CreateTexture(nil, "OVERLAY")   -- W.GLYPH has no triangle cell: same alert texture Widgets.lua uses
+  f.SpecWarnIcon:SetSize(12, 12)
+  f.SpecWarnIcon:SetPoint("LEFT", f.SpecRow, "LEFT", 160, 0)
+  f.SpecWarnIcon:SetTexture("Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew")
+  f.SpecWarnIcon:Hide()
+  f.SpecCaption = W.CreateText(f.SpecRow, "caption", nil, "LEFT", "textMuted")
+  f.SpecCaption:SetPoint("LEFT", f.SpecRow, "LEFT", 160, 0)
+  f.SpecCaption:SetWidth(186)
+  if f.SpecCaption.SetWordWrap then f.SpecCaption:SetWordWrap(false) end
+  if f.SpecCaption.SetMaxLines then f.SpecCaption:SetMaxLines(1) end
+  f.SpecCaption:Hide()   -- Gate 1: hidden by default (no "MS bids outrank OS bids" caption)
+  f.SpecRow:Hide()
+
   -- AD-54 U-49.1: accepted-bid strip inside the Your Bid card (textures only; hidden until BidAck:Get() has a value)
   local strip = CreateFrame("Frame", nil, yb)
   strip:SetPoint("TOPLEFT", yb, "TOPLEFT", W.PAD, -92)
@@ -939,6 +1114,9 @@ function CommDKP:BidInterface_Create()
   strip.Amount:SetPoint("LEFT", strip.Lead, "RIGHT", 4, 0)
   strip.Amount:SetPoint("RIGHT", strip, "RIGHT", -8, 0)
   if strip.Amount.SetWordWrap then strip.Amount:SetWordWrap(false) end
+  strip.Suffix = W.CreateText(strip, "heading", nil, "LEFT")   -- AD-73 §10.1.7: "(MS)" / "(OS)" right of the amount
+  strip.Suffix:SetPoint("LEFT", strip.Amount, "RIGHT", 4, 0)
+  strip.Suffix:Hide()
   strip:Hide()
   if CommDKP.Theme then CommDKP.Theme:Register(strip, function() PaintBidAck(f) end) end
   f.BidAckStrip = strip
@@ -1023,6 +1201,11 @@ function CommDKP:BidInterface_Create()
 
   f.headerButtons.bid.t = W.CreateText(f.headerButtons.bid, "label", nil, "CENTER")
   f.headerButtons.bid.t:SetPoint("CENTER", f.headerButtons.bid, "CENTER", 0, 0);
+
+  f.SpecHeader = W.CreateText(f.BidTable_Headers, "label", L["MSOS_SPEC"], "CENTER")   -- non-sortable label (UX §3)
+  f.SpecHeader:SetPoint("LEFT", f.headerButtons.player, "RIGHT", 0, 0)
+  f.SpecHeader:SetWidth(SPEC_COL)
+  f.SpecHeader:Hide()
 
   f.headerButtons.dkp.t = W.CreateText(f.headerButtons.dkp, "label", nil, "CENTER")
   f.headerButtons.dkp.t:SetPoint("CENTER", f.headerButtons.dkp, "CENTER", 0, 0);

@@ -24,7 +24,7 @@ function CommDKP:DKPModes_Main()
   f.DKPModesMain.ModeCard:SetPoint("TOPLEFT", f.DKPModesMain, "TOPLEFT", 0, 0)
   f.DKPModesMain.CostCard = W.CreateCard(f.DKPModesMain, L["CARDCOSTRULES"], CARD_W, 131)
   f.DKPModesMain.CostCard:SetPoint("TOPLEFT", f.DKPModesMain.ModeCard, "BOTTOMLEFT", 0, -8)
-  f.DKPModesMain.BidCard = W.CreateCard(f.DKPModesMain, L["CARDBIDRULES"], CARD_W, 161)
+  f.DKPModesMain.BidCard = W.CreateCard(f.DKPModesMain, L["CARDBIDRULES"], CARD_W, 185)
   f.DKPModesMain.BidCard:SetPoint("TOPLEFT", f.DKPModesMain.CostCard, "BOTTOMLEFT", 0, -8)
   local modeBody, costBody, bidBody = f.DKPModesMain.ModeCard.Body, f.DKPModesMain.CostCard.Body, f.DKPModesMain.BidCard.Body
 
@@ -783,6 +783,35 @@ f.DKPModesMain.Inflation.cdkpPainted = f.DKPModesMain.Inflation:GetText()
     f.DKPModesMain.AllowNegativeBidders:Hide()
   end
 
+  -- AD-73 §9.1 / UX §7 (U-69.7): Main/Off Spec bidding switch, visible in every bid mode. Default ON.
+  f.DKPModesMain.EnableMsOs = W.CreateCheckbox(bidBody, nil, L.MODES_MSOS_CHECK);
+  f.DKPModesMain.EnableMsOs:SetChecked(CommDKP.SpecTier.Enabled(core.DB.modes))
+  f.DKPModesMain.EnableMsOs:SetPoint("TOPLEFT", bidBody, "TOPLEFT", COL1, -130);
+  f.DKPModesMain.EnableMsOsCap = bidBody:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  f.DKPModesMain.EnableMsOsCap:SetPoint("TOPRIGHT", bidBody, "TOPRIGHT", -W.PAD, -132)
+  local function PaintMsOsCap(on)
+    f.DKPModesMain.EnableMsOsCap:SetText(on and L.MODES_MSOS_ON or L.MODES_MSOS_OFF)
+  end
+  PaintMsOsCap(f.DKPModesMain.EnableMsOs:GetChecked() and true or false)
+  f.DKPModesMain.EnableMsOs:SetScript("OnClick", function(self)
+    local on = self:GetChecked() and true or false
+    M().EnableMsOs = on
+    PaintMsOsCap(on)
+    if on then
+      CommDKP:Print("Main/Off Spec bidding |cff00ff00"..L["ENABLED"].."|r")
+    else
+      CommDKP:Print("Main/Off Spec bidding |cffff0000"..L["DISABLED"].."|r")
+    end
+    PlaySound(808);
+  end)
+  f.DKPModesMain.EnableMsOs:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
+    GameTooltip:SetText(L.MODES_MSOS_CHECK, 0.25, 0.75, 0.90, 1, true);
+    local team = CommDKP.PRM and CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetActiveContext())
+    GameTooltip:AddLine(team and L.MODES_MSOS_TT_TEAM or L.MODES_MSOS_TT, 1.0, 1.0, 1.0, true);
+    GameTooltip:Show();
+  end)
+  f.DKPModesMain.EnableMsOs:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
   ---
   -- Roll Container
@@ -1190,7 +1219,7 @@ if core.DB.modes.rolls.maxKarma == nil then
   -- with 8 px gaps); the region's rail covers any overflow. Recomputed on build, OnShow and every mode switch.
   -- AD-21.2 (BR-14.1): the Mode card follows its caption's rendered height; the relative card chain
   -- (Cost -> Mode BOTTOMLEFT -8, Bid -> Cost, Roll -> Bid) moves with it, and the pane height is the visible stack.
-  local MODE_MIN_H, MODE_CHROME_H, COST_H, BID_H, ROLL_H = 130, 90, 131, 161, 115   -- 90 = 77 caption top + 10 pad + 3 inset
+  local MODE_MIN_H, MODE_CHROME_H, COST_H, BID_H, ROLL_H = 130, 90, 131, 185, 115   -- 90 = 77 caption top + 10 pad + 3 inset
   local function LayoutModesMain()
     local pane = f.DKPModesMain
     local d = pane.ModeDescription
@@ -1260,7 +1289,7 @@ if core.DB.modes.rolls.maxKarma == nil then
         changed()
       end
     end
-    for _, cb in ipairs({ p.SubZeroBidding, p.AllowNegativeBidders, rc.UsePerc }) do
+    for _, cb in ipairs({ p.SubZeroBidding, p.AllowNegativeBidders, p.EnableMsOs, rc.UsePerc }) do
       cb:HookScript("OnClick", changed)
     end
     for _, box in ipairs({ p.AntiSnipe, p.Inflation, rc.rollMin, rc.rollMax, rc.AddMax, rc.maxKarma }) do
@@ -1314,6 +1343,11 @@ if core.DB.modes.rolls.maxKarma == nil then
     txt(p.AntiSnipe, m.AntiSnipe)
     p.SubZeroBidding:SetChecked(m.SubZeroBidding == true)
     p.AllowNegativeBidders:SetChecked(m.AllowNegativeBidders == true)
+    do
+      local msos = CommDKP.SpecTier.Enabled(m)                       -- nil = default ON
+      p.EnableMsOs:SetChecked(msos)
+      p.EnableMsOsCap:SetText(msos and L.MODES_MSOS_ON or L.MODES_MSOS_OFF)
+    end
     -- Roll card
     local rc = p.RollContainer
     DD:UIDropDownMenu_SetText(rc.RollBiddingModeDropdown, m.RollMode or "Default")

@@ -2006,9 +2006,13 @@ local function NewPickerRow(panel, onClick)
 	row:SetScript("OnEnter", function(self)
 		self.cdkpOver = true
 		PaintPickerRow(self)
-		if self.cdkpBlocked and GameTooltip then
+		local tip = self.cdkpBlocked or (self.item and self.item.tip)   -- AD-75 §4.4.2: read-only team rows carry a tip
+		if tip and GameTooltip then
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetText(SafeText(self.cdkpBlocked), 1, 0.82, 0, 1, true)
+			GameTooltip:SetText(SafeText(tip), 1, 0.82, 0, 1, true)
+			if not self.cdkpBlocked then
+				GameTooltip:AddLine(SafeText(Str("CTEAM_TIP_V2_HISTORY", "Balances and roster are shown here. Full history and loot are shown in v2.")), 1, 1, 1, true)
+			end
 			GameTooltip:Show()
 		end
 	end)

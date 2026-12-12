@@ -44,32 +44,34 @@ function Store:MigratePRM(db)
 		p = {}
 		rawset(db, "__prm", p)
 	end
-	if p.schema == nil then p.schema = SCHEMA end
-	if type(p.schema) ~= "number" or p.schema > SCHEMA then
-		self.readOnly = true                                  -- newer client's data: never touch
+	if p.schema == nil then p.schema = 1 end                  -- AD-75 D-75.2: fresh and v1.2.x profiles stay at 1
+	if type(p.schema) ~= "number" or p.schema % 1 ~= 0 or p.schema < 1 or p.schema > SCHEMA then
+		self.readOnly = true                                  -- newer client's data or malformed: never touch
 		return true
 	end
 	p.prefs = TableOr(p.prefs)
 	p.chars = TableOr(p.chars)
 	p.teams = TableOr(p.teams)
-	if p.schema < 2 then                                      -- AD-65 §9.2: forward-only, once
-		for id, team in pairs(p.teams) do
-			if not Store.IsReservedKey(id) and type(team) == "table" then
-				local base = rawget(team, "base")
-				if base ~= nil and not (type(base) == "table" and base.v == 2) then
-					rawset(team, "_baseV1", base)             -- preserve, never discard
-					rawset(team, "base", nil)
-				end
-				rawset(team, "cpOk", nil)                     -- v1 verdicts refer to v1 checkpoints (D-65.4)
-				local mat = rawget(team, "mat")
-				if type(mat) == "table" then
-					for _, name in ipairs({ "DKPHistory", "Loot" }) do
-						if type(rawget(mat, name)) == "table" then rawset(mat, name, { ["0"] = {} }) end   -- derived: rebuilt by the login hydrate
-					end
-				end
+	for id, team in pairs(p.teams) do                         -- AD-75 §3.4: markers only, no eager migration
+		if not Store.IsReservedKey(id) and type(team) == "table" then
+			local m = rawget(team, "schema")
+			if m ~= nil and m ~= 1 and m ~= 2 then
+				self.readOnly = true                          -- unknown marker: fail closed, nothing written yet
+				return true
 			end
 		end
-		p.schema = 2
+	end
+	for id, team in pairs(p.teams) do
+		if not Store.IsReservedKey(id) and type(team) == "table" then
+			local m = rawget(team, "schema")
+			local b = rawget(team, "base")
+			if m ~= 2 and type(b) == "table" and b.v == 2 then
+				self:UpgradeTeam(team)                        -- inconsistent marker (fixtures / hand edit)
+				if p.schema < 2 then p.schema = 2 end         -- db may not be the live CommDKP_DB
+			elseif m == nil and p.schema == 2 then            -- D-75.5 alpha-legacy backfill, once per team ever
+				rawset(team, "schema", Store.CensusV2(team) and 2 or 1)   -- marker only; never lowers p.schema
+			end
+		end
 	end
 	if self.AttachDefaultsProxy then                          -- metatables are not saved (§5.5, chunk 31B-2)
 		for _, team in pairs(p.teams) do self:AttachDefaultsProxy(team) end
@@ -176,6 +178,53 @@ end
 local function Teams()
 	local p = Data()
 	return p and type(p.teams) == "table" and p.teams or nil
+end
+
+-- AD-75 D-75.3: per-team schema 2. The ONLY writer of the v2 team marker. O(1), non-yielding, idempotent,
+-- forward-only; no synchronous mat wipe (D-75.4). Returns changed, movedBase (true: a v1 base moved, so the
+-- caller must fence the fold and schedule a full rebuild).
+function Store:UpgradeTeam(team)
+	if self.readOnly or type(team) ~= "table" or rawget(team, "schema") == 2 then return false, false end
+	local moved = false
+	local base = rawget(team, "base")
+	if base ~= nil and not (type(base) == "table" and base.v == 2) then
+		if rawget(team, "_baseV1") == nil then
+			rawset(team, "_baseV1", base)                     -- preserve, never discard (AD-65 §9.2 rule kept)
+		else
+			rawset(team, "_baseV1b", base)                    -- _baseV1 already held one: keep both, never overwrite
+		end
+		rawset(team, "base", nil)
+		moved = true
+	end
+	rawset(team, "cpOk", nil)                                 -- v1 verdicts refer to v1 checkpoints (D-65.4)
+	rawset(team, "schema", 2)
+	local p = Data()
+	if p and (type(p.schema) ~= "number" or p.schema < 2) then p.schema = 2 end
+	return true, moved
+end
+
+-- AD-75: true for an op a v1.x fold cannot walk past (COMPACT, or a v2 CHECKPOINT carrying x.v).
+function Store.IsV2Artifact(op)
+	return type(op) == "table" and (op.ok == "COMPACT"
+		or (op.ok == "CHECKPOINT" and type(op.x) == "table" and op.x.v ~= nil))
+end
+
+-- AD-75 D-75.5: read-only census of team.log. True when v2 artifacts (or malformed log data, fail closed) are present.
+function Store.CensusV2(team)
+	if type(team) ~= "table" then return false end
+	if rawget(team, "_baseV1") ~= nil then return true end
+	local base = rawget(team, "base")
+	if type(base) == "table" and base.v == 2 then return true end
+	local log = rawget(team, "log")
+	if log == nil then return false end
+	if type(log) ~= "table" then return true end
+	for _, chain in pairs(log) do
+		if type(chain) ~= "table" then return true end
+		for _, op in pairs(chain) do
+			if type(op) ~= "table" or Store.IsV2Artifact(op) then return true end
+		end
+	end
+	return false
 end
 
 local function Chars()

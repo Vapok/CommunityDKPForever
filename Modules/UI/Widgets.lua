@@ -1613,7 +1613,8 @@ local function PaintSegment(seg)
 	local prm = W.InPRMWindow(seg)
 	local isMS = seg.cdkpSpecValue == "MS"
 	local enabled = owner.cdkpEnabled ~= false
-	local selected = enabled and SegSelected(seg)
+	local chosen = SegSelected(seg)
+	local selected = enabled and chosen
 	local over = enabled and seg.cdkpOver == true
 	local down = enabled and seg.cdkpDown == true
 	local accent = isMS and MsAccent(prm) or OS_SLATE
@@ -1637,16 +1638,24 @@ local function PaintSegment(seg)
 	seg.Wash:SetColorTexture(accent[1], accent[2], accent[3], 0.14)
 	seg.Wash:SetShown(wash ~= nil)
 	CommDKP:SetPixelBorderColor(seg.Edges, edge)
-	seg.Label:SetFontObject(selected and W.FONT.bodyOutline or W.FONT.caption)
+	-- RF-2: a locked selector keeps the chosen tier visible (filled dot + bold label in the disabled colour).
+	seg.Label:SetFontObject((selected or (not enabled and chosen)) and W.FONT.bodyOutline or W.FONT.caption)
 	seg.Label:SetTextColor(text[1], text[2], text[3], text[4] or 1)
 
 	local dot = seg.Dot
-	dot:SetShown(enabled)
 	if enabled then
 		local dc = selected and (isMS and accent or OS_BRIGHT) or text
+		dot:Show()
 		dot.Fill:SetColorTexture(dc[1], dc[2], dc[3], 1)
 		dot.Fill:SetShown(selected)
 		CommDKP:SetPixelBorderColor(dot.Edges, dc)
+	elseif chosen then
+		dot:Show()
+		dot.Fill:SetColorTexture(text[1], text[2], text[3], 1)
+		dot.Fill:SetShown(true)
+		CommDKP:SetPixelBorderColor(dot.Edges, text)
+	else
+		dot:Hide()
 	end
 end
 

@@ -774,7 +774,13 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 				if sp == "MS" then
 					local v = e[valKey or "bid"] or e.roll or e.dkp
 					local n = BidNum(v)
-					if not src.topMS or n > src.topMS.num then src.topMS = { name = nm, value = v, num = n } end
+					if not src.topMS or n > src.topMS.num then
+						-- RF-1: entry kind picks the warning text (bid / roll / static balance)
+						local kind = valKey or (e.bid ~= nil and "bid") or (e.roll ~= nil and "roll") or "dkp"
+						local shown = v
+						if kind == "roll" and not valKey then shown = tostring(e.roll) .. (e.range or "") end
+						src.topMS = { name = nm, value = shown, num = n, kind = kind }
+					end
 				end
 			end
 		end
@@ -787,7 +793,12 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 		if show then
 			local wc = (core.Palette or core.Palettes.Forever).warning
 			local hex = ("|cff%02x%02x%02x"):format(wc[1] * 255, wc[2] * 255, wc[3] * 255)
-			af.SpecWarn.Text:SetText(hex .. L["MSOS_WARN"] .. "|r " .. L["MSOS_WARN_BODY"]:format(W.StripEscapes(top.name), W.StripEscapes(tostring(top.value))))
+			local nmS, vS = W.StripEscapes(top.name), W.StripEscapes(tostring(top.value))
+			local body
+			if top.kind == "roll" then body = L["MSOS_WARN_BODY_ROLL"]:format(nmS, vS)
+			elseif top.kind == "dkp" then body = L["MSOS_WARN_BODY_STATIC"]:format(nmS)
+			else body = L["MSOS_WARN_BODY"]:format(nmS, vS) end
+			af.SpecWarn.Text:SetText(hex .. L["MSOS_WARN"] .. "|r " .. body)
 		end
 		af.SpecWarn:SetShown(show and true or false)
 		SetAwardGrow(af, af.cdkpMsOs, show)

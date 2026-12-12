@@ -719,7 +719,9 @@ local function Row_OnEnter(self)
 
 	c = { hex = CommDKP:ClassHexFor(awardOfficer, dkpRows) }
 
-	if entry.bids or entry.dkp or entry.rolls then  		-- displays bids/rolls/dkp values if "Log Bids" checked in modes
+	-- AD-74 §2.4: tolerant reader, local `dkp = {...}` or wire-form `dkplist = {...}`
+	local dkpList = (type(entry.dkp) == "table" and entry.dkp) or (type(entry.dkplist) == "table" and entry.dkplist) or nil
+	if entry.bids or dkpList or entry.rolls then  		-- displays bids/rolls/dkp values if "Log Bids" checked in modes
 		local path;
 
 		tooltip:AddLine(" ")
@@ -744,9 +746,9 @@ local function Row_OnEnter(self)
 			TieredSort(path, function(a, b)
 				return a["bid"] > b["bid"]
 			end)
-		elseif entry.dkp then
+		elseif dkpList then
 			tooltip:AddLine(L["DKPVALUES"]..":", 0.25, 0.75, 0.90)
-			path = CopyOf(entry.dkp)
+			path = CopyOf(dkpList)
 			TieredSort(path, function(a, b)
 				return a["dkp"] > b["dkp"]
 			end)

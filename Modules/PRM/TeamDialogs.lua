@@ -905,6 +905,10 @@ local function InCombat()
 end
 
 local function ChangeFailed(why)
+	if why == "team_readonly" then                              -- AD-75 §4.2: never a silent no-op, never a data change
+		CommDKP:Print(L["CTEAM_V2_REFUSED"] or "This team is read-only in this version (upgraded by v2.0.0). Nothing was changed.")
+		return
+	end
 	CommDKP:Print(string.format(L["CTEAM_ROLES_FAIL"] or "That change could not be made: %s.", tostring(why)))
 end
 

@@ -760,11 +760,17 @@ local function FillLifecycle(card, teamId, team)
 	card.Rename:SetShown(leads)
 	card.Transfer:SetShown(leads)
 	card.Dissolve:SetShown(leads)
-	card.Transfer:SetEnabled(leads and HasCoLeader(team))
+	local ro = PRM.Store:IsTeamReadOnly(teamId)                  -- AD-75 §4.4: upgraded / unknown schema, nothing may change
+	card.Transfer:SetEnabled(leads and not ro and HasCoLeader(team))
 	card.Leave:SetShown(member)
 	card.Delete:SetShown(archived)
+	for _, btn in ipairs({ card.Rename, card.Dissolve, card.Leave, card.Delete }) do btn:SetEnabled(not ro) end
 	local note
-	if archived then
+	if ro then
+		local why = PRM.Store:TeamReadOnlyReason(team)
+		note = why == "unknown" and (L["CTEAM_ARCH_UNKNOWN"] or "This team was saved by a newer version of CommunityDKP Forever, so it is read-only in this version. Update the addon to edit it.")
+			or (L["CTEAM_ARCH_V2"] or "This team was upgraded by CommunityDKP Forever v2.0.0, so it is read-only in this version. Update to v2 to edit it.")
+	elseif archived then
 		note = L["CTEAM_DELETE_NOTE"] or "Only this computer. Never touches other members."
 	elseif member then
 		note = L["CTEAM_LEADER_ONLY"] or "Rename, Transfer and Dissolve are Leader only."

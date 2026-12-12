@@ -1524,6 +1524,237 @@ function W.CreateProgressBar(parent, w, h)
 end
 
 -------------------------------------
+-- CDKP-069 (AD-73 §11.1, UX-69 §1 C1/C2, U-69.1): MS / OS tier chip and spec selector.
+-- Insecure frames, no stock templates, no textures from disk. Tier is never colour alone (letters + shape + dot).
+-------------------------------------
+local OS_SLATE  = { 0x8C / 255, 0x97 / 255, 0xA6 / 255, 1 }   -- #8C97A6 (fixed, never themed)
+local OS_BRIGHT = { 0xC9 / 255, 0xD2 / 255, 0xDF / 255, 1 }   -- #C9D2DF (selected OS text)
+local WHITE4    = { 1, 1, 1, 1 }
+
+local function MsOsStr(key, fallback)
+	local L = core.L
+	return (L and L[key]) or fallback
+end
+
+-- Role colour for a surface (Team kit when isPRM, else Guild palette), never nil.
+local function SpecTone(role, isPRM)
+	return Tone(role, isPRM) or C(role) or WHITE4
+end
+
+-- The accent for the MS tier: gold in Guild, Theme "prmHi" inside a Team window.
+local function MsAccent(isPRM)
+	if isPRM and CommDKP.Theme and CommDKP.Theme.Color then
+		local r, g, b = CommDKP.Theme:Color("prmHi")
+		if r then return { r, g, b, 1 } end
+	end
+	return C("gold") or WHITE4
+end
+
+function W.CreateSpecChip(parent, w, h)
+	local chip = CreateFrame("Frame", nil, parent)
+	chip:SetSize(w or 22, h or 14)
+	chip:EnableMouse(false)
+	chip.cdkpNoTint = true
+	chip.Fill = chip:CreateTexture(nil, "BACKGROUND")
+	chip.Fill:SetAllPoints()
+	chip.Fill:SetColorTexture(0, 0, 0, 0)
+	chip.Edges = CommDKP:CreatePixelBorder(chip, OS_SLATE)
+	chip.Text = chip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	chip.Text:SetPoint("CENTER", chip, "CENTER", 0, 0)
+	if CommDKP.Theme and CommDKP.Theme.Register then
+		chip.cdkpThemeProxy = { chip = chip }
+		CommDKP.Theme:Register(chip.cdkpThemeProxy, function(proxy)
+			local c = proxy.chip
+			if c.cdkpSpec then W.PaintSpecChip(c, c.cdkpSpec) end   -- the key includes the accent, so only a real change repaints
+		end)
+	end
+	return chip
+end
+
+-- spec: nil | "MS" | "OS". Repaints only when the spec, the mode or the accent changed.
+function W.PaintSpecChip(chip, spec)
+	if not chip then return end
+	if spec ~= "MS" and spec ~= "OS" then
+		chip.cdkpSpec, chip.cdkpPaintKey = nil, nil
+		chip:Hide()
+		return
+	end
+	local prm = W.InPRMWindow(chip)
+	local accent = spec == "MS" and MsAccent(prm) or nil
+	local key = spec .. (prm and "|T|" or "|G|")
+	if accent then key = key .. ("%.3f,%.3f,%.3f"):format(accent[1], accent[2], accent[3]) end
+	chip.cdkpSpec = spec
+	if chip.cdkpPaintKey == key then
+		if not chip:IsShown() then chip:Show() end
+		return
+	end
+	chip.cdkpPaintKey = key
+	if spec == "MS" then
+		chip.Fill:SetColorTexture(accent[1], accent[2], accent[3], 0.16)
+		CommDKP:SetPixelBorderColor(chip.Edges, accent)
+		chip.Text:SetTextColor(accent[1], accent[2], accent[3], 1)
+		chip.Text:SetText(SafeText(MsOsStr("MSOS_MS", "MS")))
+	else
+		chip.Fill:SetColorTexture(0, 0, 0, 0)
+		CommDKP:SetPixelBorderColor(chip.Edges, OS_SLATE)
+		chip.Text:SetTextColor(OS_SLATE[1], OS_SLATE[2], OS_SLATE[3], 1)
+		chip.Text:SetText(SafeText(MsOsStr("MSOS_OS", "OS")))
+	end
+	chip:Show()
+end
+
+local SEG_W, SEG_H, DOT = 52, 22, 6
+
+local function SegSelected(seg) return seg.cdkpOwner.cdkpSpec == seg.cdkpSpecValue end
+
+local function PaintSegment(seg)
+	local owner = seg.cdkpOwner
+	if not (owner and seg.Fill) then return end
+	local prm = W.InPRMWindow(seg)
+	local isMS = seg.cdkpSpecValue == "MS"
+	local enabled = owner.cdkpEnabled ~= false
+	local selected = enabled and SegSelected(seg)
+	local over = enabled and seg.cdkpOver == true
+	local down = enabled and seg.cdkpDown == true
+	local accent = isMS and MsAccent(prm) or OS_SLATE
+
+	local fill, edge, text, wash
+	if not enabled then
+		fill, edge, text = SpecTone("bg2", prm), SpecTone("rule", prm), SpecTone("textDisabled", prm)
+	elseif selected then
+		fill = down and SpecTone("bg4", prm) or SpecTone("bg3", prm)
+		edge, wash = accent, accent
+		text = isMS and accent or OS_BRIGHT
+	elseif down then
+		fill, edge, text = SpecTone("bg4", prm), SpecTone("trimQuiet", prm), SpecTone("text", prm)
+	elseif over then
+		fill, edge, text = SpecTone("bg3", prm), SpecTone("trimQuiet", prm), SpecTone("text", prm)
+	else
+		fill, edge, text = SpecTone("bg1", prm), SpecTone("line", prm), SpecTone("textMuted", prm)
+	end
+
+	seg.Fill:SetColorTexture(fill[1], fill[2], fill[3], fill[4] or 1)
+	seg.Wash:SetColorTexture(accent[1], accent[2], accent[3], 0.14)
+	seg.Wash:SetShown(wash ~= nil)
+	CommDKP:SetPixelBorderColor(seg.Edges, edge)
+	seg.Label:SetFontObject(selected and W.FONT.bodyOutline or W.FONT.caption)
+	seg.Label:SetTextColor(text[1], text[2], text[3], text[4] or 1)
+
+	local dot = seg.Dot
+	dot:SetShown(enabled)
+	if enabled then
+		local dc = selected and (isMS and accent or OS_BRIGHT) or text
+		dot.Fill:SetColorTexture(dc[1], dc[2], dc[3], 1)
+		dot.Fill:SetShown(selected)
+		CommDKP:SetPixelBorderColor(dot.Edges, dc)
+	end
+end
+
+local function SpecSelectorRepaint(owner)
+	if owner.Segments then
+		for i = 1, #owner.Segments do PaintSegment(owner.Segments[i]) end
+	end
+	if owner.Label then
+		local c = SpecTone(owner.cdkpEnabled ~= false and "textMuted" or "textDisabled", W.InPRMWindow(owner))
+		owner.Label:SetTextColor(c[1], c[2], c[3], c[4] or 1)
+	end
+end
+
+local function NewSegment(owner, specValue, text, ttKey, ttFallback)
+	local seg = CreateFrame("Button", nil, owner)
+	seg:SetSize(SEG_W, SEG_H)
+	seg.cdkpOwner, seg.cdkpSpecValue = owner, specValue
+	seg.Fill = seg:CreateTexture(nil, "BACKGROUND")
+	seg.Fill:SetAllPoints()
+	seg.Wash = seg:CreateTexture(nil, "BACKGROUND", nil, 1)
+	seg.Wash:SetAllPoints()
+	seg.Edges = CommDKP:CreatePixelBorder(seg, C("line") or WHITE4)
+	seg.Dot = CreateFrame("Frame", nil, seg)
+	seg.Dot:SetSize(DOT, DOT)
+	seg.Dot:SetPoint("LEFT", seg, "LEFT", 9, 0)
+	seg.Dot:EnableMouse(false)
+	seg.Dot.Fill = seg.Dot:CreateTexture(nil, "ARTWORK")
+	seg.Dot.Fill:SetAllPoints()
+	seg.Dot.Edges = CommDKP:CreatePixelBorder(seg.Dot, C("textMuted") or WHITE4)
+	seg.Label = seg:CreateFontString(nil, "OVERLAY", W.FONT.caption)
+	seg.Label:SetPoint("LEFT", seg.Dot, "RIGHT", 6, 0)
+	seg.Label:SetText(SafeText(text))
+
+	seg:SetScript("OnEnter", function(self)
+		self.cdkpOver = true
+		PaintSegment(self)
+		if GameTooltip then
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText(SafeText(MsOsStr(ttKey, ttFallback)), 1, 0.82, 0, 1, true)
+			GameTooltip:Show()
+		end
+	end)
+	seg:SetScript("OnLeave", function(self)
+		self.cdkpOver, self.cdkpDown = nil, nil
+		PaintSegment(self)
+		if GameTooltip then GameTooltip:Hide() end
+	end)
+	seg:SetScript("OnMouseDown", function(self) self.cdkpDown = true; PaintSegment(self) end)
+	seg:SetScript("OnMouseUp", function(self) self.cdkpDown = nil; PaintSegment(self) end)
+	seg:SetScript("OnShow", PaintSegment)
+	seg:SetScript("OnClick", function(self)
+		local o = self.cdkpOwner
+		if o.cdkpEnabled == false or o.cdkpSpec == self.cdkpSpecValue then return end   -- radio: no deselect
+		o.cdkpSpec = self.cdkpSpecValue
+		SpecSelectorRepaint(o)
+		if PlaySound then PlaySound(808) end
+		if o.cdkpOnChange then o.cdkpOnChange(o.cdkpSpec) end
+	end)
+	return seg
+end
+
+-- label: caption left of the segments ("" / nil = none). onChange(spec) fires only from a user click.
+function W.CreateSpecSelector(parent, label, onChange)
+	local f = CreateFrame("Frame", nil, parent)
+	f.cdkpNoTint = true
+	f.cdkpEnabled, f.cdkpOnChange = true, onChange
+	local hasLabel = type(label) == "string" and label ~= ""
+	f.Label = f:CreateFontString(nil, "OVERLAY", W.FONT.label)
+	f.Label:SetPoint("LEFT", f, "LEFT", 0, 0)
+	f.Label:SetText(hasLabel and SafeText(label) or "")
+	local lw = hasLabel and ((f.Label.GetStringWidth and f.Label:GetStringWidth()) or 0) or 0
+	local gap = hasLabel and 6 or 0
+
+	local ms = NewSegment(f, "MS", MsOsStr("MSOS_MS", "MS"), "MSOS_MS_TT",
+		"Main Spec: you will use this item. MS bids outrank every OS bid.")
+	local os = NewSegment(f, "OS", MsOsStr("MSOS_OS", "OS"), "MSOS_OS_TT",
+		"Off Spec: you want this item as an upgrade for an alternate role / spec. Considered only when no MS bid beats you.")
+	ms:SetPoint("LEFT", f, "LEFT", lw + gap, 0)
+	os:SetPoint("LEFT", ms, "RIGHT", -1, 0)            -- the two segments share one edge
+	f.Segments = { ms, os }
+	f:SetSize(lw + gap + 2 * SEG_W - 1, SEG_H)
+
+	function f:SetSpec(s)
+		self.cdkpSpec = (s == "MS" or s == "OS") and s or nil   -- programmatic: never fires onChange
+		SpecSelectorRepaint(self)
+	end
+	function f:GetSpec() return self.cdkpSpec end
+	function f:SetEnabled(on)
+		on = on and true or false
+		self.cdkpEnabled = on
+		for i = 1, #self.Segments do
+			local s = self.Segments[i]
+			s.cdkpOver, s.cdkpDown = nil, nil
+			if on then s:Enable() else s:Disable() end
+		end
+		SpecSelectorRepaint(self)
+	end
+
+	if CommDKP.Theme and CommDKP.Theme.Register then
+		f.cdkpThemeProxy = { sel = f }
+		CommDKP.Theme:Register(f.cdkpThemeProxy, function(proxy) SpecSelectorRepaint(proxy.sel) end)
+	else
+		SpecSelectorRepaint(f)
+	end
+	return f
+end
+
+-------------------------------------
 -- Selector dropdown (§12.2.7, AD-16.3) + the CommDKP.DD LibDD-protocol adapter
 -------------------------------------
 -- Rows are collected by running the call site's own initializer (byte-for-byte unchanged) while a collect

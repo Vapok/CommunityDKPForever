@@ -131,6 +131,106 @@ function A:MarkKey(op)
 end
 
 ------------------------------------------------
+-- AD-74 §2 (CDKP-070): Static / Zero Sum Static StoreBids rows carry x.d.dkp = { {bidder, dkp}, ... }, which the
+-- shipped validator rejects ("amount": dkp is an AMOUNT_KEY). On the wire the list travels as x.d.dkplist, sorted,
+-- capped and size-fitted; the apply seam maps it back so CommDKP_Loot keeps its dkp = {...} shape.
+------------------------------------------------
+A.LOOT_LIST_KEY = "dkplist"
+A.LOOT_LIST_MAX = 80
+A.LOOT_FIT_MAX = GS.MAX_OP or 2000
+
+-- AD-74 §4.3: deep copy + total order (value desc, bidder asc, spec asc), capped at LOOT_LIST_MAX.
+local function SortedCopy(list)
+	local out = {}
+	for _, e in ipairs(list) do
+		if type(e) == "table" then out[#out + 1] = Copy(e) end
+	end
+	table.sort(out, function(a, b)
+		local va, vb = tonumber(a.dkp) or 0, tonumber(b.dkp) or 0
+		if va ~= vb then return va > vb end
+		local ba, bb = tostring(a.bidder), tostring(b.bidder)
+		if ba ~= bb then return ba < bb end
+		return tostring(a.spec) < tostring(b.spec)
+	end)
+	for i = #out, A.LOOT_LIST_MAX + 1, -1 do out[i] = nil end
+	return out
+end
+
+-- AD-74 §4.4: largest prefix of list whose print-safe OP envelope fits A.LOOT_FIT_MAX; nil when 0 entries fit.
+local function FitList(k, x, list)
+	if #list == 0 then return nil end
+	local LS = LibStub
+	local Ser = LS and LS("AceSerializer-3.0", true)
+	local LD = LS and LS("LibDeflate", true)
+	if not (Ser and LD) then return list end
+	local budget = A.LOOT_FIT_MAX
+	local PRM = CommDKP.PRM
+	local me = PRM and PRM.Store and PRM.Store.CanonicalName(CommDKP:GetPlayerName()) or ""
+	local d = x.d
+	local function probe(n)
+		local saved = d[A.LOOT_LIST_KEY]
+		local part
+		if n > 0 then
+			part = {}
+			for i = 1, n do part[i] = list[i] end
+		end
+		d[A.LOOT_LIST_KEY] = part
+		local env = { v = 1, g = "ffffffff", k = "OP", d = { op = {
+			a = me, c = me .. "#ffff", s = 2147483647, p = "ffffffffffffffff", h = "ffffffffffffffff",
+			L = 2147483647, ts = 2147483647, e = 2147483647, k = k, t = x.ct or "*", x = x } } }
+		local ok, size = pcall(function()
+			return #LD:EncodeForPrint(LD:CompressDeflate(Ser:Serialize(env), { level = 9 }))
+		end)
+		d[A.LOOT_LIST_KEY] = saved
+		return ok and size <= budget
+	end
+	if probe(#list) then return list end
+	if not probe(0) then return nil end
+	local lo, hi = 0, #list - 1           -- lo is known-good
+	while lo < hi do
+		local mid = math.floor((lo + hi + 1) / 2)
+		if probe(mid) then lo = mid else hi = mid - 1 end
+	end
+	if lo == 0 then return nil end
+	for i = #list, lo + 1, -1 do list[i] = nil end
+	return list
+end
+
+-- AD-74 §2.2: x must be the caller's own copy (never the local row, never op.x). Identity unless k is LOOT/DEL_LOOT
+-- and x.d.dkp is a table (such an op cannot pass today's validator, so every other op stays byte-identical).
+function A.LootToWire(k, x)
+	if k ~= "LOOT" and k ~= "DEL_LOOT" then return x end
+	local d = type(x) == "table" and x.d or nil
+	if type(d) ~= "table" or type(d.dkp) ~= "table" then return x end
+	local list = SortedCopy(d.dkp)
+	d.dkp = nil
+	d[A.LOOT_LIST_KEY] = nil
+	d[A.LOOT_LIST_KEY] = FitList(k, x, list)
+	return x
+end
+
+-- AD-74 §2.3: apply seam, on the already-copied payload only. Idempotent.
+function A.LootFromWire(d)
+	if type(d) == "table" and d.dkp == nil and type(d[A.LOOT_LIST_KEY]) == "table" then
+		d.dkp, d[A.LOOT_LIST_KEY] = d[A.LOOT_LIST_KEY], nil
+	end
+	return d
+end
+
+-- AD-74 §2.2.1: J:Author with a deterministic final fallback (journal the bare row without the list).
+local FIT_WHY = { size = true, nodes = true, depth = true, string = true }
+local function AuthorLoot(k, t, x)
+	local J = GS.Journal
+	local op, why, text = J:Author(k, t, x)
+	if not op and FIT_WHY[why] and type(x.d) == "table" and x.d[A.LOOT_LIST_KEY] ~= nil then
+		x.d[A.LOOT_LIST_KEY] = nil
+		Trace("gsync: %s bid list dropped (%s)", tostring(k), tostring(why))
+		op, why, text = J:Author(k, t, x)
+	end
+	return op, why, text
+end
+
+------------------------------------------------
 -- §13.2 author side (dual-write)
 ------------------------------------------------
 function A:OnLegacySend(prefix, data, target, targetTeam)
@@ -160,7 +260,12 @@ function A:OnLegacySend(prefix, data, target, targetTeam)
 		x.d = nil
 	end
 	local t = (k == "TEAMS") and "*" or ((k == "ROSTER_ADD") and tt or ct)
-	local op, why = J:Author(k, t, x)
+	local op, why
+	if k == "LOOT" or k == "DEL_LOOT" then
+		op, why = AuthorLoot(k, t, A.LootToWire(k, x))     -- AD-74
+	else
+		op, why = J:Author(k, t, x)
+	end
 	if not op then
 		local L = core.L
 		local fmt = L and rawget(L, "GSYNC_NOTRECORDED") or "Guild Sync: %s was not recorded (%s)."
@@ -360,6 +465,7 @@ local function ApplyOne(op)
 	end
 	local x = op.x
 	local obj = { CurrentTeam = x.ct, TargetTeam = x.tt, Teams = Copy(x.tl), Data = Copy(x.d) }
+	if k == "LOOT" or k == "DEL_LOOT" then A.LootFromWire(obj.Data) end     -- AD-74 §2.3: on the copy only
 	local extra
 	local lwwSet = {}                                    -- { group, value } applied after the handler ran
 	if op.k == "IMPORT" and isSetting then               -- AD-68 D-68.5: suppress a stale IMPORT's effect (op stays in the log)
@@ -803,7 +909,12 @@ local function AuthorImport(kind, d, ct, tt, tl, from)
 	local x = { ik = kind, d = Copy(d), ct = ct, tt = tt, from = from }
 	if kind == "TEAMS" then x.tl = Copy(tl); x.d = nil end
 	local t = (kind == "TEAMS") and "*" or ((kind == "ROSTER_ADD") and (tt or ct) or ct)
-	local op, why = J:Author("IMPORT", t, x)
+	local op, why
+	if kind == "LOOT" or kind == "DEL_LOOT" then
+		op, why = AuthorLoot("IMPORT", t, A.LootToWire(kind, x))     -- AD-74
+	else
+		op, why = J:Author("IMPORT", t, x)
+	end
 	if not op then RecordedFail("IMPORT", why); return end
 	A:MarkKey(op)
 	if E and E.BroadcastOp then E:BroadcastOp(op) end

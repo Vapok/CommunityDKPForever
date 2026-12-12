@@ -42,6 +42,7 @@ Modules/Sync.lua
 Modules/comm.lua
 Modules/CommGate.lua
 Modules/Standby.lua
+Modules/SpecTier.lua
 Modules/RollRules.lua
 Modules/LootSource.lua
 Modules/Bidding.lua

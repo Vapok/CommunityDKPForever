@@ -59,17 +59,31 @@ function R.RollValue(v)
 end
 
 -- Field-driven comparator for bid-list entries (independent of the local mode).
-function R.CompareEntries(a, b)
+local function innerCompare(a, b)
 	if a.roll ~= nil and b.roll ~= nil then return R.RollValue(a.roll) > R.RollValue(b.roll) end
 	if a.bid ~= nil and b.bid ~= nil then return (tonumber(a.bid) or 0) > (tonumber(b.bid) or 0) end
 	return (tonumber(a.dkp) or 0) > (tonumber(b.dkp) or 0)
 end
 
--- Highest roll and how many entries share it (n >= 2 means a tie).
+-- Tier first (AD-73 §8.1: MS before OS), then the field-driven mode comparator.
+function R.CompareEntries(a, b)
+	return CommDKP.SpecTier.Compare(a, b, innerCompare)
+end
+
+-- Highest roll and how many entries share it (n >= 2 means a tie), within the best tier present
+-- that has a roll (AD-73 §6.5, §8.2).
 function R.TopTie(list)
+	local T = CommDKP.SpecTier
+	local bestRank
+	for _, e in ipairs(list or {}) do
+		if e.roll ~= nil then
+			local r = T.Rank(e)
+			if bestRank == nil or r < bestRank then bestRank = r end
+		end
+	end
 	local top, n = nil, 0
 	for _, e in ipairs(list or {}) do
-		local v = e.roll ~= nil and R.RollValue(e.roll) or nil
+		local v = e.roll ~= nil and T.Rank(e) == bestRank and R.RollValue(e.roll) or nil
 		if v then
 			if top == nil or v > top then top, n = v, 1 elseif v == top then n = n + 1 end
 		end

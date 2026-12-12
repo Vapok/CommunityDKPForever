@@ -4,7 +4,7 @@ CommunityDKP Forever is an in-game DKP addon for **World of Warcraft: Forever**.
 
 Community Teams give you a second way to run DKP for any group you put together yourself, whether it's in a guild or not. Your guild's own raids still run in **Guild Mode**. The two sit side by side on the main window, each with its own roster, points and history.
 
-![Roster window](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/Roster%20Window.png)
+![Roster window](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/roster-window.png)
 
 ---
 
@@ -130,15 +130,15 @@ The DKP roster is on the left. The tabs down the right-hand side change what sho
 
 | Adjust DKP | Manage |
 |---|---|
-| ![Adjust DKP tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/Adjust%20DKP%20Window.png) | ![Manage tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/Manage%20Roster%20Window.png) |
+| ![Adjust DKP tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/adjust-dkp-window.png) | ![Manage tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/manage-roster-window.png) |
 
 | Options | Item Prices |
 |---|---|
-| ![Options tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/DKP%20Options.png) | ![Item Prices tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/Price%20Listing.png) |
+| ![Options tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/dkp-options.png) | ![Item Prices tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/price-listing.png) |
 
 | Loot History | DKP History |
 |---|---|
-| ![Loot History tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/Loot%20History%20Window.png) | ![DKP History tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/DKP%20History.png) |
+| ![Loot History tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/loot-history-window.png) | ![DKP History tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/dkp-history.png) |
 
 ---
 

@@ -8,62 +8,6 @@ Community Teams give you a second way to run DKP for any group you put together 
 
 ---
 
-## Experimental Alpha: 2.0.0 Alpha 5
-
-The current stable release is **1.2.3**. An experimental **2.0.0 Alpha 5** (v2.0.0-alpha.5) is out for testers: syncing and roster communication changed, so v1.X and older won't sync with it, and Community Teams data saved on the Alpha is read-only on v1.X and older. Alpha 5 adds roster membership states (**On team**, **Not joined yet**, **!bid only**) and lets officers invite roster players to the team. Officers should update before their members. Report problems on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
-
-The [CHANGELOG](CHANGELOG.md) has the full list.
-
----
-
-## What's New in 1.2.1
-
-Your saved data carries over as it is.
-
-- **Loot Drops window.** When a boss drops loot, a window opens with the items as links. It uses your Guild or Community Team theme and shows the Master Looter. Officers get **Open Bidding** and **Skip** buttons per item, and **DE** works right away. Bids show a live countdown, items nobody wanted show **No bids**, and the window closes 10 seconds after the last item is settled. It opens on its own only when your group is on Master Loot and you are the Master Looter.
-- **Reopen it any time.** Right-click the minimap button and pick **Loot Drops**, or type `/dkp loot`. You'll see your last boss's drops for the Guild or Community Team you're in, until the next boss drops something.
-- **Optional raid/party loot announcements.** Turn it on in Looting Modes (off by default) and the drops get posted for players who don't run the addon. Raid members who do run it don't see the duplicate lines.
-- **One minimap menu.** Right-click the minimap button for **Open DKP Window**, **General Options**, **Looting Modes**, **Loot Drops**, and **Pending Invites** when you have some.
-- **Looting Modes.** `Modes` is now **Looting Modes**. The top strip shows the rules that are active and whether you have unsaved changes. Officer edits wait behind **Save** and **Discard**.
-- **Clearer Options.** A short "Shared rules vs Only-you" note, **Shared with Guild** / **Shared with Team** badges, and Community Teams options hidden while you're in Guild Mode.
-- **Guild Mode catch-up.** DKP history fills in from other online guildmates, and officer Looting Modes changes sync between officers. No Discord bot or outside server needed.
-- **Bid confirmation.** `Submit Bid` and `Loot Drops` now show `Bid accepted: N DKP` or `Roll accepted: N (lo-hi)` once your bid or roll goes through. It only shows your own, works in every mode (sealed bids and roll auctions included), and clears on Cancel, Pass, a denied bid or `Bidding closed`.
-- **Real mob names on loot.** Master Looter loot shows the name of the corpse that was looted, in `Loot Drops` (`Name (+N more)` for several corpses), `Bidding`, `Submit Bid` and `Loot History`.
-- **Dungeons record themselves.** Kill a boss in a new 5-man dungeon or raid and the instance and its bosses are saved to your boss lists. Regular mobs stay in `Recent Kills`.
-- **Team Rank in Community Teams.** The roster `Rank` column and bidder lists show `Leader`, `Officer` or `Member`. Hover for the exact role, like `Co-Leader` or `Master Looter`.
-- **Spec, Role and Version sync.** Grouped Community Team members share their `Spec`, `Role` and addon `Version` automatically, and it sticks through reloads.
-
-The [CHANGELOG](CHANGELOG.md) has the full list.
-
----
-
-## What's New in 1.2.0
-
-- **Zero Sum Roll.** Zero Sum has a new **Roll** bid method. Players roll against their DKP balance, the highest roll wins, and only the winner pays the item's flat DKP value into the Zero Sum bank. Losing rolls cost nothing. It works in Guild Mode and in Community Teams.
-- **Gold tie highlighting.** When the top roll is tied, the Officer Bidding window and the Raider bid window both show it in gold.
-- **Clearer `!bid` replies.** During a roll auction, `!bid` tells the player to use `/random`, and `!bid cancel` explains that rolls cannot be cancelled.
-- **Switch modes without a `/reload`.** Moving between Guild Mode and Community Teams, or between Static, Roll and Minimum Bid, now refreshes the bid windows and the roster `Roll` header cleanly.
-
-Officers who run auctions should update to 1.2.0. Guild officers should also click **Broadcast Settings** after changing Roll or Zero Sum Roll settings. The [CHANGELOG](CHANGELOG.md) has the full list.
-
----
-
-## What's New in 1.1.0
-
-- **Community Teams.** Create a team, or join one with a Team Code. Teams don't need a guild, and they never post to Guild chat.
-- **Guild and Community Teams tabs.** Switch between them from the main window. Each keeps its own roster, DKP and history.
-- **Team roles.** Leaders, Co-Leaders and Master Looters share the work, and everyone can pick an accent color for their own windows.
-- **Roster and bidding updates.** Add players by name, use right-click actions on the roster, and get better cost defaults on new teams.
-- **Zero Sum payouts outside raids.** A Community Team can pay its Zero Sum bank out to active roster players when nobody is in a raid.
-
-The [CHANGELOG](CHANGELOG.md) has the full list.
-
-| Community Teams View | Manage Team Tab |
-|---|---|
-| ![Community Teams View](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/mode-tabs-guild-and-community.png) | ![Manage Team Tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/community-manage-team.png) |
-
----
-
 ## Features at a Glance
 
 ### Four DKP modes
@@ -76,6 +20,8 @@ Pick one in **Looting Modes** (`/dkp modes` or `/dkp lootmodes`):
 | **Static Item Values** | Every item has a set price. Players say they want it and the officer picks who gets it. |
 | **Roll-Based Bidding** | Players `/random` within a range based on their DKP. Highest roll wins. |
 | **Zero-Sum DKP** | DKP spent on an item goes into a bank and is paid back out to the group, so the total DKP stays the same. |
+
+Zero-Sum DKP also has a **Roll** bid method. Players roll against their DKP balance, and the highest roll wins. Only the winner pays the item's flat DKP value into the Zero Sum bank. Losing rolls cost nothing. It works in Guild Mode and in Community Teams.
 
 ### Loot Drops window
 
@@ -92,9 +38,25 @@ Loot shows the real name of the mob that dropped it. When you kill a boss in a d
 
 If you want players without the addon to see the drops too, turn on **Raid/Party Loot Announcements** in Looting Modes. It's off by default, and addon users don't get the duplicate chat lines.
 
+### Community Teams
+
+Community Teams sit next to Guild Mode on the main window. Switch between the two with the tabs, and each keeps its own roster, DKP and history.
+
+| Community Teams View | Manage Team Tab |
+|---|---|
+| ![Community Teams View](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/mode-tabs-guild-and-community.png) | ![Manage Team Tab](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/community-manage-team.png) |
+
 ### Community Teams roster and bidding
 
-In a Community Team, each roster row shows whether the player is **On team**, **Not joined yet**, or **!bid only**, and officers can right-click those players to **Invite to team**. The roster `Rank` column and the bidder lists in `Bidding` and `Submit Bid` show `Leader`, `Officer` or `Member`. Hover over a rank to see the exact role, such as `Co-Leader` or `Master Looter`. Team members who are grouped together also share their `Spec`, `Role` and addon `Version` with each other.
+In a Community Team, each roster row shows whether the player is **On team**, **Not joined yet**, or **!bid only**. Hover over a state to see what it means. A player who leaves a team keeps showing **On team** until you remove them from the roster.
+
+Officers can right-click a player who isn't joined yet, or a selection of them, and choose **Invite to team**. **Invite all not joined** sends an invite to everyone on the roster who isn't joined yet. If an invite can't reach someone, the officer gets the team code to copy, plus a **Whisper invite** button that sends a plain-language whisper explaining how to join.
+
+The roster `Rank` column and the bidder lists in `Bidding` and `Submit Bid` show `Leader`, `Officer` or `Member`. Hover over a rank to see the exact role, such as `Co-Leader` or `Master Looter`. Team members who are grouped together also share their `Spec`, `Role` and addon `Version` with each other.
+
+### Community Teams sync
+
+Team data keeps itself up to date. Grouped teammates sync in the background, and the dot in the team bar shows how fresh your copy is. Out of a group, your addon asks officers it can see are online. **Sync Now** in the team bar asks any reachable officer. The [Community Teams Syncing](https://github.com/Vapok/CommunityDKPForever/wiki/Community-Teams-Syncing) page explains each status.
 
 ### Minimap menu
 
@@ -174,3 +136,5 @@ The GitHub Wiki has step-by-step guides, bidding and roster how-tos, and a comma
 
 - [History, Pricing and Exports](https://github.com/Vapok/CommunityDKPForever/wiki/History-Pricing-and-Exports): Looking up loot and DKP history, item prices, and getting your numbers out of the game.
 - [Commands and FAQ](https://github.com/Vapok/CommunityDKPForever/wiki/Commands-and-FAQ): Slash commands, whisper commands, a raid night checklist and common questions.
+- Bugs and feedback: [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues)
+- Release history: [CHANGELOG](https://github.com/Vapok/CommunityDKPForever/blob/main/CHANGELOG.md)

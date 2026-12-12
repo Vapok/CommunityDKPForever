@@ -808,6 +808,35 @@ function CommDKP:GetMaxBid(itemLink)
   return CommDKP:GetItemLocBid(core.DB.MaxBidBySlot, itemLink)
 end
 
+-- AD-73 §10.2: MS/OS state of the Bidding window. A running auction reads its latch (core.AuctionMsOs); with no
+-- auction (or once it ended and the list is still up) the live toggle decides.
+local function WindowMsOs()
+  if core.BidInProgress then return core.AuctionMsOs and true or false end
+  if core.AuctionMsOs then return true end
+  return CommDKP.SpecTier.Enabled(core.DB.modes)
+end
+
+-- AD-73 §10.2 (U-69.3): pooled row cell widths for the Spec column. Only reached from ApplyBidHeaders when the layout key changes.
+local function ApplyBidRowWidths(f, msos, style)
+  local rows = f and f.bidTable and f.bidTable.Rows
+  if not rows then return end
+  local wide = (style == "static")
+  for i = 1, #rows do
+    local r = rows[i]
+    local s1, s2 = r.Strings[1], r.Strings[2]
+    s2:ClearAllPoints()
+    r.Spec:ClearAllPoints()
+    if msos then
+      s1:SetWidth(wide and 219 or 131)
+      s2:SetPoint("LEFT", r, "LEFT", 175, 0)
+      r.Spec:SetPoint("RIGHT", wide and r.Strings[3] or s2, "LEFT", -6, 0)
+    else
+      s1:SetWidth((width/2)-10)                                  -- shipped geometry
+      s2:SetPoint("LEFT", s1, "RIGHT", -9, 0)
+    end
+  end
+end
+
 -- AD-45 §6.6: header widths and labels follow the style of the current mode (roll / min / static). Re-run on every
 -- window open so a switch between Static, Roll Based Bidding and Zero Sum Roll needs no reload.
 local function ApplyBidHeaders(f)
@@ -815,9 +844,28 @@ local function ApplyBidHeaders(f)
   if not hb then return end
   local style = CommDKP.RollRules.BidStyle(core.DB.modes)
   local wide = (style == "static")
-  hb.player:SetSize(wide and ((width*0.75)-1) or ((width/2)-1), height)
-  hb.bid:SetSize(wide and 0 or ((width/4)-1), height)   -- hidden but still the dkp header's anchor: no width
-  hb.dkp:SetSize((width/4)-1, height)
+  local msos = WindowMsOs()
+  local key = style .. (msos and "|S" or "")
+  if f.cdkpLayoutKey ~= key then                                 -- AD-73: recompute only when msos or the style changes
+    f.cdkpLayoutKey, f.cdkpLayoutMs = key, msos
+    if msos then
+      hb.player:SetSize(wide and 229 or 141, height)
+      hb.bid:SetSize(wide and 0 or 88, height)
+      hb.dkp:SetSize(88, height)
+    else
+      hb.player:SetSize(wide and ((width*0.75)-1) or ((width/2)-1), height)
+      hb.bid:SetSize(wide and 0 or ((width/4)-1), height)        -- hidden but still the dkp header's anchor: no width
+      hb.dkp:SetSize((width/4)-1, height)
+    end
+    hb.bid:ClearAllPoints()
+    hb.bid:SetPoint("LEFT", hb.player, "RIGHT", msos and 34 or 0, 0)
+    if f.BidHeaderSpec then
+      f.BidHeaderSpec:ClearAllPoints()
+      f.BidHeaderSpec:SetPoint("CENTER", hb.player, "RIGHT", 17, 0)
+      f.BidHeaderSpec:SetShown(msos)
+    end
+    ApplyBidRowWidths(f, msos, style)
+  end
   hb.bid:SetShown(not wide)
   if hb.bid.t then
     hb.bid.t:SetShown(not wide)
@@ -1610,6 +1658,25 @@ local function BidWindowCreateRow(parent, id) -- Create 3 buttons for each row i
     f.Strings[2]:SetPoint("LEFT", f.Strings[1], "RIGHT", -9, 0)
     f.Strings[3]:SetPoint("RIGHT", 0, 0)
 
+    -- AD-73 §10.2 (U-69.3): pooled with the row, never created per bid. Anchored by ApplyBidRowWidths.
+    f.Strings[4] = W.CreateSpecChip(f, 22, 14)
+    f.Spec = f.Strings[4]
+    f.Strings[4]:SetPoint("RIGHT", f.Strings[2], "LEFT", -6, 0)
+    f.Strings[4]:Hide()
+    f.TierRule = f:CreateTexture(nil, "OVERLAY")
+    f.TierRule:SetHeight(1)
+    f.TierRule:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+    f.TierRule:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
+    f.TierRule:Hide()
+    f.cdkpTierTheme = { row = f }
+    CommDKP.Theme:Register(f.cdkpTierTheme, function(proxy)       -- same repaint hook the other kit surfaces use
+      local r = proxy.row
+      local pr, pg, pb, pa
+      if W.InPRMWindow(r) then pr, pg, pb, pa = CommDKP.Theme:Color("prm") end
+      if not pr then pr, pg, pb, pa = CommDKP.Theme:Color("trim") end
+      if pr then r.TierRule:SetColorTexture(pr, pg, pb, 0.55) end
+    end)
+
     f:SetScript("OnMouseDown", function(self, button)
       if button == "RightButton" then
         RightClickMenu(self)
@@ -1686,15 +1753,24 @@ function CommDKP:BidScrollFrame_Update()
     local R = CommDKP.RollRules
     local isRoll = R.IsRollCapture(core.DB.modes)
     local tieTop, tieN
+    local tieRank = 1
+    local T = CommDKP.SpecTier
+    local msos = WindowMsOs()
+    local bw = core.BiddingWindow
+    if bw.cdkpLayoutMs ~= msos then ApplyBidHeaders(bw) end      -- AD-73: relayout only on a change, never per paint
     if isRoll then
       tieTop, tieN = R.TopTie(Bids_Submitted)
+      -- AD-73 §8.2: only the top tier can glow (list is sorted tier-first)
+      for _, e in ipairs(Bids_Submitted) do
+        if e.roll ~= nil then tieRank = T.Rank(e); break end
+      end
       if tieN and tieN >= 2 then
         local key = tieTop..":"..tieN
         if key ~= lastTie then
           lastTie = key
           local names = {}
           for _, e in ipairs(Bids_Submitted) do
-            if e.roll ~= nil and R.RollValue(e.roll) == tieTop then names[#names + 1] = e.player end
+            if e.roll ~= nil and T.Rank(e) == tieRank and R.RollValue(e.roll) == tieTop then names[#names + 1] = e.player end
           end
           CommDKP:Print((L["ROLLTIE"]):format(tieTop, table.concat(names, ", ")))
         end
@@ -1733,11 +1809,19 @@ function CommDKP:BidScrollFrame_Update()
             row.Strings[1]:SetTextColor(c.r, c.g, c.b, 1)
             row.Strings[1].rowCounter:SetText(index)
             row.Strings[2]:SetTextColor(1, 1, 1, 1)
+            if msos then                                               -- AD-73 §10.2: change-gated chip, pooled with the row
+              p.specPaints = (p.specPaints or 0) + 1
+              W.PaintSpecChip(row.Spec, T.Norm(entry.spec) or "MS")
+              row.TierRule:SetShown(index > 1 and T.Rank(entry) == 2 and T.Rank(Bids_Submitted[index - 1]) == 1)
+            else
+              W.PaintSpecChip(row.Spec, nil)
+              row.TierRule:Hide()
+            end
             if isRoll then
               local minRoll, maxRoll = R.Range(core.DB.modes.rolls, playerDKP)   -- D-39.D
               row.Strings[2]:SetText(tostring(entry.roll or "")..(entry.range or ""))
               row.Strings[3]:SetText(minRoll.."-"..maxRoll)
-              if tieN and tieN >= 2 and entry.roll ~= nil and R.RollValue(entry.roll) == tieTop then
+              if tieN and tieN >= 2 and entry.roll ~= nil and T.Rank(entry) == tieRank and R.RollValue(entry.roll) == tieTop then
                 local g = core.Palette and core.Palette.gold
                 if g then row.Strings[2]:SetTextColor(g[1], g[2], g[3], g[4] or 1) end
               end
@@ -2253,6 +2337,10 @@ function CommDKP:CreateBidWindow()
 
     headerButtons.dkp.t = W.CreateText(headerButtons.dkp, "label", nil, "CENTER")
     headerButtons.dkp.t:SetPoint("CENTER", headerButtons.dkp, "CENTER", 0, 0);
+
+    f.BidHeaderSpec = W.CreateText(f.BidTable_Headers, "label", L["MSOS_SPEC"], "CENTER")   -- AD-73: label, not a sort button
+    f.BidHeaderSpec:SetWidth(34)
+    f.BidHeaderSpec:Hide()
 
     f.BidHeaderButtons = headerButtons
     ApplyBidHeaders(f)                                 -- AD-45 §6.6

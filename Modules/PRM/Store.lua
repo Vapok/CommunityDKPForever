@@ -48,7 +48,7 @@ local function Census(team)
 			if censusBudget <= 0 then censusBudget = 0; return "unknown" end
 			if type(x) ~= "table" then return "unknown" end
 			local ok = x.ok
-			if ok == "COMPACT" or (ok == "CHECKPOINT" and x.v ~= nil) then return "upgraded" end
+			if ok == "COMPACT" or (ok == "CHECKPOINT" and type(x.x) == "table" and x.x.v ~= nil) then return "upgraded" end   -- the v2 marker is op.x.v (AD-75 §3.2 IsV2Artifact)
 			if not kinds[ok] then return "unknown" end
 		end
 	end

@@ -683,7 +683,8 @@ local function Row_OnEnter(self)
 		c = { hex="ff444444" }
 	end
 
-	if entry.bids or entry.dkp or entry.rolls then  		-- displays bids/rolls/dkp values if "Log Bids" checked in modes
+	local dkpList = (type(entry.dkp) == "table" and entry.dkp) or (type(entry.dkplist) == "table" and entry.dkplist) or nil   -- AD-74 §2.4 tolerant reader
+	if entry.bids or dkpList or entry.rolls then  		-- displays bids/rolls/dkp values if "Log Bids" checked in modes
 		local path;
 
 		tooltip:AddLine(" ")
@@ -693,12 +694,12 @@ local function Row_OnEnter(self)
 				return a["bid"] > b["bid"]
 			end)
 			path = entry.bids
-		elseif entry.dkp then
+		elseif dkpList then
 			tooltip:AddLine(L["DKPVALUES"]..":", 0.25, 0.75, 0.90)
-			table.sort(entry.dkp, function(a, b)
+			table.sort(dkpList, function(a, b)
 				return a["dkp"] > b["dkp"]
 			end)
-			path = entry.dkp
+			path = dkpList
 		elseif entry.rolls then
 			tooltip:AddLine(L["ROLLS"]..":", 0.25, 0.75, 0.90)
 			table.sort(entry.rolls, function(a, b)

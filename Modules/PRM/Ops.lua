@@ -562,6 +562,10 @@ local function StoreOps(self, team, teamId, a, built)
 	end
 	local patching = not legacyAuthoring
 	for _, op in ipairs(built) do
+		if PRM.Store.IsV2Artifact(op) then                       -- AD-75 §3.3: the first stored v2 artifact upgrades the team
+			local _, moved = PRM.Store:UpgradeTeam(team)
+			if moved then self:InvalidateFold(teamId); patching = false end
+		end
 		chain[op.s] = op
 		NoteSeq(team, a, op.s)
 		if op.ok == "CHECKPOINT" or op.ok == "COMPACT" then IndexStored(team, op) end
@@ -726,6 +730,11 @@ function Ops:Ingest(teamId, op, via)
 		end
 		result = "equiv_replaced"
 	end
+	local upMoved = false
+	if PRM.Store.IsV2Artifact(record) then                   -- AD-75 §3.3: stored (not dup/equiv_kept/pinned) peer artifact
+		local _, moved = PRM.Store:UpgradeTeam(team)
+		if moved then self:InvalidateFold(teamId); upMoved = true end
+	end
 	chain[op.s] = record
 	NoteSeq(team, op.a, op.s)
 	if op.ok == "CHECKPOINT" or op.ok == "COMPACT" then IndexStored(team, op) end
@@ -734,7 +743,7 @@ function Ops:Ingest(teamId, op, via)
 	if self:Classify(team, record) == "apply" then
 		team.lamport = math.max(team.lamport or 0, record.L)
 	end
-	if result == "new" and TryPatch(team, teamId, record) then return result end   -- AD-64 §4.6
+	if result == "new" and not upMoved and TryPatch(team, teamId, record) then return result end   -- AD-64 §4.6
 	self:ScheduleMaterialize(teamId)
 	return result
 end
@@ -2256,6 +2265,10 @@ function Ops:AdoptBase(teamId, base, compactOp)
 		PRM:Trace("compact: base refused (%s)", tostring(whyBase))
 		return false, "bad_base"
 	end
+	if base.v == 2 then                                      -- AD-75 §3.3: move any v1 base aside before the v2 base lands
+		local _, moved = PRM.Store:UpgradeTeam(team)
+		if moved then self:InvalidateFold(teamId) end
+	end
 	local cur = type(team.base) == "table" and team.base or nil
 	if cur and IsKey(cur.key) and not FoldOrder(cur.key, base.key) then return false, "stale" end
 	if compactOp and base.cut == nil then base.cut = { a = compactOp.a, s = compactOp.s, h = compactOp.h } end
@@ -2731,7 +2744,7 @@ function Ops:StripDerivedForLogout()
 	for _, id in ipairs(S:ListTeamIds()) do
 		if not S.IsReservedKey(id) then
 			local team = S:GetTeam(id)
-			local mat = type(team) == "table" and rawget(team, "mat")       -- raw: never materialize a default table at logout
+			local mat = type(team) == "table" and rawget(team, "schema") == 2 and rawget(team, "mat")   -- AD-75 BR-71.3: only upgraded teams; raw: never materialize a default table at logout
 			if type(mat) == "table" then
 				if mat.DKPHistory ~= nil then mat.DKPHistory = { ["0"] = {} } end
 				if mat.Loot ~= nil then mat.Loot = { ["0"] = {} } end

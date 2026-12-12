@@ -8,6 +8,7 @@ local LibDD = LibStub:GetLibrary("LibUIDropDownMenu-4.0");
 local DD = CommDKP.DD                     -- AD-19.2 (012b): kit selector protocol for the Boss dropdown
 
 local Bids_Submitted = {};
+local rollDecl = {}   -- AD-73 §6.1: [lower(BidderName(name))] = "MS"|"OS"; session-only, reset by StartBidding / ClearBidWindow
 local lastTie = nil   -- AD-45 §6.5: "top:n" of the tie last announced to the auctioneer; reset in ClearBidWindow
 local upper = string.upper
 local width, height, numrows = 352, 18, 13   -- §12.4.3 Bids card: 13 x 18 px rows (352 wide + the rail lane)
@@ -71,6 +72,8 @@ end
 
 function CommDKP:BidsSubmitted_Clear()
   Bids_Submitted = {};
+  rollDecl = {}                                   -- AD-73 §6.1: the award ends the auction's MS/OS state
+  core.AuctionMsOs = nil
 end
 
 -- CDKP-036 (AD-42 §4): the PRM namespace while a Community Team context executes, else nil (Guild Mode).
@@ -109,6 +112,16 @@ local function OwnAck(name)
   end
   return nil, nil
 end
+
+-- AD-73 §3.1: the display tag for an announcement while the auction is MS/OS (G1-Q2): " (MS)" / " (OS)", else "".
+local function SpecTag(spec)
+  if not (core.AuctionMsOs and spec) then return "" end
+  return " " .. (L["BIDACK_SPEC"]):format(L["MSOS_" .. spec])
+end
+
+-- AD-73 §8: the in-tier comparators the Best / BestInTier helpers take (strict, as alpha.5).
+local function InnerBid(a, b) return (tonumber(a.bid) or 0) > (tonumber(b.bid) or 0) end
+local function InnerDkp(a, b) return (tonumber(a.dkp) or 0) > (tonumber(b.dkp) or 0) end
 
 -- AD-42 §4.2 (E-7) + AD-63 §3.5: bid list sharing, Guild and Community Teams alike: at most one per second (trailing,
 -- latest state, in the context that scheduled it); final = true drops the pending flush and sends at once.
@@ -250,19 +263,28 @@ local function Roll_OnEvent(self, event, arg1, ...)
       end
       if not dup then
         local r = tonumber(roll)                          -- D-39.A: store and compare numbers, never strings
-        if core.DB.modes.AnnounceBid and (not Bids_Submitted[1] or r > CommDKP.RollRules.RollValue(Bids_Submitted[1].roll)) then
+        local rspec = core.AuctionMsOs and (rollDecl[lname] or "MS") or nil   -- AD-73 §6.3: plain /roll and roll-before-declaration = MS
+        local newEntry = {player=name, roll=r, range=" ("..low.."-"..high..")", spec=rspec}
+        local isTop                                       -- AD-73 §8.5: no entry outranks the new roll (no stale [1])
+        if core.AuctionMsOs then
+          local best = CommDKP.SpecTier.Best(Bids_Submitted, CommDKP.RollRules.CompareEntries)
+          isTop = (not best) or CommDKP.RollRules.CompareEntries(newEntry, best)
+        else
+          isTop = not Bids_Submitted[1] or r > CommDKP.RollRules.RollValue(Bids_Submitted[1].roll)
+        end
+        if core.DB.modes.AnnounceBid and isTop then
           local msgTarget = "RAID";
           if core.DB.modes.AnnounceRaidWarning then
             msgTarget = "RAID_WARNING";
           end
 
           if not core.DB.modes.AnnounceBidName then
-            CommDKP:SendChat(L["NEWHIGHROLL"].." "..r.." ("..low.."-"..high..")", msgTarget)
+            CommDKP:SendChat(L["NEWHIGHROLL"].." "..r.." ("..low.."-"..high..")"..SpecTag(rspec), msgTarget)
           else
-            CommDKP:SendChat(L["NEWHIGHROLLER"].." "..name..": "..r.." ("..low.."-"..high..")", msgTarget)
+            CommDKP:SendChat(L["NEWHIGHROLLER"].." "..name..": "..r.." ("..low.."-"..high..")"..SpecTag(rspec), msgTarget)
           end
         end
-        local entry = {player=name, roll=r, range=" ("..low.."-"..high..")"}
+        local entry = newEntry
         if CommDKP.RollRules.IsZeroSumRoll(core.DB.modes) then entry.dkp = dkp end   -- AD-45 §3.3.1
         table.insert(Bids_Submitted, entry)
         local BA = CommDKP.BidAck
@@ -320,7 +342,8 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
       local R = CommDKP.RollRules
       if R.IsRollCapture(core.DB.modes) then
         local reply
-        if BidCmd(text) == "cancel" then
+        local pb = CommDKP.SpecTier.ParseBid(text)        -- AD-73 §6.3
+        if pb.kind == "cancel" then
           reply = L["ROLLNOCANCEL"]
         else
           local d = tonumber(CommDKP:GetPlayerDKP(name))
@@ -328,14 +351,47 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
             reply = L["INVALIDPLAYER"]
           else
             local lo, hi = R.Range(core.DB.modes.rolls, d)
-            reply = (L["ROLLUSERANDOM"]):format(lo, hi)
+            if core.AuctionMsOs and pb.kind == "spec" and pb.spec then
+              local key, e = name:lower(), nil
+              for i = 1, #Bids_Submitted do               -- CI scan on `player`, as Roll_OnEvent
+                local p = Bids_Submitted[i] and Bids_Submitted[i].player
+                if type(p) == "string" and p:lower() == key then e = Bids_Submitted[i]; break end
+              end
+              local specLabel = L["MSOS_" .. pb.spec]
+              if not e then
+                rollDecl[key] = pb.spec
+                reply = (L["MSOS_ROLLSPEC"]):format(specLabel, lo, hi)
+              elseif pb.spec == (CommDKP.SpecTier.Rank(e) == 2 and "OS" or "MS") then
+                reply = (L["MSOS_ROLLSPEC"]):format(specLabel, lo, hi)      -- idempotent
+              elseif pb.spec == "OS" then
+                e.spec = "OS"; rollDecl[key] = "OS"       -- D-73.10: a captured roll may only drop MS -> OS
+                if core.DB.modes.BroadcastBids then ShareBids() end
+                CommDKP:BidScrollFrame_Request()
+                reply = (L["MSOS_ROLLSPEC"]):format(specLabel, lo, hi)
+              else
+                reply = L["MSOS_ROLLLOCKED"]              -- OS -> MS after rolling: refused
+              end
+            else
+              reply = (L["ROLLUSERANDOM"]):format(lo, hi)
+            end
           end
         end
         CommDKP:SendChat(reply, "WHISPER", nil, name)
         return
       end
-      cmd = BidCmd(text)
-      if (mode == "Static Item Values" and cmd ~= "cancel") or (mode == "Zero Sum" and cmd ~= "cancel" and core.DB.modes.ZeroSumBidType == "Static") then
+      -- AD-73 §7.2: `!bid` grammar through SpecTier.ParseBid. Tier tokens are parsed and discarded when the auction is not #S (D-73.5).
+      local pb = CommDKP.SpecTier.ParseBid(text)
+      local isStatic = (mode == "Static Item Values") or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")
+      local bidSpec = core.AuctionMsOs and (pb.spec or "MS") or nil
+      local badTier = core.AuctionMsOs and pb.kind == "bad" and pb.sawSpec
+      if pb.kind == "cancel" then
+        cmd = "cancel"
+      elseif pb.kind == "bad" then
+        cmd = "invalid"                                  -- not a number: alpha.5's BIDDENIEDINVALID path (Min); Static ignores it
+      else
+        cmd = pb.amount
+      end
+      if isStatic and cmd ~= "cancel" then
         cmd = nil;
       end
       if cmd == "cancel" and core.DB.modes.mode ~= "Roll Based Bidding" then
@@ -368,36 +424,51 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
         CommDKP:SendChat(L["INVALIDPLAYER"], "WHISPER", nil, name)
         return
       end
+      if isStatic and badTier then                         -- AD-73 A-7: an ambiguous tier is refused, never guessed
+        CommDKP:SendChat(L["BIDDENIEDINVALID"], "WHISPER", nil, name)
+        return
+      end
 
       if (tonumber(cmd) and (core.BiddingWindow.maxBid == nil or tonumber(cmd) <= core.BiddingWindow.maxBid:GetNumber() or core.BiddingWindow.maxBid:GetNumber() == 0)) or ((mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")) and not cmd) then
         if dkp then
           if (cmd and cmd <= dkp) or (core.DB.modes.SubZeroBidding == true and dkp >= 0) or (core.DB.modes.SubZeroBidding == true and core.DB.modes.AllowNegativeBidders == true) or (mode == "Static Item Values" and dkp > 0 and (dkp > core.BiddingWindow.cost:GetNumber() or core.DB.modes.SubZeroBidding == true or core.DB.modes.costvalue == "Percent")) or ((mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") and not cmd) then
             if (cmd and core.BiddingWindow.minBid and tonumber(core.BiddingWindow.minBid:GetNumber()) <= cmd) or mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid" and cmd >= core.BiddingWindow.minBid:GetNumber()) then
-              for i=1, #Bids_Submitted do           -- checks if a bid was submitted, removes last bid if it was
-                if (not (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")) and Bids_Submitted[i] and CommDKP:SamePlayer(Bids_Submitted[i].player, name) and Bids_Submitted[i].bid < cmd then
-                  table.remove(Bids_Submitted, i)
-                elseif (not (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")) and Bids_Submitted[i] and CommDKP:SamePlayer(Bids_Submitted[i].player, name) and Bids_Submitted[i].bid >= cmd then
+              local own, ownIdx                                   -- AD-73 §7.4: the player's single entry
+              for i=1, #Bids_Submitted do
+                if Bids_Submitted[i] and CommDKP:SamePlayer(Bids_Submitted[i].player, name) then own, ownIdx = Bids_Submitted[i], i; break end
+              end
+              local S = CommDKP.SpecTier
+              local newRank = (bidSpec == "OS") and 2 or 1
+              if not isStatic then
+                if own and S.Rank(own) == newRank and (tonumber(own.bid) or 0) >= cmd then   -- same tier: alpha.5 "must be higher"
                   CommDKP:SendChat(L["BIDEQUALORLESS"], "WHISPER", nil, name)
                   return
                 end
-              end
-              if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-                if core.DB.modes.AnnounceBid and ((Bids_Submitted[1] and Bids_Submitted[1].bid < cmd) or not Bids_Submitted[1]) then
-                  local msgTarget = "RAID";
-                  if core.DB.modes.AnnounceRaidWarning then
-                    msgTarget = "RAID_WARNING";
-                  end
-
-                  if not core.DB.modes.AnnounceBidName then
-                    CommDKP:SendChat(L["NEWHIGHBID"].." "..cmd.." DKP", msgTarget)
-                  else
-                    CommDKP:SendChat(L["NEWHIGHBIDDER"].." "..name.." ("..cmd.." DKP)", msgTarget)
+                local declined
+                if core.DB.modes.DeclineLowerBids then       -- declines bids not above the best bid of the same tier (R-73-3: scan, not [1])
+                  local top = S.BestInTier(Bids_Submitted, InnerBid, newRank, name)
+                  if top and cmd <= (tonumber(top.bid) or 0) then
+                    declined = true
+                    response = "Bid Declined! Current highest bid is "..top.bid;
                   end
                 end
-                if core.DB.modes.DeclineLowerBids and Bids_Submitted[1] and cmd <= Bids_Submitted[1].bid then   -- declines bids lower than highest bid
-                  response = "Bid Declined! Current highest bid is "..Bids_Submitted[1].bid;
-                else
-                  table.insert(Bids_Submitted, {player=name, bid=cmd})
+                if not declined then
+                  if ownIdx then table.remove(Bids_Submitted, ownIdx) end   -- a different tier replaces at any valid amount (D-73.6)
+                  local newEntry = {player=name, bid=cmd, spec=bidSpec}
+                  local best = S.Best(Bids_Submitted, InnerBid)
+                  if core.DB.modes.AnnounceBid and ((not best) or S.Compare(newEntry, best, InnerBid)) then
+                    local msgTarget = "RAID";
+                    if core.DB.modes.AnnounceRaidWarning then
+                      msgTarget = "RAID_WARNING";
+                    end
+
+                    if not core.DB.modes.AnnounceBidName then
+                      CommDKP:SendChat(L["NEWHIGHBID"].." "..cmd.." DKP"..SpecTag(bidSpec), msgTarget)
+                    else
+                      CommDKP:SendChat(L["NEWHIGHBIDDER"].." "..name.." ("..cmd.." DKP)"..SpecTag(bidSpec), msgTarget)
+                    end
+                  end
+                  table.insert(Bids_Submitted, newEntry)
                   response = L["YOURBIDOF"].." "..cmd.." "..L["DKPWASACCEPTED"].."."
                 end
                 if core.DB.modes.BroadcastBids then
@@ -411,28 +482,38 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
                     CommDKP:BroadcastBidTimer(seconds, core.BiddingWindow.item:GetText().." Min Bid: "..core.BiddingWindow.minBid:GetText(), core.BiddingWindow.itemIcon:GetTexture());
                   end
                 end
-              elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-                if core.DB.modes.AnnounceBid and ((Bids_Submitted[1] and Bids_Submitted[1].dkp < dkp) or not Bids_Submitted[1]) then
-                  local msgTarget = "RAID";
-                  if core.DB.modes.AnnounceRaidWarning then
-                    msgTarget = "RAID_WARNING";
+              else
+                if own then                                  -- R-73-2: never a second entry; a tier change flips the one entry
+                  if core.AuctionMsOs and own.spec ~= bidSpec then
+                    own.spec = bidSpec
+                    if core.DB.modes.BroadcastBids then ShareBids() end
                   end
+                  response = L["BIDWASACCEPTED"]
+                else
+                  local newEntry = {player=name, dkp=dkp, spec=bidSpec}
+                  local best = S.Best(Bids_Submitted, InnerDkp)
+                  if core.DB.modes.AnnounceBid and ((not best) or S.Compare(newEntry, best, InnerDkp)) then
+                    local msgTarget = "RAID";
+                    if core.DB.modes.AnnounceRaidWarning then
+                      msgTarget = "RAID_WARNING";
+                    end
 
-                  if not core.DB.modes.AnnounceBidName then
-                    CommDKP:SendChat(L["NEWHIGHBID"].." "..dkp.." DKP", msgTarget)
-                  else
-                    CommDKP:SendChat(L["NEWHIGHBIDDER"].." "..name.." ("..dkp.." DKP)", msgTarget)
+                    if not core.DB.modes.AnnounceBidName then
+                      CommDKP:SendChat(L["NEWHIGHBID"].." "..dkp.." DKP"..SpecTag(bidSpec), msgTarget)
+                    else
+                      CommDKP:SendChat(L["NEWHIGHBIDDER"].." "..name.." ("..dkp.." DKP)"..SpecTag(bidSpec), msgTarget)
+                    end
                   end
-                end
-                table.insert(Bids_Submitted, {player=name, dkp=dkp})
-                if core.DB.modes.BroadcastBids then
-                  ShareBids()
-                end
-                response = L["BIDWASACCEPTED"]
+                  table.insert(Bids_Submitted, newEntry)
+                  if core.DB.modes.BroadcastBids then
+                    ShareBids()
+                  end
+                  response = L["BIDWASACCEPTED"]
 
-                if Timer ~= 0 and Timer > (core.BiddingWindow.bidTimer:GetText() - 10) and core.DB.modes.AntiSnipe > 0 then
-                  seconds = core.BiddingWindow.bidTimer:GetText().."{"..core.DB.modes.AntiSnipe
-                  CommDKP:BroadcastBidTimer(seconds, core.BiddingWindow.item:GetText().." Extended", core.BiddingWindow.itemIcon:GetTexture());
+                  if Timer ~= 0 and Timer > (core.BiddingWindow.bidTimer:GetText() - 10) and core.DB.modes.AntiSnipe > 0 then
+                    seconds = core.BiddingWindow.bidTimer:GetText().."{"..core.DB.modes.AntiSnipe
+                    CommDKP:BroadcastBidTimer(seconds, core.BiddingWindow.item:GetText().." Extended", core.BiddingWindow.itemIcon:GetTexture());
+                  end
                 end
               end
               CommDKP:BidScrollFrame_Update()
@@ -941,6 +1022,9 @@ local function StartBidding()
   mode = core.DB.modes.mode;
   core.AuctionCtx = CommDKP.PRM and CommDKP.PRM:GetActiveContext() or nil    -- AD-42 §4.1
   core.BidInProgress = true;
+  rollDecl = {}                                                -- AD-73 §6.1: latch MS/OS for this auction (toggling mid-auction has no effect)
+  core.AuctionMsOs = CommDKP.SpecTier.Enabled(core.DB.modes) or nil
+  local msosTok = core.AuctionMsOs and "S" or nil
   if CommDKP.BidAck then CommDKP.BidAck:StartOwn(core.AuctionCtx, CurrItemForBid) end   -- AD-54: my window's auction = my auction
 
   if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
@@ -950,9 +1034,9 @@ local function StartBidding()
     else
       CommDKP:BroadcastBidTimer(core.BiddingWindow.bidTimer:GetText(), core.BiddingWindow.item:GetText().." Min Bid: "..core.BiddingWindow.minBid:GetText(), CurrItemIcon)
     end
-    CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.minBid:GetText().."#"..CurrItemIcon.."#"..core.BiddingWindow.maxBid:GetText())
+    CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.minBid:GetText().."#"..CurrItemIcon.."#"..core.BiddingWindow.maxBid:GetText()..(msosTok and "##S" or ""))
     
-    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.minBid:GetText(), CurrItemIcon, core.BiddingWindow.maxBid:GetText())
+    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.minBid:GetText(), CurrItemIcon, core.BiddingWindow.maxBid:GetText(), nil, msosTok)
 
     if core.DB.defaults.AutoOpenBid then  -- toggles bid window if option is set to
       CommDKP:BidInterface_Toggle()
@@ -1003,10 +1087,10 @@ local function StartBidding()
     if core.DB.modes.costvalue == "Percent" then perc = "%" else perc = " DKP" end;
     CommDKP:BroadcastBidTimer(core.BiddingWindow.bidTimer:GetText(), core.BiddingWindow.item:GetText().." Cost: "..core.BiddingWindow.cost:GetNumber()..perc, CurrItemIcon)
     local isRoll = CommDKP.RollRules.IsRollCapture(core.DB.modes)   -- AD-45 §3.3.4: "#R" marks a roll auction
-    CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.cost:GetText()..perc.."#"..CurrItemIcon.."#0"..(isRoll and "#R" or ""))
+    CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.cost:GetText()..perc.."#"..CurrItemIcon.."#0"..(isRoll and "#R" or "")..(msosTok and (isRoll and "#S" or "##S") or ""))
     CommDKP:BidInterface_Toggle()
     
-    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.cost:GetText()..perc, CurrItemIcon, 0, isRoll and "R" or nil)
+    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.cost:GetText()..perc, CurrItemIcon, 0, isRoll and "R" or nil, msosTok)
   end
 
   if core.BidInterface then                    -- AD-42 §4.1 (36F): my own Bid Interface shows this auction's team
@@ -1146,6 +1230,8 @@ function CommDKP:ClearBidWindow()
   CurrItemIcon = "";
   Bids_Submitted = {}
   SelectedBidder = {}
+  rollDecl = {}                                -- AD-73 §6.1
+  core.AuctionMsOs = nil
   lastTie = nil
   if core.DB.modes.BroadcastBids then
     ShareBids(true)
@@ -1466,6 +1552,8 @@ local function BidRow_OnClick(self)
       else
         SelectedBidder = {player=player, bid=tonumber(self.Strings[2]:GetText())}
       end
+      local se = Bids_Submitted[self.index]                 -- AD-73 §10.2: the clicked entry's tier (nil = legacy / OFF)
+      SelectedBidder.spec = se and CommDKP.SpecTier.Norm(se.spec) or nil
     end
 end
 
@@ -1544,15 +1632,17 @@ end
 
 local function SortBidTable()             -- sorts the Loot History Table by date
   mode = core.DB.modes.mode;
-  table.sort(Bids_Submitted, function(a, b)
-      if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
-        return CommDKP.RollRules.CompareEntries(a, b)   -- D-39.A: numeric
-      elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
-        return a["bid"] > b["bid"]
-      elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-        return a["dkp"] > b["dkp"]
-      end
-    end)
+  local R, T = CommDKP.RollRules, CommDKP.SpecTier
+  local style = R.BidStyle(core.DB.modes)  -- AD-73 §8.1: once per sort
+  local inner
+  if style == "roll" then
+    inner = R.CompareEntries                -- D-39.A: numeric
+  elseif style == "min" then
+    inner = function(a, b) return a["bid"] > b["bid"] end
+  else
+    inner = function(a, b) return a["dkp"] > b["dkp"] end
+  end
+  table.sort(Bids_Submitted, function(a, b) return T.Compare(a, b, inner) end)   -- MS tier first; all rank 1 = alpha.5
 end
 
 -- AD-63 §3.3 (BR-54.1, R-5): per-entry bidder meta, filled on the first paint after accept. Session-only, weak keys.
@@ -1670,17 +1760,20 @@ function CommDKP:BidScrollFrame_Update()
     end
     if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
       local costSel = core.DB.modes.CostSelection or "Second Bidder"   -- AD-42 §18 (D-38.17): read-time default, never written back
-      if costSel == "First Bidder" and Bids_Submitted[1] then
-        core.BiddingWindow.cost:SetText(Bids_Submitted[1].bid)
+      -- AD-73 §8.3: the price rules apply inside the winner's tier; no spec anywhere = alpha.5
+      local w, s2 = Bids_Submitted[1], Bids_Submitted[2]
+      if w and s2 and CommDKP.SpecTier.Rank(s2) ~= CommDKP.SpecTier.Rank(w) then s2 = nil end
+      if costSel == "First Bidder" and w then
+        core.BiddingWindow.cost:SetText(w.bid)
       elseif costSel == "Second Bidder" then
-        if Bids_Submitted[2] then
-          core.BiddingWindow.cost:SetText(Bids_Submitted[2].bid)
-        elseif Bids_Submitted[1] then
-          core.BiddingWindow.cost:SetText(Bids_Submitted[1].bid)
+        if s2 then
+          core.BiddingWindow.cost:SetText(s2.bid)
+        elseif w then
+          core.BiddingWindow.cost:SetText(w.bid)
         end
       elseif costSel == "Second Bidder or Min" then
-        if Bids_Submitted[2] then
-          core.BiddingWindow.cost:SetText(Bids_Submitted[2].bid)
+        if s2 then
+          core.BiddingWindow.cost:SetText(s2.bid)
         else
           core.BiddingWindow.cost:SetText(core.BiddingWindow.minBid:GetText())
         end

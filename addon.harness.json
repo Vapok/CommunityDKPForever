@@ -26,7 +26,7 @@
     "../CommunityDKP"
   ],
   "qa_rules_module": "../Harness/projects/CommunityDKPForever/tests/qa_rules.py",
-  "lua51_suites": ["test_cdkp070_storebids_sync"],
+  "lua51_suites": ["test_cdkp070_storebids_sync", "test_cdkp071_team_readonly"],
   "test_suites": [
     "../Harness/projects/CommunityDKPForever/tests/test_regression.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_comm_gates.lua",
@@ -51,6 +51,7 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp064_live_staging.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp065_team_sync.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp066_roster_membership.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp070_storebids_sync.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp070_storebids_sync.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp071_team_readonly.lua"
   ]
 }

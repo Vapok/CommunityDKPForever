@@ -1064,7 +1064,7 @@ end
 -- CDKP-066 (AD-71 §7.3): an officer's INVITE. No group, cooldown, snooze or auto-join step: it is asked for.
 -- The caller (PRM.Invite) has already applied the "never" list and its rate limits. o: { teamId, by, nm }
 function Toasts:OfferInvite(o)
-	if PRM.Store.readOnly then return false end
+	if PRM.Store.readOnly or PRM.Store:IsTeamReadOnly(o.teamId) then return false end   -- AD-75 §4.2
 	local offer = { kind = "join", invite = true, forced = true, teamId = o.teamId, by = o.by, nm = o.nm }
 	if Satisfied(offer) then return false end
 	offer.key = KeyOf(offer)
@@ -1090,6 +1090,8 @@ end
 --        | { kind = "notroster", teamId }
 function Toasts:Offer(o)
 	if PRM.Store.readOnly or not IsInGroup() then return false end
+	if (o.teamId and PRM.Store:IsTeamReadOnly(o.teamId))                  -- AD-75 §4.2: no offer for a read-only team
+		or (o.target and PRM.Store:IsTeamReadOnly(o.target)) then return false end
 	if Blocked(o) or Stayed(o) or Satisfied(o) then return false end
 	o.key = KeyOf(o)
 	if PendingInvite(o.key) then return true end                 -- the invite already asks

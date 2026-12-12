@@ -113,7 +113,7 @@ end
 
 -- Everything but the cooldown. nil, or the localization key of the reason.
 local function Refusal(teamId, name)
-	if PRM.Store.readOnly then return "ROSTER_INVITE_REFUSED_READONLY" end
+	if PRM.Store.readOnly or PRM.Store:IsTeamReadOnly(teamId) then return "ROSTER_INVITE_REFUSED_READONLY" end   -- AD-75 §4.2
 	if not IAmOfficer(teamId) then return "NOPERMISSION" end
 	if name and CommDKP:IsSelf(name) then return "ROSTER_INVITE_REFUSED_SELF" end
 	local team = PRM.Store:GetTeam(teamId)

@@ -784,7 +784,6 @@ f.DKPModesMain.Inflation.cdkpPainted = f.DKPModesMain.Inflation:GetText()
   end
 
   -- AD-73 §9.1 / UX §7 (U-69.7): Main/Off Spec bidding switch, visible in every bid mode. Default ON.
-  if core.DB.modes.EnableMsOs == nil then core.DB.modes.EnableMsOs = true end  -- AD-47 normalize
   f.DKPModesMain.EnableMsOs = W.CreateCheckbox(bidBody, nil, L.MODES_MSOS_CHECK);
   f.DKPModesMain.EnableMsOs:SetChecked(CommDKP.SpecTier.Enabled(core.DB.modes))
   f.DKPModesMain.EnableMsOs:SetPoint("TOPLEFT", bidBody, "TOPLEFT", COL1, -130);

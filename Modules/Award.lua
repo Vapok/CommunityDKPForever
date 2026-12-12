@@ -34,7 +34,7 @@ local function SetItemPrice(cost, loot)
 
 end
 
-local function AwardItem(player, cost, boss, zone, loot, reassign)
+local function AwardItem(player, cost, boss, zone, loot, reassign, spec)
 	local cost = cost;
 	local winner = player;
 	local curTime = time();
@@ -42,6 +42,8 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 	local curBoss = boss;
 	local loot = loot;
 	local BidsEntry = {};
+	local BidsSpec = {};
+	local SpecTier = CommDKP.SpecTier
 	local mode = core.DB.modes.mode;
 	local curOfficer = CommDKP:GetPlayerName()
 	if not curOfficer then return end  -- AD-10.4
@@ -114,6 +116,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 			local newIndex = curOfficer.."-"..curTime
 
 			for i=1, #Bids_Submitted do
+				BidsSpec[Bids_Submitted[i].player] = SpecTier.Norm(Bids_Submitted[i].spec)   -- AD-73 §10.3.4
 				if Bids_Submitted[i].bid then
 					BidsEntry[Bids_Submitted[i].player] = Bids_Submitted[i].bid;
 				elseif Bids_Submitted[i].roll then
@@ -125,27 +128,27 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 			end
 			if Bids_Submitted[1] then
 				if Bids_Submitted[1].bid then
-					tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, bids={ }})
+					tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, spec=spec, bids={ }})
 					for k,v in pairs(BidsEntry) do
-						table.insert(loots[1].bids, {bidder=k, bid=v});
+						table.insert(loots[1].bids, {bidder=k, bid=v, spec=BidsSpec[k]});
 					end
 				elseif Bids_Submitted[1].roll then
-					tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, rolls={ }})
+					tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, spec=spec, rolls={ }})
 					for k,v in pairs(BidsEntry) do
-						table.insert(loots[1].rolls, {bidder=k, roll=v});
+						table.insert(loots[1].rolls, {bidder=k, roll=v, spec=BidsSpec[k]});
 					end
 				elseif Bids_Submitted[1].dkp then
-					tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, dkp={ }})
+					tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, spec=spec, dkp={ }})
 					for k,v in pairs(BidsEntry) do
-						table.insert(loots[1].dkp, {bidder=k, dkp=v});
+						table.insert(loots[1].dkp, {bidder=k, dkp=v, spec=BidsSpec[k]});
 					end
 				end
 			else
-				tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex})
+				tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, spec=spec})
 			end
 		else
 			local newIndex = curOfficer.."-"..curTime
-			tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex})
+			tinsert(loots, 1, {player=winner, loot=loot, zone=curZone, date=curTime, boss=curBoss, cost=cost, index=newIndex, spec=spec})
 			if reassign then
 				local old2 = CommDKP:Index_FindRow(loots, "index", reassign)
 
@@ -233,13 +236,14 @@ local function AwardItem(player, cost, boss, zone, loot, reassign)
 		end
 
 		-- moved this outside of above if to always display even if manual award
-		CommDKP:SendChat(L["CONGRATS"].." "..winner.." "..L["ON"].." "..loot.." @ "..-cost.." "..L["DKP"], "RAID_WARNING")
+		local tag = spec and (" " .. L.BIDACK_SPEC:format(L["MSOS_" .. spec])) or ""   -- AD-73 §10.3.4; "" when OFF = alpha.5
+		CommDKP:SendChat(L["CONGRATS"].." "..winner.." "..L["ON"].." "..loot.." @ "..-cost.." "..L["DKP"]..tag, "RAID_WARNING")
 		if core.DB.modes.AnnounceAward then   -- D-38.15 (BR-38.86): never for a team award, whatever AnnounceAward holds
 			local PRM = CommDKP.PRM
 			local owner = (core.AwardConfirm and core.AwardConfirm.cdkpCtx) or PRM:GetExecContext()
 			if not (PRM:IsPRMContext(owner) or PRM:IsPRMContext(PRM:GetExecContext())
 				or (core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx))) then
-				CommDKP:SendGuildChat(L["CONGRATS"].." "..winner.." "..L["ON"].." "..loot.." @ "..-cost.." "..L["DKP"], PRM.GM_CTX)
+				CommDKP:SendGuildChat(L["CONGRATS"].." "..winner.." "..L["ON"].." "..loot.." @ "..-cost.." "..L["DKP"]..tag, PRM.GM_CTX)
 			end
 		end
 
@@ -381,6 +385,19 @@ local function BindAwardContext(f, content)
 	end
 end
 
+-- AD-73 §10.3.1: the spec row and the warning line each add 28 px to the Award card and the window (top-anchored,
+-- the same re-anchor as BidInterface SetAckGrow). Both off = the alpha.5 size (270).
+local function SetAwardGrow(f, spec, warn)
+	local px = (spec and 28 or 0) + (warn and 28 or 0)
+	local old = f.cdkpSpecGrowPx or 0
+	if old == px then return end
+	f.cdkpSpecGrowPx = px
+	f.AwardCard:SetHeight(108 + px)
+	local left, top = f:GetLeft(), f:GetTop()
+	if left and top then f:ClearAllPoints(); f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top) end
+	f:SetHeight(f:GetHeight() + px - old)
+end
+
 local function AwardConfirm_Create()
 
 	local f;
@@ -498,6 +515,55 @@ local function AwardConfirm_Create()
 		f.setPriceButton:SetShown(false);
 		f.noButton = CommDKP:CreateButton("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0, L["CANCEL"]);
 		f.noButton:SetSize(110, W.H)
+
+	----------------------------------
+	-- AD-73 §10.3 (U-69.5): MS/OS selector row + non-blocking warning line (hidden, no growth, unless MS/OS is on)
+	----------------------------------
+
+		f.SpecRow = CreateFrame("Frame", nil, a)
+		f.SpecRow:SetPoint("TOPLEFT", a, "TOPLEFT", W.PAD, -76)
+		f.SpecRow:SetSize(346, 22)
+		f.SpecRow.cdkpNoTint = true
+		f.SpecSel = W.CreateSpecSelector(f.SpecRow, L["MSOS_SPEC"], function(spec)
+			if f.cdkpOnSpecEdit then f.cdkpOnSpecEdit(spec) end
+		end)
+		f.SpecSel:SetPoint("LEFT", f.SpecRow, "LEFT", 0, 0)
+		f.SpecSel:SetSpec("MS")
+		f.SpecSrc = W.CreateText(f.SpecRow, "caption", nil, "LEFT", "textMuted")
+		f.SpecSrc:SetPoint("LEFT", f.SpecRow, "LEFT", 172, 0)
+		f.SpecSrc:SetWidth(174)
+		if f.SpecSrc.SetWordWrap then f.SpecSrc:SetWordWrap(false) end
+		f.SpecRow:Hide()
+
+		local pal = core.Palette or core.Palettes.Forever
+		local wc = pal.warning
+		local warn = CreateFrame("Frame", nil, a)
+		warn:SetPoint("TOPLEFT", a, "TOPLEFT", W.PAD, -104)
+		warn:SetSize(346, 22)
+		warn.cdkpNoTint = true
+		warn.Fill = warn:CreateTexture(nil, "BACKGROUND")
+		warn.Fill:SetAllPoints(warn)
+		warn.Fill:SetColorTexture(unpack(pal.bg1))
+		warn.Tint = warn:CreateTexture(nil, "BACKGROUND", nil, 1)
+		warn.Tint:SetAllPoints(warn)
+		warn.Tint:SetColorTexture(wc[1], wc[2], wc[3], 0.12)
+		warn.Edges = CommDKP:CreatePixelBorder(warn, { wc[1], wc[2], wc[3], 0.55 })
+		warn.Rail = warn:CreateTexture(nil, "ARTWORK")
+		warn.Rail:SetPoint("TOPLEFT", warn, "TOPLEFT", 0, 0)
+		warn.Rail:SetPoint("BOTTOMLEFT", warn, "BOTTOMLEFT", 0, 0)
+		warn.Rail:SetWidth(3)
+		warn.Rail:SetColorTexture(wc[1], wc[2], wc[3], 1)
+		warn.Icon = warn:CreateTexture(nil, "OVERLAY")   -- W.GLYPH has no triangle cell: same alert texture Widgets.lua uses
+		warn.Icon:SetSize(12, 12)
+		warn.Icon:SetPoint("LEFT", warn, "LEFT", 9, 0)
+		warn.Icon:SetTexture("Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew")
+		warn.Text = W.CreateText(warn, "caption", nil, "LEFT", "text")
+		warn.Text:SetPoint("LEFT", warn, "LEFT", 26, 0)
+		warn.Text:SetPoint("RIGHT", warn, "RIGHT", -6, 0)
+		if warn.Text.SetWordWrap then warn.Text:SetWordWrap(false) end
+		if warn.Text.SetMaxLines then warn.Text:SetMaxLines(1) end
+		warn:Hide()
+		f.SpecWarn = warn
 
 	BindAwardContext(f, content)
 
@@ -676,8 +742,79 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 		end
 	end)
 
+	-- AD-73 §10.3: MS/OS selector, bid source, default and non-blocking warning.
+	local af, T = core.AwardConfirm, CommDKP.SpecTier
+	local function BidNum(v) return tonumber(v) or tonumber(tostring(v):match("^%-?[%d%.]+")) or 0 end
+	af.cdkpMsOs = T.Enabled(core.DB.modes)
+	af.cdkpSpecEdited = false
+	af.cdkpOnSpecEdit = nil
+	local src = { names = {}, topMS = nil }
+	af.cdkpBidSrc = src
+	local origSpec
+	if af.cdkpMsOs then
+		-- one O(B) pass. A reassign reads the loot row's STORED list, never Bids_Submitted (it may belong to another auction).
+		local list, nameKey, valKey
+		if reassign then
+			local row = CommDKP:Index_FindRow(CommDKP:GetTable(CommDKP_Loot, true), "index", reassign)
+			if row then
+				origSpec = T.Norm(row.spec)
+				if row.bids then list, nameKey, valKey = row.bids, "bidder", "bid"
+				elseif row.rolls then list, nameKey, valKey = row.rolls, "bidder", "roll"
+				elseif row.dkp then list, nameKey, valKey = row.dkp, "bidder", "dkp" end
+			end
+		else
+			list, nameKey = CommDKP:BidsSubmitted_Get(), "player"
+		end
+		for i = 1, #(list or {}) do
+			local e = list[i]
+			local nm = type(e) == "table" and e[nameKey]
+			if type(nm) == "string" then
+				local sp = T.Norm(e.spec) or "MS"
+				src.names[nm:lower()] = sp
+				if sp == "MS" then
+					local v = e[valKey or "bid"] or e.roll or e.dkp
+					local n = BidNum(v)
+					if not src.topMS or n > src.topMS.num then src.topMS = { name = nm, value = v, num = n } end
+				end
+			end
+		end
+	end
+
+	local function RefreshSpecWarn()
+		local top = src.topMS
+		local show = af.cdkpMsOs and af.SpecSel:GetSpec() == "OS" and top ~= nil and player ~= nil
+			and not (CommDKP.SamePlayer and CommDKP:SamePlayer(top.name, player) or top.name == player)
+		if show then
+			local wc = (core.Palette or core.Palettes.Forever).warning
+			local hex = ("|cff%02x%02x%02x"):format(wc[1] * 255, wc[2] * 255, wc[3] * 255)
+			af.SpecWarn.Text:SetText(hex .. L["MSOS_WARN"] .. "|r " .. L["MSOS_WARN_BODY"]:format(W.StripEscapes(top.name), W.StripEscapes(tostring(top.value))))
+		end
+		af.SpecWarn:SetShown(show and true or false)
+		SetAwardGrow(af, af.cdkpMsOs, show)
+	end
+	local function ApplySpecDefault()
+		local sp = player and src.names[player:lower()]
+		if sp then
+			af.SpecSel:SetSpec(sp); af.SpecSrc:SetText(L["MSOS_SRC_BID"])
+		else
+			af.SpecSel:SetSpec(reassign and origSpec or "MS"); af.SpecSrc:SetText(L["MSOS_SRC_DEFAULT"])
+		end
+	end
+	af.cdkpOnSpecEdit = function()
+		af.cdkpSpecEdited = true
+		af.SpecSrc:SetText(L["MSOS_SRC_EDITED"])
+		RefreshSpecWarn()
+	end
+	af.SpecRow:SetShown(af.cdkpMsOs and true or false)
+	if af.cdkpMsOs then ApplySpecDefault() end
+	RefreshSpecWarn()
+
 	function core.AwardConfirm.player:SetValue(newValue, arg2) 	---- PLAYER dropdown function
 		if player ~= newValue then player = newValue end
+		if af.cdkpMsOs then
+			if not af.cdkpSpecEdited then ApplySpecDefault() end
+			RefreshSpecWarn()
+		end
 		DD:UIDropDownMenu_SetText(core.AwardConfirm.player, arg2)
 		if core.AwardConfirm.ReviseAward then core.AwardConfirm:ReviseAward("player", player) end
 		DD:CloseDropDownMenus()
@@ -712,12 +849,13 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 		else
 			-- AD-40 §7.3: the award as clicked; the window stays editable while a confirmation is up
 			local winner, price, boss, zone = player, cost, curBoss, curZone
+			local spec = core.AwardConfirm.cdkpMsOs and core.AwardConfirm.SpecSel:GetSpec() or nil   -- AD-73: GateCommit snapshot
 			CommDKP:GateCommit{
 				action = "loot.award",
 				owner = core.AwardConfirm,
 				describe = ("award %s to %s for %s DKP"):format(tostring(loot), tostring(winner), tostring(price)),
 				commit = function()
-					AwardItem(winner, price, boss, zone, loot, reassign)
+					AwardItem(winner, price, boss, zone, loot, reassign, spec)
 					core.AwardConfirm:SetShown(false)
 				end,
 			}

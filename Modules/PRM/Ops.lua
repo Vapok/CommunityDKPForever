@@ -45,6 +45,7 @@ Ops.KINDS = {
 	SETTINGS   = { class = "state", action = "settings.edit",
 		groups = { modes = "settings.edit", minbid = "price.edit", maxbid = "price.edit", team = "settings.edit" } },
 	PRICE      = { class = "state", action = "price.edit" },
+	TEAMINFO   = { class = "state", action = "info.edit" },   -- AD-76 §2.1: Team MOTD / Raiding Schedule
 	CHECKPOINT = { class = "marker", action = "any.officer" },
 	COMPACT    = { class = "marker", action = "team.compact" },   -- AD-65 D-65.1: Creator-only cut marker
 }
@@ -344,6 +345,7 @@ local PAYLOAD = {
 		if type(x.v) ~= "table" then return "value" end
 		return nil
 	end,
+	TEAMINFO = function(x) return PRM.TeamInfo.CheckPayload(x) end,   -- AD-76 §2.1 (resolved at call time)
 	COMPACT = function(x)                          -- AD-65 §3.2
 		if not (IsHash(x.k) and IsName(x.ka) and IsInt(x.ks) and x.ks >= 1) then return "compact" end
 		if not (IsInt(x.n) and x.n >= 1 and x.n <= Ops.C.MAX_SHARDS) then return "compact" end
@@ -1165,6 +1167,31 @@ local function FoldMaxBids(state, items)
 	end
 end
 
+-- AD-76 §2.5: LWW per field. Ops arrive in ascending FoldOrder, so the last one wins.
+local function SortSlots(a, b) return a.day < b.day or (a.day == b.day and a.startMin < b.startMin) end
+
+local function CopyInfo(info)                              -- TeamInfo.lua loads before Ops.lua; the guard keeps stripped test worlds working
+	if PRM.TeamInfo then return PRM.TeamInfo.CopyInfo(info) end
+	return {}
+end
+
+local function FoldTeamInfo(state, op)
+	local x = op.x
+	local info = state.info
+	if not info then info = {}; state.info = info end
+	if x.motd ~= nil then
+		info.motd = { text = x.motd, a = op.a, ts = op.ts, L = op.L, s = op.s }
+	end
+	if x.sched ~= nil then
+		local slots = {}
+		for i, sl in ipairs(x.sched) do
+			slots[i] = { day = sl.day, startMin = sl.startMin, durMin = sl.durMin, label = sl.label }
+		end
+		sort(slots, SortSlots)
+		info.sched = { slots = slots, note = x.note, a = op.a, ts = op.ts, L = op.L, s = op.s }
+	end
+end
+
 local FOLD = {
 	AWARD = FoldAward,
 	ADJUST = FoldAward,
@@ -1249,6 +1276,7 @@ local FOLD = {
 		local id = v.link:match("item:(%d+)") or (v.itemID and tostring(v.itemID))
 		if id then state.minBids[id] = Copy(v) end
 	end,
+	TEAMINFO = FoldTeamInfo,
 	CHECKPOINT = function() end,                          -- a marker: never changes balances
 	COMPACT = function() end,                             -- AD-65: a marker; the cut itself is applied by AdoptBase
 }
@@ -1328,6 +1356,7 @@ local function ValidBase(base, fresh)
 	end
 	if base.dkpOthers ~= nil and type(base.dkpOthers) ~= "boolean" then return Verdict(false, "dkpOthers") end
 	if base.L ~= nil and not IsInt(base.L) then return Verdict(false, "L") end
+	if base.info ~= nil and not (PRM.TeamInfo and PRM.TeamInfo.ValidBaseInfo(base.info)) then return Verdict(false, "info") end
 	return Verdict(true)
 end
 Ops.ValidBase = ValidBase
@@ -1336,7 +1365,7 @@ Ops.ValidBase = ValidBase
 -- Returns state, baseHist, baseLoot, seedHby, seedLby, baseKey (the last four are empty/nil without a valid v2 base).
 local function SeedState(base)
 	local state = { balances = {}, roster = {}, history = {}, loot = {}, histDeletes = {}, lootDeletes = {},
-		standby = {}, archive = {}, minBids = {}, maxBids = {}, maxByItem = {}, db = {}, supplied = {} }
+		standby = {}, archive = {}, minBids = {}, maxBids = {}, maxByItem = {}, db = {}, supplied = {}, info = {} }
 	if base and type(base.bal) == "table" then
 		for player, b in pairs(base.bal) do state.balances[player] = { dkp = b.dkp, lg = b.lg, ls = b.ls } end
 	end
@@ -1349,6 +1378,7 @@ local function SeedState(base)
 				if type(row) == "table" and row.item ~= nil then state.maxByItem[row.item] = i end
 			end
 			state.db, state.allowDkpOthers = Copy(base.db or {}), base.dkpOthers
+			state.info = CopyInfo(base.info)
 			for i, e in ipairs(base.hist or {}) do baseHist[i] = Copy(e) end
 			for i, e in ipairs(base.loot or {}) do baseLoot[i] = Copy(e) end
 			seedHby, seedLby, baseKey = Copy(base.hby or {}), Copy(base.lby or {}), base.key
@@ -1455,6 +1485,7 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting, last, 
 	Fill("Archive", state.archive)
 	Fill("MinBids", state.minBids)
 	Fill("MaxBids", state.maxBids)
+	mat.info = state.info                                   -- AD-76 §2.5: the same table the fold cache keeps
 	-- AD-64 D-64.4 / I-64.4: every refilled table is touched, so stamp-keyed caches (AD-61/62/63) never go stale.
 	if CommDKP.Index_Touch then
 		for _, name in ipairs(OUTPUT_TABLES) do CommDKP:Index_Touch(mat[name][BUCKET]) end
@@ -1489,7 +1520,7 @@ local function Commit(team, state, rows, quarantine, vv, repair, waiting, last, 
 		loot = loot, nLoot = #loot, lFirst = loot[1], lLast = loot[#loot],
 		histBy = histBy, lootBy = lootBy,                   -- histIdx / lootIdx: built lazily by the first DEL_* patch
 		standby = state.standby, minBids = state.minBids, maxBids = state.maxBids, maxByItem = state.maxByItem,
-		roster = state.roster, db = state.db, supplied = state.supplied,
+		roster = state.roster, db = state.db, supplied = state.supplied, info = state.info,
 	}
 end
 
@@ -1578,6 +1609,7 @@ local function Run(teamId, tick)
 	commitGen[team] = (commitGen[team] or 0) + 1                            -- AD-65 R-65G.3
 	cpIndex[team] = index                                                   -- AD-65 §6.3: the fresh index replaces the old
 	if PRM.Meta and PRM.Meta.HydrateTeam then pcall(PRM.Meta.HydrateTeam, PRM.Meta, team) end   -- AD-53 D-53.5: fill-only, local display data
+	if PRM.TeamInfo and PRM.TeamInfo.NoteFolded then pcall(PRM.TeamInfo.NoteFolded, PRM.TeamInfo, teamId) end   -- AD-76 §2.5
 	if PRM.RefreshTeamUI then PRM:RefreshTeamUI(team.meta.id) end
 end
 
@@ -1666,7 +1698,7 @@ end
 -- everything else takes a full rebuild (F).
 ------------------------------------------------
 local FAST = { AWARD = true, ADJUST = true, DECAY = true, DEL_HIST = true, LOOT = true, DEL_LOOT = true,
-	STANDBY = true, PRICE = true, CHECKPOINT = true }
+	STANDBY = true, PRICE = true, CHECKPOINT = true, TEAMINFO = true }
 local LOOT_KIND = { LOOT = true, DEL_LOOT = true }
 local PLAYERS_KIND = { AWARD = true, ADJUST = true, DECAY = true, DEL_HIST = true }
 local DUP = {}                                             -- sentinel: two entries share one index
@@ -1739,6 +1771,7 @@ local function CanPatch(team, teamId, op)
 	if hist ~= c.hist or #hist ~= c.nHist or hist[1] ~= c.hFirst or hist[#hist] ~= c.hLast then return false, "sentinel" end
 	if loot ~= c.loot or #loot ~= c.nLoot or loot[1] ~= c.lFirst or loot[#loot] ~= c.lLast then return false, "sentinel" end
 	if not (mat.Standby and mat.Standby[BUCKET] and mat.MinBids and mat.MinBids[BUCKET]) then return false, "sentinel" end
+	if mat.info ~= c.info then return false, "sentinel" end                                 -- AD-76 §2.5
 	if (op.ok == "DEL_HIST" or op.ok == "DEL_LOOT") and type(op.x.deletes) == "string" then   -- 14
 		if EnsureIdx(c, op.ok == "DEL_LOOT")[op.x.deletes] == DUP then return false, "dupdelete" end
 	end
@@ -1790,10 +1823,10 @@ local function Patch(team, teamId, op)
 	if not s then
 		s = { balances = c.bal, roster = c.roster, db = c.db, maxBids = c.maxBids, maxByItem = c.maxByItem,
 			standby = c.standby, minBids = c.minBids, archive = {}, history = {}, loot = {}, histDeletes = {},
-			lootDeletes = {}, supplied = c.supplied or {} }   -- AD-71: the live table, never a copy
+			lootDeletes = {}, supplied = c.supplied or {}, info = c.info }   -- AD-71: the live table, never a copy
 		c.scratch = s
 	end
-	s.balances, s.standby, s.minBids = c.bal, c.standby, c.minBids
+	s.balances, s.standby, s.minBids, s.info = c.bal, c.standby, c.minBids, c.info
 	FOLD[op.ok](s, op)                                                   -- the SAME fold function F uses
 	ApplyEntries(c, s, false)
 	ApplyEntries(c, s, true)
@@ -1806,12 +1839,17 @@ local function Patch(team, teamId, op)
 		Refill(team.mat.Standby[BUCKET], c.standby)
 	elseif op.ok == "PRICE" then
 		Refill(team.mat.MinBids[BUCKET], c.minBids)
+	elseif op.ok == "TEAMINFO" then
+		team.mat.info = c.info                                -- same identity: a guard that keeps the field present
 	end
 	vvCache[team][op.a] = { s = op.s, h = op.h }
 	if op.ok == "CHECKPOINT" and cpIndex[team] then IndexNote(cpIndex[team], team, op) end   -- AD-65 §6.3
 	c.last ={ L = op.L, a = op.a, s = op.s }
 	Wipe(s.history); Wipe(s.loot); Wipe(s.histDeletes); Wipe(s.lootDeletes)
 	Probe("patch")
+	if op.ok == "TEAMINFO" and PRM.TeamInfo and PRM.TeamInfo.NoteFolded then
+		pcall(PRM.TeamInfo.NoteFolded, PRM.TeamInfo, teamId)       -- AD-76 §2.5 (non-yielding, defers its work)
+	end
 	owed[teamId] = true
 end
 
@@ -2244,6 +2282,7 @@ function Ops:BuildBase(teamId, K, cutOp, done)
 			roster = state.roster, sup = state.supplied, hist = state.history, loot = state.loot,
 			hby = hby, lby = lby, standby = state.standby, minBids = state.minBids, maxBids = state.maxBids,
 			db = state.db, dkpOthers = state.allowDkpOthers,
+			info = CopyInfo(state.info),                          -- AD-76 §2.6 (fresh tables, never aliased)
 		}
 		-- one non-yielding check: the team and its base are still the ones this fold started from
 		if PRM:ResolveTeam(teamId) ~= team or team.base ~= B then return Fin(nil, "moved") end

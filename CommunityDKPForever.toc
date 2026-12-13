@@ -28,6 +28,7 @@ Modules/PRM/Store.lua
 Modules/PRM/Roles.lua
 Modules/PRM/Hash.lua
 Modules/PRM/Wire.lua
+Modules/PRM/TeamInfo.lua
 Modules/PRM/Frames.lua
 Modules/PRM/Ops.lua
 Modules/PRM/Trust.lua
@@ -59,7 +60,9 @@ Modules/PRM/Toasts.lua
 Modules/PRM/Roster.lua
 Modules/PRM/Joined.lua
 Modules/PRM/TeamDialogs.lua
+Modules/PRM/TeamInfoCards.lua
 Modules/PRM/TeamTab.lua
+Modules/PRM/CalendarOverlay.lua
 Modules/SettingsStaging.lua
 Modules/UI/SettingsDialogs.lua
 Modules/UI/LootStrip.lua

@@ -1327,6 +1327,23 @@ function W.CreateScrollRegion(parent, opts)
 		self:SetVerticalScroll(v)
 		self:UpdateRail()
 	end)
+	-- AD-76 §5.5: scroll so `frame` (a descendant of the scroll child) is fully visible, with `pad` of margin.
+	-- No-op while the rects are unresolved (hidden window).
+	function sf:ScrollIntoView(frame, pad)
+		local child = self:GetScrollChild()
+		if not (child and frame and frame.GetTop) then return end
+		local ct, ft, fb = child:GetTop(), frame:GetTop(), frame:GetBottom()
+		if not (ct and ft and fb) then return end
+		pad = pad or 0
+		local top, bottom = ct - ft - pad, ct - fb + pad
+		local cur, h = self:GetVerticalScroll() or 0, self:GetHeight() or 0
+		local range = math.max(0, (child:GetHeight() or 0) - h)
+		local v = cur
+		if top < cur then v = top elseif bottom > cur + h then v = bottom - h end
+		v = math.max(0, math.min(range, v))
+		if v ~= cur then self:SetVerticalScroll(v) end
+		self:UpdateRail()
+	end
 	sf:SetScript("OnSizeChanged", function(self, w)
 		local sc = (self.GetScrollChild and self:GetScrollChild()) or child   -- tab panes swap the child (ShowTabPane)
 		if w and w > 0 and sc then sc:SetWidth(w) end

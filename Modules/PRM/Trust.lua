@@ -519,7 +519,7 @@ local function HeldBy(c, op)
 end
 
 -- AD-65 D-65.3: state kinds whose fold is order-sensitive (commutative kinds and markers are exempt)
-local LATE_STATE = { ROSTER_ADD = true, ROSTER_DEL = true, STANDBY = true, SETTINGS = true, PRICE = true }
+local LATE_STATE = { ROSTER_ADD = true, ROSTER_DEL = true, STANDBY = true, SETTINGS = true, PRICE = true, TEAMINFO = true }
 
 -- "apply" | "quarantine" | "reject" | "wait_roles"
 function Trust:Classify(team, op)

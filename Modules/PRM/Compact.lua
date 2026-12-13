@@ -308,6 +308,7 @@ local function Encode(base, tick)
 	tick()
 	for _, name in ipairs(SortedKeys(base.db or {})) do Add({ "g", name, Plain(base.db[name]) }) end
 	if base.dkpOthers ~= nil then Add({ "o", base.dkpOthers == true }) end
+	if base.info ~= nil and next(base.info) ~= nil then Add({ "i", Plain(base.info) }) end   -- AD-76 §2.6
 	return u
 end
 
@@ -386,6 +387,7 @@ local CHECK = {
 		return IsText(u[2], MAX_NAME) and u[2] ~= "" and (Scalar(u[3]) or Tree(u[3], bd))
 	end,
 	o = function(u) return type(u[2]) == "boolean" end,
+	i = function(u, bd) return Tree(u[2], bd) and PRM.TeamInfo ~= nil and PRM.TeamInfo.ValidBaseInfo(u[2]) end,   -- AD-76 §2.6
 }
 CHECK.l = CHECK.h
 
@@ -444,12 +446,16 @@ local function Decode(list, d, tick)
 		elseif tag == "p" then base.minBids[u[2]] = u[3]
 		elseif tag == "g" then base.db[u[2]] = u[3]
 		elseif tag == "o" then base.dkpOthers = u[2]
+		elseif tag == "i" then
+			if base.info then return nil, "dup" end
+			base.info = u[2]
 		else return nil, "tag" end
 		if i % 200 == 0 then tick() end
 	end
 	return base
 end
 Compact.Decode = Decode                                   -- exported for the tests
+Compact.PageOk = PageOk                                   -- exported for the tests (AD-76 T72-10)
 
 ------------------------------------------------
 -- §8.3 receiving, staging, adoption

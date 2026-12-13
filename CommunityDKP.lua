@@ -645,6 +645,8 @@ function CommDKP:UpdateGuildUIState(force)
 	if t2 then t2:SetShown(officer or keep) end                                -- ML yes, Raider / archive no
 	if t3 then t3:SetShown(prmMember and mayRoster or (not prmMember and (officer or keep))) end
 	if t8 then t8:SetShown(prmMember) end                                      -- BR-38.32: never in Guild Mode
+	local TT = CommDKP.PRM and CommDKP.PRM.TeamTab                             -- AD-76 §4.2: Manage Team / Team Overview label
+	if TT and TT.ApplyLabel then TT:ApplyLabel() end
 	if f.cdkpEmpty then                                    -- AD-40 R40-1: Community Teams with no team has no rail
 		for _, tab in ipairs(f.SideTabs) do tab:Hide() end
 	end

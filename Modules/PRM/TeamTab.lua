@@ -553,13 +553,12 @@ local function BuildOfficersCard(pane)
 	return card
 end
 
-local function FillOfficers(card, teamId, team, ctx)
+local function FillOfficers(card, teamId, team, ctx, manageMode)
 	local manage = CommDKP:CanManage("roles.edit", nil, ctx) and true or false
+	card:SetTitle(L["CTEAM_OFFICERS"] or "Team Officers")           -- AD-76 §5.2: one title for every viewer
 	if manage then
-		card:SetTitle(L["CTEAM_OFFICERS"] or "Team Officers")
 		card:SetNote(string.format(L["CTEAM_AUTHORITY"] or "Authority v%d", team.roles.rv))
 	else
-		card:SetTitle(L["CTEAM_WHO"] or "Who has authority")
 		card:SetNote(string.format(L["CTEAM_AUTHORITY_BY"] or "Authority v%d · set by %s",
 			team.roles.rv, W.SafeText(team.roles.creator)))
 		Disarm()
@@ -592,10 +591,14 @@ local function FillOfficers(card, teamId, team, ctx)
 	else
 		grant.Name:ClearFocus()
 		grant:Hide()
-		card.Foot:ClearAllPoints()
-		card.Foot:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -y - 4)
-		card.Foot:Show()
-		y = y + OFFICER_STRIDE
+		if manageMode then                                         -- Co-Leader only; Overview has no foot line
+			card.Foot:ClearAllPoints()
+			card.Foot:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -y - 4)
+			card.Foot:Show()
+			y = y + OFFICER_STRIDE
+		else
+			card.Foot:Hide()
+		end
 	end
 
 	local alts = manage and AltCandidates(team) or {}
@@ -781,6 +784,42 @@ local function FillLifecycle(card, teamId, team)
 end
 
 ------------------------------------------------
+-- Overview footer strip (AD-76 §5.1, D-7): Leave Team, or Delete Local Archive on an archive
+------------------------------------------------
+local FOOTER_H = 36
+
+local function BuildFooter(pane)
+	local strip = CreateFrame("Frame", nil, pane)
+	strip:SetSize(PANE_W, FOOTER_H)
+	strip.Rule = strip:CreateTexture(nil, "BORDER")
+	strip.Rule:SetPoint("TOPLEFT", strip, "TOPLEFT", 0, 0)
+	strip.Rule:SetPoint("TOPRIGHT", strip, "TOPRIGHT", 0, 0)
+	strip.Rule:SetHeight(1)
+	strip.Rule:SetColorTexture(W.Colour("5A5046"))
+	strip.Leave = W.CreateButton(strip, L["CTEAM_LEAVE_BTN"] or "Leave Team", function()
+		if strip.teamId then PRM.Dialogs:OpenLeave(strip.teamId) end
+	end, { width = 110, tone = "caution" })
+	strip.Leave:SetPoint("LEFT", strip, "LEFT", W.PAD, -2)
+	strip.Delete = W.CreateButton(strip, L["CTEAM_DELETE_BTN"] or "Delete Local Archive…", function()
+		if strip.teamId then PRM.Dialogs:OpenDeleteArchive(strip.teamId) end
+	end, { width = 170, tone = "caution" })
+	strip.Delete:SetPoint("LEFT", strip, "LEFT", W.PAD, -2)
+	strip.Note = W.CreateText(strip, "caption", nil, "LEFT", "textMuted")
+	strip.Note:SetPoint("LEFT", strip.Delete, "RIGHT", W.GUT, 0)
+	strip.Note:SetPoint("RIGHT", strip, "RIGHT", -W.PAD, 0)
+	if strip.Note.SetWordWrap then strip.Note:SetWordWrap(false) end
+	return strip
+end
+
+local function FillFooter(strip, teamId, archived)
+	strip.teamId = teamId
+	strip.Leave:SetShown(not archived)
+	strip.Delete:SetShown(archived)
+	strip.Note:SetText(archived and (L["CTEAM_DELETE_NOTE"] or "Only this computer. Never touches other members.") or "")
+	strip.Note:SetShown(archived)
+end
+
+------------------------------------------------
 -- Pane
 ------------------------------------------------
 local function Stack(pane, cards)
@@ -794,8 +833,16 @@ local function Stack(pane, cards)
 	return max(0, y - W.GUT)
 end
 
+-- "manage" (Creator, Co-Leader: info.edit) or "overview" (Master Looter, Raider, archived; AD-76 §4.1).
+function TeamTab.ViewMode(ctx)
+	return CommDKP:CanManage("info.edit", nil, ctx) and "manage" or "overview"
+end
+
 -- Rebuilds the stack for the viewed team and my role in it. Reads with explicit contexts, so it may run anywhere.
+-- AD-76 §5.1: the MOTD / Schedule cards (PRM.TeamInfoCards, 76F/76G) are skipped while that module is absent.
 local function FillPane(pane, teamId, team, ctx)
+	local manage = TeamTab.ViewMode(ctx) == "manage"
+	local archived = PRM.Store:IsArchivedFor(PRM.Store:GetMyCharKey(), teamId)
 	local officer = CommDKP:CanManage("roster.edit", nil, ctx)     -- Creator or Co-Leader, active team and membership
 	local cards = {}
 
@@ -804,6 +851,8 @@ local function FillPane(pane, teamId, team, ctx)
 
 	if officer and FillStrip(pane.Strip, teamId, team) then cards[#cards + 1] = pane.Strip
 	else pane.Strip:Hide() end
+
+	-- MOTD / Schedule cards land with TeamInfoCards (76F/76G): editable when manage, read-only otherwise, none if archived.
 
 	local code = officer and PRM.Dialogs.CodeFor(teamId) or nil
 	if code then
@@ -814,7 +863,7 @@ local function FillPane(pane, teamId, team, ctx)
 		pane.CodeCard:Hide()
 	end
 
-	FillOfficers(pane.Officers, teamId, team, ctx)             -- every member sees who has authority
+	FillOfficers(pane.Officers, teamId, team, ctx, manage)     -- every member sees who has authority
 	cards[#cards + 1] = pane.Officers
 
 	if CommDKP:CanManage("settings.edit", nil, ctx) then
@@ -826,8 +875,15 @@ local function FillPane(pane, teamId, team, ctx)
 		pane.Settings:Hide()
 	end
 
-	FillLifecycle(pane.Lifecycle, teamId, team)
-	cards[#cards + 1] = pane.Lifecycle
+	if manage then
+		FillLifecycle(pane.Lifecycle, teamId, team)
+		cards[#cards + 1] = pane.Lifecycle
+		pane.Footer:Hide()
+	else
+		pane.Lifecycle:Hide()
+		FillFooter(pane.Footer, teamId, archived)
+		cards[#cards + 1] = pane.Footer
+	end
 
 	local height = Stack(pane, cards)
 	pane:SetHeight(max(1, height))
@@ -851,6 +907,8 @@ local function BuildPane(tab)
 	pane.Settings:Hide()
 	pane.Lifecycle = BuildLifecycleCard(pane)
 	pane.Lifecycle:Hide()
+	pane.Footer = BuildFooter(pane)
+	pane.Footer:Hide()
 	pane:HookScript("OnHide", function(self)
 		self.CodeCard.Box:ClearFocus()
 		self.Officers.Grant.Name:ClearFocus()
@@ -903,11 +961,37 @@ local function ApplyTeam(tab, teamId, team, ctx)
 		return
 	end
 	pane:Show()
+	local sf = tab.cdkpPaneHost                                    -- AD-76 §5.5: a refresh keeps the scroll offset
+	local mine = sf and sf.GetScrollChild and sf:GetScrollChild() == tab
+	local cur = mine and (sf:GetVerticalScroll() or 0) or 0
 	local height = FillPane(pane, teamId, team, ctx)
 	tab:SetHeight(max(PANE_MIN_H, height))
+	if mine then
+		local range = max(0, tab:GetHeight() - (sf:GetHeight() or 0))
+		sf:SetVerticalScroll(math.min(cur, range))
+		if sf.UpdateRail then sf:UpdateRail() end
+	end
+end
+
+-- AD-76 §4.1: the Tab 8 title follows info.edit (Manage Team / Team Overview), live.
+function TeamTab:ApplyLabel()
+	local f = CommDKP.UIConfig
+	local tab = f and f.SideTabs and f.SideTabs[8]
+	if not tab then return end
+	local label = L["MANAGETEAM"] or "Manage Team"
+	local teamId, _, ctx = ActiveTeam()                            -- nil in Guild Mode: the label stays Manage Team
+	if teamId and TeamTab.ViewMode(ctx) == "overview" then label = L["TEAMOVERVIEW"] or "Team Overview" end
+	if tab.cdkpTitle == label then return end
+	tab.cdkpTitle = label                                          -- the tooltip reads it at hover time
+	if f.activeTab == 8 and f.TabMenu and f.TabMenu.HeaderText then f.TabMenu.HeaderText:SetText(label) end
+	if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(tab) then
+		local onEnter = tab:GetScript("OnEnter")
+		if onEnter then onEnter(tab) end
+	end
 end
 
 function TeamTab:Apply()
+	self:ApplyLabel()
 	local teamId, team, ctx = ActiveTeam()
 	if self.rosterTab then ApplyRoster(self.rosterTab, teamId ~= nil) end
 	if self.teamTab then ApplyTeam(self.teamTab, teamId, team, ctx) end
@@ -933,6 +1017,7 @@ function CommDKP:SetUIMode(mode, opts)
 		local onShow = tab and tab:IsVisible() and tab:GetScript("OnShow")
 		if onShow then xpcall(function() onShow(tab) end, geterrorhandler()) end
 		Redraw()
+		if mode == "PRM" and PRM.TeamInfo and PRM.TeamInfo.CheckAll then PRM.TeamInfo:CheckAll() end
 	end
 	return ok, why
 end

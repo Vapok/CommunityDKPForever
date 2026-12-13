@@ -74,6 +74,8 @@ Modules/GuildSync/Apply.lua
 Modules/GuildSync/Snapshot.lua
 Modules/GuildSync/SnapWire.lua
 Modules/GuildSync/Adapter.lua
+Modules/GuildSync/TeamInfo.lua
+Modules/GuildTeamOverview.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua
 init.lua

@@ -187,6 +187,7 @@ GS.KINDS = {
 	AWARD = true, DECAY = true, LOOT = true, DEL_HIST = true, DEL_LOOT = true,
 	ROSTER_ADD = true, ROSTER_DEL = true, SET_MODES = true, SET_MIN = true, SET_MAX = true,
 	PRICES = true, PRICE = true, TEAMS = true, BASE = true, IMPORT = true,
+	TEAM_INFO = true, -- AD-77: per-team raiding schedule (LWW register "tinfo:<idx>"); not importable / star / large
 }
 GS.IMPORTABLE = {
 	AWARD = true, DECAY = true, LOOT = true, DEL_HIST = true, DEL_LOOT = true,
@@ -324,6 +325,32 @@ local function CheckPlayers(p, allowLarge)
 	return true
 end
 
+local function ExactKeys(tbl, allowed)
+	for k in pairs(tbl) do
+		if not allowed[k] then return false end
+	end
+	for k in pairs(allowed) do
+		if tbl[k] == nil then return false end
+	end
+	return true
+end
+local TINFO_X_KEYS = { ct = true, tt = true, d = true }
+local TINFO_D_KEYS = { sched = true, note = true }
+
+-- AD-77 §2.3: pure TEAM_INFO payload check. nil = ok, "tinfo" = refused. Fail-closed without PRM.TeamInfo.
+function GS.CheckTeamInfo(t, x)
+	if type(t) ~= "string" or not t:match("^%d+$") then return "tinfo" end
+	if type(x) ~= "table" or not ExactKeys(x, TINFO_X_KEYS) then return "tinfo" end
+	if x.ct ~= t or x.tt ~= t then return "tinfo" end
+	local d = x.d
+	if type(d) ~= "table" or not ExactKeys(d, TINFO_D_KEYS) then return "tinfo" end
+	local TI = CommDKP.PRM and CommDKP.PRM.TeamInfo
+	if not (TI and TI.CheckPayload) then return "tinfo" end
+	local ok, why = pcall(TI.CheckPayload, d)
+	if not ok or why ~= nil then return "tinfo" end
+	return nil
+end
+
 -- Pure. ok, why per §11.4 (shape + caps; checks the format of h, never its value).
 function J.Validate(op)
 	if type(op) ~= "table" then return false, "op" end
@@ -366,6 +393,10 @@ function J.Validate(op)
 		if type(d) ~= "table" then return false, "d" end
 		if not CheckPlayers(d.players, allowLarge) then return false, "players" end
 		why = CheckAmounts(d)
+		if why then return false, why end
+	end
+	if k == "TEAM_INFO" then
+		why = GS.CheckTeamInfo(t, x)
 		if why then return false, why end
 	end
 	return true
@@ -491,6 +522,11 @@ function J:MarkIndex(team, index)
 	st.applied.i[tostring(team) .. SEP .. tostring(index)] = st.lamport
 end
 
+-- AD-77: read-only store accessor (never creates a store).
+function J:Peek()
+	return Peek(self)
+end
+
 -- Lexicographic (L, c, s) compare against the stored winner of group.
 function J:LWWBeats(group, op)
 	local st = Peek(self)
@@ -506,7 +542,7 @@ function J:SetLWW(group, op, v)
 	local st = self:Get()
 	if not (st and not J.readOnly) then return end
 	local e = { L = op.L, c = op.c, s = op.s }
-	if v ~= nil and (LWW_VALUE[group] or group:sub(1, 5) == "pmin:" or group:sub(1, 5) == "pmax:") then
+	if v ~= nil and (LWW_VALUE[group] or group:sub(1, 5) == "pmin:" or group:sub(1, 5) == "pmax:" or group:sub(1, 6) == "tinfo:") then
 		e.v = Copy(v)
 	end
 	st.lww[group] = e

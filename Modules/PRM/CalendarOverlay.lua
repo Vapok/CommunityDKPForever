@@ -64,6 +64,16 @@ local function Hex()
 	return Theme and Theme.Hex and Theme:Hex("prmHi") or "|cff4FB8B0"
 end
 
+local GOLD_HEX = "|cffFFD100"
+local function RGB(token, r, g, b)
+	local Theme = CommDKP.Theme
+	if Theme and Theme.Color then
+		local cr, cg, cb = Theme:Color(token)
+		if cr then return cr, cg, cb end
+	end
+	return r, g, b
+end
+
 local function Plain(s)
 	local W = CommDKP.Widgets
 	if W and W.StripEscapes then return W.StripEscapes(s) end
@@ -112,10 +122,11 @@ local function CollectTeams(add)
 	end
 end
 
+-- CDKP-073 D-73.8 / D-77.13: default ON, no PRM character entry required. readOnly / no char key silence only
+-- the Community source (CollectTeams keeps its own MyEntry guard).
 local function Enabled()
-	local entry = MyEntry()
-	if not entry then return false end
-	return not (type(entry.prefs) == "table" and entry.prefs.calendarOverlay == false)
+	local e = MyEntry()
+	return not (e and type(e.prefs) == "table" and e.prefs.calendarOverlay == false)
 end
 
 function Overlay.Collect()
@@ -192,13 +203,8 @@ local function MakeChips(b)
 		local rail = b:CreateTexture(nil, "ARTWORK", nil, 6)
 		local pill = b:CreateTexture(nil, "ARTWORK", nil, 5)
 		local text = b:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-		local Theme = CommDKP.Theme
-		local r, g, bl = 0.31, 0.72, 0.69
-		if Theme and Theme.Color then
-			local cr, cg, cb = Theme:Color("prmHi")
-			if cr then r, g, bl = cr, cg, cb end
-		end
-		rail:SetColorTexture(r, g, bl, 1)
+		local r, g, bl = RGB("prmHi", 0.31, 0.72, 0.69)
+		rail:SetColorTexture(r, g, bl, 1)   -- recoloured per entry by ShowChip
 		pill:SetColorTexture(0.031, 0.055, 0.051, 0.84)
 		text:SetJustifyH("LEFT")
 		if text.SetWordWrap then text:SetWordWrap(false) end
@@ -220,7 +226,8 @@ local function SizeChip(b, c)
 	c.text:SetWidth(w - 7)
 end
 
-local function ShowChip(c, text, alpha)
+local function ShowChip(c, text, alpha, r, g, b)
+	if r then c.rail:SetColorTexture(r, g, b, 1) end
 	c.text:SetText(text)
 	c.pill:Show(); c.rail:Show(); c.text:Show()
 	c.pill:SetAlpha(alpha); c.rail:SetAlpha(alpha); c.text:SetAlpha(alpha)
@@ -288,9 +295,17 @@ function Overlay.Paint()
 						local c, e = chips[k], list[k]
 						SizeChip(b, c)
 						if k == MAX_CHIPS and #list > MAX_CHIPS then
-							ShowChip(c, LK("CAL_MORE", "+%d more"):format(#list - 1), alpha)
+							local mr, mg, mb = RGB("textMuted", 0.6, 0.6, 0.6)
+							ShowChip(c, LK("CAL_MORE", "+%d more"):format(#list - 1), alpha, mr, mg, mb)
 						elseif e then
-							ShowChip(c, TeamInfo.FormatClock(e.startMin) .. " " .. hex .. e.teamName .. "|r", alpha)
+							local r, g, bl, nameHex
+							if e.isGuild then
+								r, g, bl, nameHex = 1, 0.82, 0, GOLD_HEX
+							else
+								r, g, bl = RGB("prmHi", 0.31, 0.72, 0.69)
+								nameHex = hex
+							end
+							ShowChip(c, TeamInfo.FormatClock(e.startMin) .. " " .. nameHex .. e.teamName .. "|r", alpha, r, g, bl)
 						else
 							c.rail:Hide(); c.pill:Hide(); c.text:Hide()
 						end
@@ -317,6 +332,7 @@ function Overlay.OnEnter(self)
 	if not list or #list == 0 or not Enabled() then return end
 	local TeamInfo = TI()
 	if not TeamInfo then return end
+	local hex = Hex()
 	local tip = GameTooltip
 	if tip:GetOwner() ~= self then
 		tip:SetOwner(self, "ANCHOR_RIGHT")
@@ -325,12 +341,17 @@ function Overlay.OnEnter(self)
 	else
 		tip:AddLine(" ")
 	end
-	local hr, hg, hb = 0.31, 0.72, 0.69
-	if CommDKP.Theme and CommDKP.Theme.Color then
-		local cr, cg, cb = CommDKP.Theme:Color("prmHi")
-		if cr then hr, hg, hb = cr, cg, cb end
+	local nGuild = 0
+	for _, e in ipairs(list) do if e.isGuild then nGuild = nGuild + 1 end end
+	local mixed = nGuild > 0 and nGuild < #list
+	local hr, hg, hb = RGB("prmHi", 0.31, 0.72, 0.69)
+	if mixed then
+		tip:AddLine(LK("CAL_TT_HEAD_MIXED", "Raid teams (%d)"):format(#list), 1, 1, 1)
+	elseif nGuild > 0 then
+		tip:AddLine(LK("CAL_TT_HEAD_GUILD", "Guild raid teams (%d)"):format(#list), 1, 0.82, 0)
+	else
+		tip:AddLine(LK("CAL_TT_HEAD", "Community Team raids (%d)"):format(#list), hr, hg, hb)
 	end
-	tip:AddLine(LK("CAL_TT_HEAD", "Community Team raids (%d)"):format(#list), hr, hg, hb)
 	local offset = 0
 	local sv = ServerNow()
 	if sv and GoodNumber(sv.hour) and GoodNumber(sv.minute) then
@@ -345,11 +366,21 @@ function Overlay.OnEnter(self)
 		else
 			timeText = LK("CAL_TT_TIME", "%s server"):format(sv_text)
 		end
-		tip:AddDoubleLine(e.teamName, timeText, 1, 0.82, 0, 1, 1, 1)
+		local nr, ng, nb = 1, 0.82, 0
+		if mixed and not e.isGuild then nr, ng, nb = hr, hg, hb end   -- D-73.4: Community names read prmHi on mixed days
+		tip:AddDoubleLine(e.teamName, timeText, nr, ng, nb, 1, 1, 1)
 		local parts = {}
 		if e.durMin then parts[#parts + 1] = TeamInfo.FormatDur(e.durMin) end
 		if type(e.label) == "string" and e.label ~= "" then parts[#parts + 1] = e.label end
-		if #parts > 0 then tip:AddLine("   " .. table.concat(parts, " · "), 0.7, 0.7, 0.7) end
+		local detail = table.concat(parts, " · ")
+		if mixed then
+			local kindHex = e.isGuild and GOLD_HEX or hex
+			local tag = e.isGuild and LK("CAL_TT_KIND_GUILD", "Guild") or LK("CAL_TT_KIND_TEAM", "Community")
+			detail = "   " .. kindHex .. tag .. "|r" .. (detail ~= "" and (" · " .. detail) or "")
+			tip:AddLine(detail, 0.7, 0.7, 0.7)
+		elseif detail ~= "" then
+			tip:AddLine("   " .. detail, 0.7, 0.7, 0.7)
+		end
 	end
 	tip:AddLine(LK("CAL_TT_FOOT", "CommunityDKP Forever"), 0.7, 0.7, 0.7)
 	tip:Show()

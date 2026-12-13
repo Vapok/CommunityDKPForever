@@ -644,9 +644,13 @@ function CommDKP:UpdateGuildUIState(force)
 	local mayRoster = prmMember and CommDKP:CanManage("roster.edit") == true   -- false when archived (Roles.lua)
 	if t2 then t2:SetShown(officer or keep) end                                -- ML yes, Raider / archive no
 	if t3 then t3:SetShown(prmMember and mayRoster or (not prmMember and (officer or keep))) end
-	if t8 then t8:SetShown(prmMember) end                                      -- BR-38.32: never in Guild Mode
+	local guildView = inGuild and not prmMember and not f.cdkpEmpty
+		and not (CommDKP.PRM and CommDKP.PRM.uiMode == "PRM")
+	if t8 then t8:SetShown(prmMember or guildView) end                         -- CDKP-073 Q-73.2 (supersedes BR-38.32): Guild Team Overview
 	local TT = CommDKP.PRM and CommDKP.PRM.TeamTab                             -- AD-76 §4.2: Manage Team / Team Overview label
 	if TT and TT.ApplyLabel then TT:ApplyLabel() end
+	local GT = CommDKP.GuildTeamOverview
+	if GT and GT.OnGuildState then GT:OnGuildState(inGuild) end
 	if f.cdkpEmpty then                                    -- AD-40 R40-1: Community Teams with no team has no rail
 		for _, tab in ipairs(f.SideTabs) do tab:Hide() end
 	end

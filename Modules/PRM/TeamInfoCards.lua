@@ -172,20 +172,27 @@ local function BuildReadOnlyText(card, role, color)
 end
 
 -- Shared save plumbing. fields built by the card; onOk(card) runs after a successful Save.
+-- card.opts (AD-77 §4.1, Schedule card only; nil for Community): save / msgs override the Community path.
 local function DoSave(card, fields, onOk)
 	if card.pending or not card.teamId then return end
 	local teamId = card.teamId
+	local opts = card.opts
+	local msgs = opts and opts.msgs
 	card.pending = true
 	card.BtnSave:SetEnabled(false)
-	local ran = PRM.TeamInfo:Save(teamId, fields, function(ok, why)
+	local saver = opts and opts.save or function(id, f, done) return PRM.TeamInfo:Save(id, f, done) end
+	local ran = saver(teamId, fields, function(ok, why)
 		card.pending = false
 		if card.teamId ~= teamId then return end
 		if ok then
 			onOk(card)
-			SetTransient(card, "ok", Lk("CTEAM_INFO_SAVED", "Saved. Sent to your team."), RESOLVED_SECONDS)
+			SetTransient(card, "ok", (msgs and msgs.saved) or Lk("CTEAM_INFO_SAVED", "Saved. Sent to your team."), RESOLVED_SECONDS)
 		else
-			if why == "role" or why == "readonly" or why == "no_team" then
-				SetTransient(card, "err", Lk("CTEAM_INFO_NOEDIT", "Could not save: you can no longer edit this team."))
+			if msgs and why == "notready" and msgs.notready then
+				SetTransient(card, "warn", msgs.notready)          -- amber, no timeout, draft kept (D-73.3)
+			elseif why == "role" or why == "readonly" or why == "no_team"
+				or (msgs and msgs.noedit and (why == "noguild" or why == "routing")) then
+				SetTransient(card, "err", (msgs and msgs.noedit) or Lk("CTEAM_INFO_NOEDIT", "Could not save: you can no longer edit this team."))
 			else
 				Failed(why)
 			end
@@ -642,6 +649,8 @@ local function BuildReadOnlyRows(card)
 	card.RoEmpty:SetText(Lk("CTEAM_SCHED_EMPTY", "No raid days scheduled."))
 end
 
+Cards.Notify = SetTransient   -- AD-77 §4.1: the Guild pane's team-switch discard notice (D-73.9)
+
 function Cards.BuildScheduleCard(pane)
 	local card = W.CreateCard(pane, Lk("CTEAM_SCHED", "Raiding Schedule"), CARD_W, SCHED_H)
 	card.kind = "schedule"
@@ -699,7 +708,9 @@ local function ShowEditable(card, on)
 	if not on then card.Rail:Hide() end
 end
 
-function Cards.FillSchedule(card, teamId, team, editable)
+-- opts (AD-77 §4.1; nil = Community, behaviour unchanged): info, save, msgs, timeRole, setByReadOnly.
+function Cards.FillSchedule(card, teamId, team, editable, opts)
+	card.opts = opts
 	if card.teamId ~= teamId then
 		card.teamId = teamId
 		card.draft, card.localSaved, card.pending = nil, nil, false
@@ -708,17 +719,20 @@ function Cards.FillSchedule(card, teamId, team, editable)
 		PaintMessage(card)
 	end
 	card.editable = editable and true or false
-	local info = TeamInfo.Get(team)
+	local info = opts and opts.info or TeamInfo.Get(team)
 	local stamp = info.sched
 	card.baseKey = StampKey(stamp)
 	card.savedSlots, card.savedNote = SchedSaved(card, info)
 	local servertime = Lk("CTEAM_SERVERTIME", "server time")
+	local setBy = stamp and TeamInfo.SetByText(stamp)
+	if opts and opts.timeRole then
+		for _, r in ipairs(card.RoRows) do r.Time:SetTextColor(W.Colour(opts.timeRole)) end
+	end
 
 	for _, r in ipairs(card.RoRows) do r.Day:Hide(); r.Time:Hide(); r.Label:Hide() end
 	card.RoNote:Hide(); card.RoEmpty:Hide()
 
 	if editable then
-		local setBy = stamp and TeamInfo.SetByText(stamp)
 		card:SetNote(setBy and (servertime .. " · " .. setBy) or servertime)
 		card:SetHeight(SCHED_H)
 		ShowEditable(card, true)
@@ -731,7 +745,7 @@ function Cards.FillSchedule(card, teamId, team, editable)
 
 	ShowEditable(card, false)
 	Disarm(card)
-	card:SetNote(servertime)
+	card:SetNote((opts and opts.setByReadOnly and setBy) and (servertime .. " · " .. setBy) or servertime)
 	local slots, note = card.savedSlots, card.savedNote or ""
 	local n = math.min(#slots, SLOT_ROWS)
 	if n == 0 and note == "" then

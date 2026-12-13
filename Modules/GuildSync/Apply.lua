@@ -454,6 +454,12 @@ function P.TEAMS(self, ctx, x, op)
 	Dirty(ctx).teams = true
 end
 
+-- AD-77 §2.5: the per-team LWW register is the store (J:SetLWW runs right after in ApplyOne); the applier only flags
+-- the dirty set. Never writes teams[idx].info and never touches P.TEAMS' whole-table replace.
+function P.TEAM_INFO(self, ctx, x, op)
+	Dirty(ctx).teamInfo = true
+end
+
 -------------------------------------------------
 -- 4.3 Large unit helper (used by the Adapter's slice queue)
 -------------------------------------------------

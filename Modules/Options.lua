@@ -13,7 +13,8 @@ local OPT_BTN_W = math.floor((OPT_CARD_W - 6 - 2 * 12 - 2 * 8) / 3)   -- 3 equal
 local OPT_FOOTER_H = 34                   -- AD-47 §5.4 sticky Save footer
 local OPT_SLIDER_W, OPT_SLIDER_X, OPT_SLIDER_GAP = 200, 34, 60
 local ACCENT_CARD_H, ACCENT_CARD_WARN_H, ACCENT_NOTE_W = 156, 194, 510   -- CDKP-033 Community Teams card (AD-39 §2)
-local TEAMINFO_BASE_H, TEAMINFO_CAL_H = 58, 26   -- AD-76 §5.7: Team Message and Calendar section (84 with the Calendar box)
+local TEAMINFO_BASE_H = 58             -- AD-77 §4.3: Team Message section (the Calendar box moved to its own card)
+local CALENDAR_CARD_H = 80                -- AD-77 §4.3: personal WoW Calendar card
 local RAID_SECTION_H, BLOCK_LIST_W, BLOCK_LIST_H, BLOCK_ROW_H = 200, 496, 110, 22   -- CDKP-036 raid rows (AD-42 §3.9)
 local SCOPE_NOTE_H = 18                   -- CDKP-036 isolation note above the first card (AD-42 §6.5)
 local SWATCH_EDGE = { 0, 0, 0, 1 }
@@ -197,6 +198,7 @@ function CommDKP:ApplyOptionsContext()
     if team and not was and ctCard.RefreshRaidPrefs then ctCard.RefreshRaidPrefs() end   -- tray / blocked list may have moved while hidden
   end
 
+  if tab4.CalendarCard and tab4.CalendarCard.RefreshCalendar then tab4.CalendarCard.RefreshCalendar() end   -- AD-77 §4.3: shown in both modes
   tab4.cdkpRestack()
   if tab4.LayoutSaveFooter then tab4.LayoutSaveFooter() end   -- AD-47 §5.4: footer follows CanManage
   if tab4.PaintDKPStaging then tab4.PaintDKPStaging() end
@@ -257,31 +259,68 @@ local function CalendarAvailable()
   return CO ~= nil and CO.IsAvailable ~= nil and CO:IsAvailable() and true or false
 end
 
--- AD-76 §5.7: height of the Team Message and Calendar section (58, or 84 with the Calendar box).
+-- AD-77 §4.3: height of the Team Message section (always 58; the Calendar box lives on the WoW Calendar card).
 local function TeamInfoSectionH()
-  return TEAMINFO_BASE_H + (CalendarAvailable() and TEAMINFO_CAL_H or 0)
+  return TEAMINFO_BASE_H
+end
+
+-- Per-character pref I/O, shared by the Community Teams card and the WoW Calendar card (AD-77 §4.3).
+local function Entry(create)
+  local Store = CommDKP.PRM and CommDKP.PRM.Store
+  local key = Store and Store:GetMyCharKey()
+  if not key then return nil end
+  if create then return Store:EnsureCharEntry(key) end
+  return Store:GetCharEntry(key)
+end
+local function Writable()
+  local Store = CommDKP.PRM and CommDKP.PRM.Store
+  return Store ~= nil and not Store.readOnly and Store:GetMyCharKey() ~= nil
+end
+local function Pref(key, default)
+  local entry = Entry()
+  if not (entry and type(entry.prefs) == "table") or entry.prefs[key] == nil then return default end
+  return entry.prefs[key] == true
+end
+
+-- AD-77 §4.3 (G1-Q1 = A): personal WoW Calendar card, shown in Guild and Community modes while the overlay is usable.
+local function BuildCalendarCard(card, body)
+  local cb = W.CreateCheckbox(body, nil, L["PRMOPT_CALENDAR"] or "Show raid schedule on WoW Calendar", function(self)
+    local entry = Writable() and Entry(true)
+    if entry then entry.prefs.calendarOverlay = self:GetChecked() and true or false end
+    local CO = CommDKP.PRM and CommDKP.PRM.CalendarOverlay
+    if CO and CO.Refresh then CO:Refresh() end
+    card.RefreshCalendar()
+  end)
+  cb:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -8)
+  if cb.SetMotionScriptsWhileDisabled then cb:SetMotionScriptsWhileDisabled(true) end
+  local tooltip = L["PRMOPT_CALENDAR_TT"] or "Marks your guild's raid teams and your Community Teams' raid days on the WoW Calendar. Only you see it: no calendar events or invites are created."
+  cb:HookScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(tooltip, 1.0, 1.0, 1.0, 1, true)
+    GameTooltip:Show()
+  end)
+  cb:HookScript("OnLeave", function() GameTooltip:Hide() end)
+  card.CalOverlay = cb
+  local cap = W.CreateText(body, "caption", L["PRMOPT_CALENDAR_CAP"] or "Your guild's raid teams and your Community Teams. Only you see it.", "LEFT", "textMuted")
+  cap:SetPoint("TOPLEFT", body, "TOPLEFT", 9 + 26, -34)
+  cap:SetWidth(OPT_CARD_W - 2 * W.PAD - 26)
+  if cap.SetWordWrap then cap:SetWordWrap(false) end
+  card.CalCaption = cap
+  card.RefreshCalendar = function()
+    card:SetShown(CalendarAvailable())                 -- D-8: hidden (and restacked) while the overlay is missing, never a gap
+    local writable = Writable()
+    cb:SetChecked(Pref("calendarOverlay", true))
+    cb:SetEnabled(writable)
+    cb:SetAlpha(writable and 1 or W.CHECK_DISABLED_ALPHA)
+    cap:SetAlpha(writable and 1 or W.CHECK_DISABLED_ALPHA)
+  end
+  body:HookScript("OnShow", function() card.RefreshCalendar() end)
+  card.RefreshCalendar()
 end
 
 -- CDKP-036 (AD-42 §3.9, BR-36.8): raid prompt preferences and blocked leaders, for this character only.
 local function BuildRaidPrefs(card, body)
   local PRM = CommDKP.PRM
-
-  local function Entry(create)
-    local Store = PRM and PRM.Store
-    local key = Store and Store:GetMyCharKey()
-    if not key then return nil end
-    if create then return Store:EnsureCharEntry(key) end
-    return Store:GetCharEntry(key)
-  end
-  local function Writable()
-    local Store = PRM and PRM.Store
-    return Store ~= nil and not Store.readOnly and Store:GetMyCharKey() ~= nil
-  end
-  local function Pref(key, default)
-    local entry = Entry()
-    if not (entry and type(entry.prefs) == "table") or entry.prefs[key] == nil then return default end
-    return entry.prefs[key] == true
-  end
 
   local Refresh
   local function Check(x, y, text, key, tooltip)
@@ -320,18 +359,12 @@ local function BuildRaidPrefs(card, body)
   if CommDKP.Theme and CommDKP.Theme.Color then teamRule:SetColorTexture(CommDKP.Theme:Color("line")) else teamRule:SetColorTexture(1, 1, 1, 0.1) end
   teamRule:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -RAID_SECTION_H)
   teamRule:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -RAID_SECTION_H)
-  local teamHdr = W.CreateText(body, "label", L["PRMOPT_TEAMINFO_HDR"] or "Team Message and Calendar", "LEFT", "prmHi")
+  local teamHdr = W.CreateText(body, "label", L["PRMOPT_TEAMINFO_HDR"] or "Team Message", "LEFT", "prmHi")
   teamHdr:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -(RAID_SECTION_H + 8))
   local teamScope = W.CreateText(body, "caption", L["PRMOPT_SCOPE"] or "This character", "RIGHT", "textMuted")
   teamScope:SetPoint("TOPRIGHT", body, "TOPRIGHT", -9, -(RAID_SECTION_H + 8))
   card.MotdPrint = Check(9, -(RAID_SECTION_H + 28), L["PRMOPT_MOTDPRINT"] or "Print team MOTD to chat on login / update", "motdChatPrint",
     L["PRMOPT_MOTDPRINT_TT"] or "Prints your team's message of the day to chat when you log in and when it changes.")
-  card.CalOverlay = Check(9, -(RAID_SECTION_H + 54), L["PRMOPT_CALENDAR"] or "Show team raid schedule on WoW Calendar", "calendarOverlay",
-    L["PRMOPT_CALENDAR_TT"] or "Shows your team's raid days on the WoW Calendar.")
-  card.CalOverlay:HookScript("OnClick", function()
-    local CO = PRM and PRM.CalendarOverlay
-    if CO and CO.Refresh then CO:Refresh() end
-  end)
 
   local list = W.CreateScrollRegion(body, { step = BLOCK_ROW_H, fades = false })
   list:SetSize(BLOCK_LIST_W, BLOCK_LIST_H)
@@ -377,17 +410,6 @@ local function BuildRaidPrefs(card, body)
     SetUsable(card.SwitchToasts, writable)
     card.MotdPrint:SetChecked(Pref("motdChatPrint", true))
     SetUsable(card.MotdPrint, writable)
-    local cal = CalendarAvailable()
-    card.CalOverlay:SetShown(cal)                                   -- D-8: hidden, never an empty gap
-    if cal then
-      card.CalOverlay:SetChecked(Pref("calendarOverlay", true))
-      SetUsable(card.CalOverlay, writable)
-    end
-    local want = TeamInfoSectionH()
-    if card.cdkpTeamInfoH ~= want and card.cdkpResize then
-      card.cdkpTeamInfoH = want
-      card.cdkpResize()
-    end
 
     local entry, names = Entry(), {}
     if entry and type(entry.never) == "table" then
@@ -1610,6 +1632,13 @@ function CommDKP:Options()
   -- CDKP-033 (AD-39 §2) / CDKP-045 R-49-3: Community Teams card. Built last; shown only while a Community Team is viewed.
   local Theme = CommDKP.Theme
   local accentCard, PaintAccentRow
+  if W.CreateCard and not tab4.CalendarCard then   -- AD-77 §4.3 (G1-Q1 = A): right after General, before Community Teams
+    local calCard, calBody = NextCard("calendar", L["PRMOPT_CAL_HDR"] or "WoW Calendar", CALENDAR_CARD_H)
+    tab4.CalendarCard = calCard
+    calCard:SetNote(L["PRMOPT_SCOPE"] or "This character")
+    BuildCalendarCard(calCard, calBody)
+    Restack()
+  end
   if Theme and not tab4.CommunityTeamsCard then
     local card, body = NextCard("community", L["PRMCARD_TITLE"] or "Community Teams", ACCENT_CARD_H + RAID_SECTION_H + TeamInfoSectionH())
     local accentSlot = stack[#stack]

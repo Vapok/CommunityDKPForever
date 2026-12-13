@@ -52,6 +52,7 @@ end
 -- Returns key, info. info = { kind, ct, index } for index keys (full-table fallback), nil otherwise.
 function A:DedupeKey(k, x)
 	if type(x) ~= "table" then return nil end
+	if k == "TEAM_INFO" then return nil end                  -- AD-77 D-77.6: LWW is the only dedupe (A -> B -> A re-save)
 	local H = CommDKP.PRM and CommDKP.PRM.Hash
 	if INDEX_TABLE[k] then
 		local d = x.d
@@ -103,6 +104,12 @@ function A:Mark(key, info)
 		return
 	end
 	self.digests[key] = GetTime()
+end
+
+-- AD-77: nil-guarded refresh hook (Calendar + Guild Team Overview); the module may not be loaded.
+local function NoteTeamInfoChanged()
+	local TI = GS.TeamInfo
+	if TI and TI.NoteChanged then TI:NoteChanged() end
 end
 
 -- Marks the dedupe key of a journal op (author side and apply side).
@@ -271,6 +278,7 @@ function A:AuthorOnce(prefix, data, targetTeam)
 	local E = GS.Engine
 	if E and E.BroadcastOp then E:BroadcastOp(op, text) end
 	if E and E.ScheduleHead then E:ScheduleHead("authored") end
+	if k == "TEAMS" then NoteTeamInfoChanged() end           -- AD-77 D-73.7: local rename / add repaints names
 end
 
 ------------------------------------------------
@@ -358,7 +366,7 @@ local function ApplyOne(op, ctx)
 		return
 	end
 	local key, info = A:DedupeKey(k, op.x)
-	local isSetting = (k == "SET_MODES" or k == "SET_MIN" or k == "SET_MAX")
+	local isSetting = (k == "SET_MODES" or k == "SET_MIN" or k == "SET_MAX" or k == "TEAM_INFO")
 	if key and not isSetting and A:Seen(key, info, ctx) then   -- settings: LWW is the only dedupe (R-46T3-1)
 		J:MarkApplied(op)                                -- already applied (IMPORT + original op, or a repeat)
 		return
@@ -401,6 +409,10 @@ local function ApplyOne(op, ctx)
 	elseif k == "TEAMS" then
 		if not J:LWWBeats("teams", op) then J:MarkApplied(op); return end
 		lwwSet[1] = { "teams", x.tl }
+	elseif k == "TEAM_INFO" then                         -- AD-77 §2.5: one LWW register per team; the register is the store
+		local g = "tinfo:" .. tostring(x.ct)
+		if not J:LWWBeats(g, op) then J:MarkApplied(op); return end
+		lwwSet[1] = { g, GS.TeamInfo and GS.TeamInfo.ValueOf and GS.TeamInfo.ValueOf(op) or nil }
 	elseif k == "ROSTER_ADD" or k == "ROSTER_DEL" then
 		local rows, groups = FilterRoster({ k = k, x = { d = d, ct = x.ct, tt = x.tt }, L = op.L, c = op.c, s = op.s })
 		if #rows == 0 then J:MarkApplied(op); return end
@@ -426,6 +438,7 @@ local function ApplyOne(op, ctx)
 	for _, e in ipairs(lwwSet) do J:SetLWW(e[1], op, e[2]) end
 	if key then A:Mark(key, info) end
 	J:MarkApplied(op)
+	if k == "TEAM_INFO" or k == "TEAMS" then NoteTeamInfoChanged() end
 end
 
 ------------------------------------------------

@@ -60,6 +60,7 @@ Modules/PRM/Toasts.lua
 Modules/PRM/Roster.lua
 Modules/PRM/Joined.lua
 Modules/PRM/TeamDialogs.lua
+Modules/PRM/TeamInfoCards.lua
 Modules/PRM/TeamTab.lua
 Modules/SettingsStaging.lua
 Modules/UI/SettingsDialogs.lua

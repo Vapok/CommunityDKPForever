@@ -745,6 +745,13 @@ local function StartGC(plan)
 end
 
 -- -> true | false, why
+-- AD-77 D-77.8: ordering of two LWW stamps (L, then c, then s); true when a strictly beats b
+local function StampBeats(a, b)
+	if a.L ~= b.L then return (a.L or 0) > (b.L or 0) end
+	if tostring(a.c) ~= tostring(b.c) then return tostring(a.c) > tostring(b.c) end
+	return (a.s or 0) > (b.s or 0)
+end
+
 function S.Commit(stage, header)
 	local J, A = GS.Journal, GS.Adapter
 	local st = J:Get()
@@ -780,7 +787,16 @@ function S.Commit(stage, header)
 	for k = 1, #wanted do
 		local sx = wanted[k]
 		if sx.kind == "W" then
-			st.lww = MapOf(sx.rows)
+			local old, new = st.lww, MapOf(sx.rows)
+			if type(old) == "table" then
+				for g, e in pairs(old) do                        -- AD-77 D-77.8: LWW-register merge for tinfo:* (CRDT-safe)
+					if type(g) == "string" and g:sub(1, 6) == "tinfo:" and type(e) == "table" then
+						local n = new[g]
+						if type(n) ~= "table" or StampBeats(e, n) then new[g] = e end
+					end
+				end
+			end
+			st.lww = new
 		elseif sx.kind == "G" then
 			gRow = sx.rows[1]
 		else
@@ -816,6 +832,7 @@ function S.Commit(stage, header)
 	A.writeSeq = (A.writeSeq or 0) + 1
 	dirty.roster, dirty.classGraph, dirty.dkpHist, dirty.loot, dirty.pip = true, true, true, true, true
 	StartGC(plan)
+	if GS.TeamInfo and GS.TeamInfo.NoteChanged then GS.TeamInfo:NoteChanged() end   -- AD-77 §9.1 gate 5
 	SnapSay("GSYNC_REPAIR_DONE", "Guild Sync: your DKP data was repaired from %s.",
 		CommDKP:StripRealm(stage.officer) or tostring(stage.officer))
 	-- Replay (BR-61.6), then ONE refresh (I-60.8), then resume the tail path

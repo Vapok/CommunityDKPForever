@@ -1,8 +1,9 @@
 --[[
 	PRM team info (AD-76 §3.1, CDKP-072): the pure codec for the TEAMINFO op (team MOTD + raiding schedule).
-	Chunk 76A holds only the frame-free, SavedVariables-free API: constants, UTF-8 helpers, text sanitising and wire
-	validation, base-info validation / copy, and the schedule time helpers. Authoring (Save) and the MOTD chat print
-	arrive in chunk 76D; this file loads right after Wire.lua and Ops.lua resolves it at call time.
+	Chunk 76A: the frame-free, SavedVariables-free API (constants, UTF-8 helpers, text sanitising and wire validation,
+	base-info validation / copy, schedule time helpers). Chunk 76D (§3.2, §3.3): authoring (Save, MarkSeen) and the
+	local MOTD chat print (NoteFolded, CheckMotd, CheckAll). This file loads right after Wire.lua; Ops.lua resolves it
+	at call time.
 	Received ops are VALIDATED, never sanitised (sanitising would change a hashed op); the author sanitises first.
 --]]
 
@@ -312,9 +313,9 @@ end
 
 function TeamInfo.FormatDur(durMin)
 	local h, m = floor(durMin / 60), durMin % 60
-	if h > 0 and m > 0 then return LK("CTEAM_INFO_DUR_HM", "%d h %d min"):format(h, m) end
-	if h > 0 then return LK("CTEAM_INFO_DUR_H", "%d h"):format(h) end
-	return LK("CTEAM_INFO_DUR_M", "%d min"):format(m)
+	if h > 0 and m > 0 then return LK("CTEAM_DUR_HM", "%d h %d min"):format(h, m) end
+	if h > 0 then return LK("CTEAM_DUR_H", "%d h"):format(h) end
+	return LK("CTEAM_DUR_M", "%d min"):format(m)
 end
 
 -- 1 = Sunday .. 7 = Saturday (Sakamoto), same as date("*t").wday.
@@ -378,4 +379,139 @@ function TeamInfo.SetByText(stamp)
 	local ts = tonumber(stamp.ts) or 0
 	local dayMon = tonumber(date("%d", ts)) .. " " .. date("%b", ts)
 	return LK("CTEAM_INFO_SETBY", "set by %s · %s"):format(who, dayMon)
+end
+
+
+------------------------------------------------
+-- AD-76 §3.2: authoring
+------------------------------------------------
+local function MyEntry()
+	local Store = PRM.Store
+	if not Store or Store.readOnly then return nil end
+	local key = Store:GetMyCharKey()
+	if not key then return nil end
+	return Store:GetCharEntry(key), key
+end
+
+-- Character-level "already shown" hash. Never touches the op log. Idempotent; nil-safe while the char is not ready.
+function TeamInfo:MarkSeen(teamId, text)
+	local entry = MyEntry()
+	if not entry or type(teamId) ~= "string" or type(text) ~= "string" then return false end
+	if type(entry.motdSeen) ~= "table" then entry.motdSeen = {} end
+	entry.motdSeen[teamId] = TeamInfo.MotdHash(text)
+	return true
+end
+
+-- fields = { motd = clean } or { sched = slots, note = clean }. done(ok, why) is called exactly once.
+-- Returns true when the save ran now, false when it was queued behind a rebuild.
+function TeamInfo:Save(teamId, fields, done)
+	done = done or function() end
+	local why = TeamInfo.CheckPayload(fields)
+	if why then done(false, why); return true end
+	if PRM.Store and PRM.Store.readOnly then done(false, "readonly"); return true end
+	local ran = PRM.Ops:WhenSettled(teamId, function(refused)               -- RunBound: team context, fresh fold
+		if refused then return done(false, refused) end                      -- "no_team" | "readonly" | "busy"
+		if not CommDKP:CanManage("info.edit") then return done(false, "role") end
+		local _, whyA, ops = PRM.Ops:Append(teamId, "TEAMINFO", fields)
+		if not ops then return done(false, whyA or "append") end
+		if fields.motd ~= nil then TeamInfo:MarkSeen(teamId, fields.motd) end   -- before Send: no echo print (D-6)
+		for _, op in ipairs(ops) do PRM.Wire:Send(teamId, "OP", op) end
+		return done(true)
+	end)
+	return ran
+end
+
+------------------------------------------------
+-- AD-76 §3.3: fold notification and the local MOTD chat print
+------------------------------------------------
+-- Session-only state (never saved).
+local winner = {}       -- [teamId] = "motdKey|schedKey" last seen
+local settled = {}      -- [teamId] = true once this team's first check ran this session
+local pending = {}      -- [teamId] = true, drained by one C_Timer.After(0)
+local queued = false
+
+local function Key(stamp)
+	if type(stamp) ~= "table" then return "-" end
+	return tostring(stamp.a) .. ":" .. tostring(stamp.s)
+end
+
+function TeamInfo.Print(line)                                -- seam: local chat only, never SendChatMessage
+	if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then DEFAULT_CHAT_FRAME:AddMessage(line) end
+end
+
+local function Plain(s)
+	local W = CommDKP.Widgets
+	if W and W.StripEscapes then return W.StripEscapes(s) end
+	return (tostring(s or ""):gsub("|", ""))
+end
+
+local function Flush()
+	queued = false
+	local ids = {}
+	for id in pairs(pending) do ids[#ids + 1] = id end
+	pending = {}
+	sort(ids)
+	for _, id in ipairs(ids) do pcall(TeamInfo.CheckMotd, TeamInfo, id) end
+	local CO = PRM.CalendarOverlay
+	if CO and CO.Refresh then pcall(CO.Refresh, CO) end
+end
+
+-- Called by Ops after every full Commit and every TEAMINFO Patch. Non-yielding; the work is deferred.
+function TeamInfo:NoteFolded(teamId)
+	if type(teamId) ~= "string" then return end
+	local info = TeamInfo.Get(PRM.Store and PRM.Store:GetTeam(teamId))
+	local k = Key(info.motd) .. "|" .. Key(info.sched)
+	if winner[teamId] == k then return end
+	winner[teamId] = k
+	pending[teamId] = true
+	if queued then return end
+	queued = true
+	C_Timer.After(0, Flush)
+end
+
+function TeamInfo:CheckMotd(teamId)
+	local Store = PRM.Store
+	if not Store or Store.readOnly then return false end
+	local entry = MyEntry()
+	if not entry or entry.mode ~= "PRM" then return false end             -- Guild Mode never shows MOTD UI (AC-72.8)
+	local first = not settled[teamId]
+	settled[teamId] = true
+	if type(entry.prefs) == "table" and entry.prefs.motdChatPrint == false then return false end
+	local member = type(entry.member) == "table" and entry.member[teamId]
+	local team = Store:GetTeam(teamId)
+	if not (type(member) == "table" and member.state == "active" and team and type(team.meta) == "table"
+		and team.meta.state == "active") then return false end
+	local motd = TeamInfo.Get(team).motd
+	if type(motd) ~= "table" or type(motd.text) ~= "string" or motd.text == "" then return false end
+	local hash = TeamInfo.MotdHash(motd.text)
+	if type(entry.motdSeen) ~= "table" then entry.motdSeen = {} end
+	if entry.motdSeen[teamId] == hash then return false end
+	entry.motdSeen[teamId] = hash                                          -- first, so a re-entrant call cannot double print
+	local head
+	if first or CommDKP:IsSelf(motd.a) then
+		head = LK("CTEAM_MOTD_CHAT", "MOTD:")
+	else
+		head = LK("CTEAM_MOTD_CHAT_BY", "MOTD updated by %s:"):format(Plain(motd.a))
+	end
+	local Theme = CommDKP.Theme
+	local hex = Theme and Theme.Hex and Theme:Hex("prmHi") or "|cff4FB8B0"
+	TeamInfo.Print(hex .. "[" .. Plain(team.meta.name) .. "]|r |cffFFD100" .. head .. "|r " .. motd.text)
+	return true
+end
+
+-- Every active team of this character; also prunes motdSeen keys whose team record is gone.
+function TeamInfo:CheckAll()
+	local entry = MyEntry()
+	if not entry or entry.mode ~= "PRM" then return end
+	if type(entry.motdSeen) == "table" then
+		for id in pairs(entry.motdSeen) do
+			if PRM.Store:GetTeam(id) == nil then entry.motdSeen[id] = nil end
+		end
+	end
+	local ids = {}
+	for id, m in pairs(type(entry.member) == "table" and entry.member or EMPTY) do
+		if type(m) == "table" and m.state == "active" then ids[#ids + 1] = id end
+	end
+	sort(ids)
+	for _, id in ipairs(ids) do self:CheckMotd(id) end
 end

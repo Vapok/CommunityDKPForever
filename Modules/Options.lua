@@ -13,6 +13,7 @@ local OPT_BTN_W = math.floor((OPT_CARD_W - 6 - 2 * 12 - 2 * 8) / 3)   -- 3 equal
 local OPT_FOOTER_H = 34                   -- AD-47 §5.4 sticky Save footer
 local OPT_SLIDER_W, OPT_SLIDER_X, OPT_SLIDER_GAP = 200, 34, 60
 local ACCENT_CARD_H, ACCENT_CARD_WARN_H, ACCENT_NOTE_W = 156, 194, 510   -- CDKP-033 Community Teams card (AD-39 §2)
+local TEAMINFO_BASE_H, TEAMINFO_CAL_H = 58, 26   -- AD-76 §5.7: Team Message and Calendar section (84 with the Calendar box)
 local RAID_SECTION_H, BLOCK_LIST_W, BLOCK_LIST_H, BLOCK_ROW_H = 200, 496, 110, 22   -- CDKP-036 raid rows (AD-42 §3.9)
 local SCOPE_NOTE_H = 18                   -- CDKP-036 isolation note above the first card (AD-42 §6.5)
 local SWATCH_EDGE = { 0, 0, 0, 1 }
@@ -249,6 +250,18 @@ function CommDKP:RefreshOptionsUI()
   end
 end
 
+-- AD-76 D-8: the Calendar box exists only while the overlay module is loaded and usable.
+local function CalendarAvailable()
+  local PRM = CommDKP.PRM
+  local CO = PRM and PRM.CalendarOverlay
+  return CO ~= nil and CO.IsAvailable ~= nil and CO:IsAvailable() and true or false
+end
+
+-- AD-76 §5.7: height of the Team Message and Calendar section (58, or 84 with the Calendar box).
+local function TeamInfoSectionH()
+  return TEAMINFO_BASE_H + (CalendarAvailable() and TEAMINFO_CAL_H or 0)
+end
+
 -- CDKP-036 (AD-42 §3.9, BR-36.8): raid prompt preferences and blocked leaders, for this character only.
 local function BuildRaidPrefs(card, body)
   local PRM = CommDKP.PRM
@@ -301,6 +314,25 @@ local function BuildRaidPrefs(card, body)
   local scope = W.CreateText(body, "caption", L["PRMOPT_SCOPE"] or "This character", "RIGHT", "textMuted")
   scope:SetPoint("TOPRIGHT", body, "TOPRIGHT", -9, -62)
 
+  -- AD-76 §5.7: Team Message and Calendar, below the raid rows (body y 200).
+  local teamRule = body:CreateTexture(nil, "ARTWORK")
+  teamRule:SetHeight(1)
+  if CommDKP.Theme and CommDKP.Theme.Color then teamRule:SetColorTexture(CommDKP.Theme:Color("line")) else teamRule:SetColorTexture(1, 1, 1, 0.1) end
+  teamRule:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -RAID_SECTION_H)
+  teamRule:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -RAID_SECTION_H)
+  local teamHdr = W.CreateText(body, "label", L["PRMOPT_TEAMINFO_HDR"] or "Team Message and Calendar", "LEFT", "prmHi")
+  teamHdr:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -(RAID_SECTION_H + 8))
+  local teamScope = W.CreateText(body, "caption", L["PRMOPT_SCOPE"] or "This character", "RIGHT", "textMuted")
+  teamScope:SetPoint("TOPRIGHT", body, "TOPRIGHT", -9, -(RAID_SECTION_H + 8))
+  card.MotdPrint = Check(9, -(RAID_SECTION_H + 28), L["PRMOPT_MOTDPRINT"] or "Print team MOTD to chat on login / update", "motdChatPrint",
+    L["PRMOPT_MOTDPRINT_TT"] or "Prints your team's message of the day to chat when you log in and when it changes.")
+  card.CalOverlay = Check(9, -(RAID_SECTION_H + 54), L["PRMOPT_CALENDAR"] or "Show team raid schedule on WoW Calendar", "calendarOverlay",
+    L["PRMOPT_CALENDAR_TT"] or "Shows your team's raid days on the WoW Calendar.")
+  card.CalOverlay:HookScript("OnClick", function()
+    local CO = PRM and PRM.CalendarOverlay
+    if CO and CO.Refresh then CO:Refresh() end
+  end)
+
   local list = W.CreateScrollRegion(body, { step = BLOCK_ROW_H, fades = false })
   list:SetSize(BLOCK_LIST_W, BLOCK_LIST_H)
   list:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -80)
@@ -343,6 +375,19 @@ local function BuildRaidPrefs(card, body)
     SetUsable(card.AskJoin, writable)
     SetUsable(card.AutoGuild, writable and ask)
     SetUsable(card.SwitchToasts, writable)
+    card.MotdPrint:SetChecked(Pref("motdChatPrint", true))
+    SetUsable(card.MotdPrint, writable)
+    local cal = CalendarAvailable()
+    card.CalOverlay:SetShown(cal)                                   -- D-8: hidden, never an empty gap
+    if cal then
+      card.CalOverlay:SetChecked(Pref("calendarOverlay", true))
+      SetUsable(card.CalOverlay, writable)
+    end
+    local want = TeamInfoSectionH()
+    if card.cdkpTeamInfoH ~= want and card.cdkpResize then
+      card.cdkpTeamInfoH = want
+      card.cdkpResize()
+    end
 
     local entry, names = Entry(), {}
     if entry and type(entry.never) == "table" then
@@ -1566,16 +1611,17 @@ function CommDKP:Options()
   local Theme = CommDKP.Theme
   local accentCard, PaintAccentRow
   if Theme and not tab4.CommunityTeamsCard then
-    local card, body = NextCard("community", L["PRMCARD_TITLE"] or "Community Teams", ACCENT_CARD_H + RAID_SECTION_H)
+    local card, body = NextCard("community", L["PRMCARD_TITLE"] or "Community Teams", ACCENT_CARD_H + RAID_SECTION_H + TeamInfoSectionH())
     local accentSlot = stack[#stack]
     tab4.CommunityTeamsCard, accentCard = card, card
+    card.cdkpTeamInfoH = TeamInfoSectionH()                    -- AD-76 §5.7: the Calendar box may appear or vanish after build (D-8)
     BuildRaidPrefs(card, body)
     if not SD.IsTeamView() then card:Hide() end                -- R-49-3: never flashes when built while viewing Guild
 
     local accentTop = CreateFrame("Frame", nil, body)          -- the accent row starts below the raid rows
     accentTop:SetHeight(1)
-    accentTop:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -RAID_SECTION_H)
-    accentTop:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -RAID_SECTION_H)
+    accentTop:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -(RAID_SECTION_H + card.cdkpTeamInfoH))
+    accentTop:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, -(RAID_SECTION_H + card.cdkpTeamInfoH))
     body.AccentTop = accentTop
 
     local label = W.CreateText(body, "label", L["PRMACCENT_LABEL"] or "Accent Color", "LEFT")
@@ -1660,8 +1706,19 @@ function CommDKP:Options()
     note:SetPoint("TOPLEFT", accentTop, "TOPLEFT", 9, -104)
     card.FootNote = note
 
+    -- The Calendar box showing or hiding re-flows the accent row (no empty gap): re-anchor, then resize through SetWarn.
+    card.cdkpResize = function()
+      local y = -(RAID_SECTION_H + card.cdkpTeamInfoH)
+      accentTop:ClearAllPoints()
+      accentTop:SetPoint("TOPLEFT", body, "TOPLEFT", 0, y)
+      accentTop:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, y)
+      card:SetHeight(RAID_SECTION_H + card.cdkpTeamInfoH + (card.GoldWarn:IsShown() and ACCENT_CARD_WARN_H or ACCENT_CARD_H))
+      accentSlot.h = card:GetHeight()
+      Restack()
+    end
+
     local function SetWarn(owner, on)
-      local h = RAID_SECTION_H + (on and ACCENT_CARD_WARN_H or ACCENT_CARD_H)
+      local h = RAID_SECTION_H + card.cdkpTeamInfoH + (on and ACCENT_CARD_WARN_H or ACCENT_CARD_H)
       owner.GoldWarn:SetShown(on)
       if on then owner.GoldWarn:Fit() end
       owner.FootNote:ClearAllPoints()

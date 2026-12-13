@@ -852,7 +852,17 @@ local function FillPane(pane, teamId, team, ctx)
 	if officer and FillStrip(pane.Strip, teamId, team) then cards[#cards + 1] = pane.Strip
 	else pane.Strip:Hide() end
 
-	-- MOTD / Schedule cards land with TeamInfoCards (76F/76G): editable when manage, read-only otherwise, none if archived.
+	-- AD-76 §5.1: MOTD and Schedule sit right after the band and requests strip; editable when manage, read-only otherwise, none if archived.
+	local Cards = PRM.TeamInfoCards
+	if Cards and pane.Motd and pane.Schedule and not archived then
+		Cards.FillMotd(pane.Motd, teamId, team, manage)
+		cards[#cards + 1] = pane.Motd
+		Cards.FillSchedule(pane.Schedule, teamId, team, manage)
+		cards[#cards + 1] = pane.Schedule
+	else
+		if pane.Motd then pane.Motd:Hide() end
+		if pane.Schedule then pane.Schedule:Hide() end
+	end
 
 	local code = officer and PRM.Dialogs.CodeFor(teamId) or nil
 	if code then
@@ -899,6 +909,13 @@ local function BuildPane(tab)
 	pane.QuarantineBand:Hide()
 	pane.Strip = BuildStrip(pane)
 	pane.Strip:Hide()
+	local Cards = PRM.TeamInfoCards
+	if Cards then
+		pane.Motd = Cards.BuildMotdCard(pane)
+		pane.Motd:Hide()
+		pane.Schedule = Cards.BuildScheduleCard(pane)
+		pane.Schedule:Hide()
+	end
 	pane.CodeCard = BuildCodeCard(pane)
 	pane.CodeCard:Hide()
 	pane.Officers = BuildOfficersCard(pane)
@@ -912,6 +929,13 @@ local function BuildPane(tab)
 	pane:HookScript("OnHide", function(self)
 		self.CodeCard.Box:ClearFocus()
 		self.Officers.Grant.Name:ClearFocus()
+		if self.Motd and self.Motd.Edit then self.Motd.Edit:ClearFocus() end   -- a dirty / focused editor never traps the keyboard
+		if self.Schedule then
+			for _, row in ipairs(self.Schedule.Rows or {}) do
+				for _, eb in pairs({ row.Start, row.Len, row.Label }) do if eb and eb.ClearFocus then eb:ClearFocus() end end
+			end
+			if self.Schedule.Note and self.Schedule.Note.ClearFocus then self.Schedule.Note:ClearFocus() end
+		end
 		Disarm()                                               -- a hidden pane keeps no confirmation armed
 	end)
 	return pane
@@ -971,6 +995,12 @@ local function ApplyTeam(tab, teamId, team, ctx)
 		sf:SetVerticalScroll(math.min(cur, range))
 		if sf.UpdateRail then sf:UpdateRail() end
 	end
+end
+
+-- AD-76 §5.5: the editors call this on focus; the scroll host keeps the focused card in view.
+function TeamTab:ScrollIntoView(frame, pad)
+	local sf = self.teamTab and self.teamTab.cdkpPaneHost
+	if sf and sf.ScrollIntoView then sf:ScrollIntoView(frame, pad or 8) end
 end
 
 -- AD-76 §4.1: the Tab 8 title follows info.edit (Manage Team / Team Overview), live.

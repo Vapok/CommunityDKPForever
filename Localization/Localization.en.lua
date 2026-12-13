@@ -1125,6 +1125,7 @@ core.L = {
   CTEAM_DUR_H = "%d h",
   CTEAM_DUR_HM = "%d h %d min",
   CTEAM_DUR_M = "%d min",
+  CTEAM_INFO_SAVING = "Saving...",
   CTEAM_MOTD_CHAT = "MOTD:",
   CTEAM_MOTD_CHAT_BY = "MOTD updated by %s:",
   CTEAM_RANK_TT = "Team role: %s",
@@ -1287,6 +1288,13 @@ core.L = {
   PRMOPT_TEAMINFO_HDR = "Team Message and Calendar",
   PRMOPT_MOTDPRINT = "Print team MOTD to chat on login / update",
   PRMOPT_MOTDPRINT_TT = "Prints your team's message of the day in your own chat window when you log in or switch teams (if it changed) and when an officer updates it. Only you see it: nothing goes to party, raid or guild chat.",
+  PRMOPT_CALENDAR = "Show team raid schedule on WoW Calendar",
+  PRMOPT_CALENDAR_TT = "Marks your teams' raid days on the WoW Calendar. Only you see it: no calendar events or invites are created.",
+  CAL_TT_HEAD = "Community Team raids (%d)",
+  CAL_TT_TIME = "%s server",
+  CAL_TT_TIME_LOCAL = "%s server (%s local)",
+  CAL_MORE = "+%d more",
+  CAL_TT_FOOT = "CommunityDKP Forever",
 
   -- Context pills, mismatch band and team captions
   PILL_COMMUNITY = "Community: %s",

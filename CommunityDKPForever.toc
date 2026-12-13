@@ -62,6 +62,7 @@ Modules/PRM/Joined.lua
 Modules/PRM/TeamDialogs.lua
 Modules/PRM/TeamInfoCards.lua
 Modules/PRM/TeamTab.lua
+Modules/PRM/CalendarOverlay.lua
 Modules/SettingsStaging.lua
 Modules/UI/SettingsDialogs.lua
 Modules/UI/LootStrip.lua

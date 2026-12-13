@@ -3,6 +3,31 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v2.0.0-alpha.6] - 2026-12-12
+
+> **Experimental Alpha build.** Adds Main Spec / Off Spec bidding, fixes Log Bids syncing in Guild Mode, and makes the v2 storage upgrade per team so a rollback to v1.2.4 stays safe.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Added
+
+- **Main Spec / Off Spec bidding.** Bidders choose **MS** (Main Spec) or **OS** (Off Spec) with each bid. The default is MS.
+  - In Submit Bid, pick MS or OS before you press Submit Bid.
+  - By whisper, use `!bid os 50` or `!bid 50 os`. In Static mode, `!bid os` works on its own. A plain `!bid` or `/roll` counts as Main Spec.
+  - Main Spec bids and rolls always outrank Off Spec, no matter the amount or roll. Within each tier, normal sorting and second-bidder pricing still apply. There is no discount for Off Spec.
+- **MS and OS badges** show on Bidding, Submit Bid, Loot Drops, Award Confirm, raid announcements, and Loot History (in its column and bid tooltip). Award Confirm warns you when you're about to award an OS bid while an MS bid exists.
+- **Turn it off if you don't want it.** The **Enable Main/Off Spec bidding** option is under Looting Modes. It's on by default and syncs to raiders. It works in Guild Mode and in Community Teams.
+
+### Changed
+
+- **Safer rollback to v1.2.4.** Logging in or browsing on v2.0.0 no longer upgrades every Community Team up front. Each team stays compatible with v1.2.x until it actually needs the new storage format (its first v2 checkpoint or compaction). Teams you haven't touched stay editable if you roll back to v1.2.4.
+- Profiles already used on earlier v2.0.0 alphas keep working with no data loss.
+
+### Fixed
+
+- **Guild loot syncs with Log Bids on.** In Guild Mode, awarding, deleting, or reassigning loot in Static or Zero-Sum mode with **Log Bids** turned on now syncs reliably to other officers and guild members. The bid list, including MS and OS labels, shows in Loot History tooltips. Guildmates on v1.2.1 to v1.2.3 and earlier alphas still get the loot row and apply DKP costs as usual. This applies to new awards from this version on.
+
+---
+
 ## [v2.0.0-alpha.5] - 2026-12-11
 
 > **Experimental Alpha build.** Brings the Community Team membership and invite changes from 1.2.3 to 2.0.0. Reminder: v1.X and older will not sync with v2.0.0-alpha.5.

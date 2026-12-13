@@ -1009,8 +1009,12 @@ function TeamTab:ApplyLabel()
 	local tab = f and f.SideTabs and f.SideTabs[8]
 	if not tab then return end
 	local label = L["MANAGETEAM"] or "Manage Team"
-	local teamId, _, ctx = ActiveTeam()                            -- nil in Guild Mode: the label stays Manage Team
-	if teamId and TeamTab.ViewMode(ctx) == "overview" then label = L["TEAMOVERVIEW"] or "Team Overview" end
+	if PRM.uiMode ~= "PRM" then
+		label = L["TEAMOVERVIEW"] or "Team Overview"               -- CDKP-073 O-73.1: everyone in Guild Mode, officers included
+	else
+		local teamId, _, ctx = ActiveTeam()
+		if teamId and TeamTab.ViewMode(ctx) == "overview" then label = L["TEAMOVERVIEW"] or "Team Overview" end
+	end
 	if tab.cdkpTitle == label then return end
 	tab.cdkpTitle = label                                          -- the tooltip reads it at hover time
 	if f.activeTab == 8 and f.TabMenu and f.TabMenu.HeaderText then f.TabMenu.HeaderText:SetText(label) end

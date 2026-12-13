@@ -233,7 +233,10 @@ local function ServerNow()
 end
 
 local function DateTitle(wday, day)
-	return LK("CTEAM_DAY_" .. tostring(wday), "") .. " " .. tostring(day)
+	local TeamInfo = TI()
+	local name = TeamInfo and TeamInfo.DayName and TeamInfo.DayName(wday)   -- D-9: same source as the cards
+	if type(name) ~= "string" or name == "" then name = LK("CTEAM_DAY_" .. tostring(wday), "") end
+	return name .. " " .. tostring(day)
 end
 
 function Overlay.Paint()
@@ -274,7 +277,11 @@ function Overlay.Paint()
 				end
 				if chips then
 					local dim = off ~= 0
-					if not dim and now and GoodNumber(now.monthDay) and day < now.monthDay then dim = true end
+					local mm = monthCache[off]
+					if not dim and now and mm and GoodNumber(now.year) and GoodNumber(now.month) and GoodNumber(now.monthDay)
+						and (mm.year * 10000 + mm.month * 100 + day) < (now.year * 10000 + now.month * 100 + now.monthDay) then
+						dim = true   -- full-date compare against server today (displayed month may not be the current one)
+					end
 					local alpha = dim and DIM_ALPHA or 1
 					b.cdkpList = list
 					for k = 1, MAX_CHIPS do

@@ -46,11 +46,25 @@ local function DayName(i)
 	return Lk("CTEAM_DAY_" .. i, DAY_FALLBACK[i])
 end
 
+TeamInfo.DayName = DayName   -- shared with CalendarOverlay (D-9)
+
 local function Sanitize(s, chars, bytes) return TeamInfo.Sanitize(s, chars, bytes) end
 
--- true when s needs the live clean-up (an escape, a control byte, or past the byte cap).
-local function NeedsClean(s, maxBytes)
+-- true when s needs the live clean-up (an escape, a control byte, or past the char / byte cap).
+-- The edit boxes use a generous SetMaxLetters so an over-length paste reaches here and Sanitize does the cut.
+local function NeedsClean(s, maxBytes, maxChars)
 	return s:find("|", 1, true) ~= nil or s:find("%c") ~= nil or #s > maxBytes
+		or (maxChars ~= nil and TeamInfo.Utf8Len(s) > maxChars)
+end
+
+local function StampKey(stamp)
+	if type(stamp) ~= "table" then return "-" end
+	return tostring(stamp.a) .. ":" .. tostring(stamp.s)
+end
+
+-- N2: our op lost LWW to a foreign op when the winning stamp changed from the one current at Save time and is not ours.
+local function LostLww(ls, stamp)
+	return ls.base ~= nil and type(stamp) == "table" and StampKey(stamp) ~= ls.base and not CommDKP:IsSelf(stamp.a)
 end
 
 local function ScrollTo(card)
@@ -190,7 +204,8 @@ local function MotdSaved(card, info)
 	local ls = card.localSaved
 	local text = info and info.motd and info.motd.text or ""
 	if ls and ls.teamId == card.teamId then
-		if text == ls.text then card.localSaved = nil else return ls.text end   -- fold pending: trust what we sent
+		if text == ls.text or LostLww(ls, info and info.motd) then card.localSaved = nil
+		else return ls.text end   -- fold pending: trust what we sent
 	end
 	return text
 end
@@ -234,7 +249,7 @@ local function MotdClear(card)
 	if not card.armed then Arm(card); return end
 	Disarm(card)
 	DoSave(card, { motd = "" }, function(c)
-		c.localSaved = { teamId = c.teamId, text = "" }
+		c.localSaved = { teamId = c.teamId, text = "", base = c.baseKey }
 		c.saved = ""
 		c.filling = true; c.Edit:SetText(""); c.filling = false
 		c.draft = nil
@@ -246,7 +261,7 @@ local function MotdSave(card)
 	Disarm(card)
 	local text = Sanitize(card.Edit:GetText() or "", TeamInfo.C.MOTD_CHARS, TeamInfo.C.MOTD_BYTES)
 	DoSave(card, { motd = text }, function(c)
-		c.localSaved = { teamId = c.teamId, text = text }
+		c.localSaved = { teamId = c.teamId, text = text, base = c.baseKey }
 		c.saved = text
 		c.filling = true; c.Edit:SetText(text); c.filling = false
 		c.draft = nil
@@ -266,16 +281,22 @@ function Cards.BuildMotdCard(pane)
 	eb:SetAutoFocus(false)
 	eb:SetSize(CARD_W - 2 * W.PAD, 58)
 	eb:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -4)
-	eb:SetMaxLetters(TeamInfo.C.MOTD_CHARS)
-	if eb.SetTextInsets then eb:SetTextInsets(5, 5, 4, 4) end
+	eb:SetMaxLetters(1023)   -- generous editor limit: an over-length paste reaches Sanitize, which cuts and flags it (R1-F2)
 	W.StyleEditBox(eb, { keepSize = true, placeholder = Lk("CTEAM_MOTD_PH", "Write a message for your team (up to 255 characters).") })
+	if eb.SetTextInsets then eb:SetTextInsets(5, 5, 4, 4) end   -- after the kit, which resets them to (5,5,0,0) (R1-F3)
+	local ph = eb.cdkpPlaceholder
+	if ph then
+		ph:ClearAllPoints()
+		ph:SetPoint("TOPLEFT", eb, "TOPLEFT", 5, -4)
+		ph:SetPoint("TOPRIGHT", eb, "TOPRIGHT", -5, -4)
+	end
 	eb:SetScript("OnEnterPressed", function() end)               -- single paragraph: the key is consumed
 	eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 	eb:SetScript("OnTextChanged", function(self, user)
 		if card.filling then return end
 		if user then
 			local text = self:GetText() or ""
-			if NeedsClean(text, TeamInfo.C.MOTD_BYTES) then
+			if NeedsClean(text, TeamInfo.C.MOTD_BYTES, TeamInfo.C.MOTD_CHARS) then
 				local clean, flags = Sanitize(text, TeamInfo.C.MOTD_CHARS, TeamInfo.C.MOTD_BYTES)
 				card.filling = true
 				self:SetText(clean)
@@ -322,6 +343,7 @@ function Cards.FillMotd(card, teamId, team, editable)
 	local info = TeamInfo.Get(team)
 	local stamp = info.motd
 	local savedRaw = stamp and stamp.text or ""
+	card.baseKey = StampKey(stamp)
 	card.saved = MotdSaved(card, info)
 	local setBy = savedRaw ~= "" and TeamInfo.SetByText(stamp) or nil
 
@@ -372,7 +394,7 @@ local function SchedSaved(card, info)
 	local slots, note = sch and sch.slots or {}, sch and sch.note or ""
 	local ls = card.localSaved
 	if ls and ls.teamId == card.teamId then
-		if SchedSig(slots, note) == SchedSig(ls.slots, ls.note) then card.localSaved = nil
+		if SchedSig(slots, note) == SchedSig(ls.slots, ls.note) or LostLww(ls, sch) then card.localSaved = nil
 		else return ls.slots, ls.note end
 	end
 	return slots, note
@@ -490,7 +512,7 @@ local function SchedClear(card)
 	if not card.armed then Arm(card); return end
 	Disarm(card)
 	DoSave(card, { sched = {}, note = "" }, function(c)
-		c.localSaved = { teamId = c.teamId, slots = {}, note = "" }
+		c.localSaved = { teamId = c.teamId, slots = {}, note = "", base = c.baseKey }
 		c.savedSlots, c.savedNote = {}, ""
 		LoadRows(c, {}, "")
 		c.draft = nil
@@ -504,7 +526,7 @@ local function SchedSave(card)
 	Disarm(card)
 	local note = Sanitize(card.Note:GetText() or "", TeamInfo.C.NOTE_CHARS, TeamInfo.C.NOTE_BYTES)
 	DoSave(card, { sched = slots, note = note }, function(c)
-		c.localSaved = { teamId = c.teamId, slots = slots, note = note }
+		c.localSaved = { teamId = c.teamId, slots = slots, note = note, base = c.baseKey }
 		c.savedSlots, c.savedNote = slots, note
 		LoadRows(c, slots, note)
 		c.draft = nil
@@ -519,7 +541,7 @@ local function LiveBox(card, eb, chars, bytes)
 		if card.filling then return end
 		if user then
 			local text = self:GetText() or ""
-			if NeedsClean(text, bytes) then
+			if NeedsClean(text, bytes, chars) then
 				local clean, flags = Sanitize(text, chars, bytes)
 				card.filling = true
 				self:SetText(clean)
@@ -574,7 +596,7 @@ local function BuildSlotRow(card, n)
 		local eb = CreateFrame("EditBox", nil, body)
 		eb:SetAutoFocus(false)
 		At(w, x, eb)
-		eb:SetMaxLetters(maxLetters)
+		eb:SetMaxLetters(maxLetters > 5 and 128 or maxLetters)   -- Label gets a generous limit; Start / Length stay 5
 		W.StyleEditBox(eb, { placeholder = placeholder, align = align })
 		HookInvalid(eb)
 		return eb
@@ -646,7 +668,7 @@ function Cards.BuildScheduleCard(pane)
 	note:SetAutoFocus(false)
 	note:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -104)
 	note:SetSize(CARD_W - 2 * W.PAD - 70, 22)
-	note:SetMaxLetters(TeamInfo.C.NOTE_CHARS)
+	note:SetMaxLetters(512)
 	W.StyleEditBox(note, { placeholder = Lk("CTEAM_SCHED_NOTE_PH", "Optional note (up to 120 characters)") })
 	LiveBox(card, note, TeamInfo.C.NOTE_CHARS, TeamInfo.C.NOTE_BYTES)
 	card.Note = note
@@ -688,6 +710,7 @@ function Cards.FillSchedule(card, teamId, team, editable)
 	card.editable = editable and true or false
 	local info = TeamInfo.Get(team)
 	local stamp = info.sched
+	card.baseKey = StampKey(stamp)
 	card.savedSlots, card.savedNote = SchedSaved(card, info)
 	local servertime = Lk("CTEAM_SERVERTIME", "server time")
 

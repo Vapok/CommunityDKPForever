@@ -3,6 +3,21 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.2.4] - 2026-12-12
+
+Version 1.2.4 fixes two problems. Guild Mode loot with **Log Bids** turned on now reaches other officers and guild members reliably, and returning from v2.0.0 no longer locks every Community Team. Only the teams that need it stay read-only. Your saved data carries over as it is.
+
+### Fixed
+
+- **Guild loot syncs with Log Bids on.** In Guild Mode, when a Static or Zero-Sum mode is set with **Log Bids** turned on, awarding, deleting, or reassigning loot now syncs reliably to other officers and guild members. This includes the bid list shown in Loot History tooltips. The fix applies to new awards from this version on, so older rows are not re-sent.
+- **Read-only protection is per team.** Returning from v2.0.0 to this version no longer locks all of your Community Teams. Only teams that v2.0.0 upgraded, or that contain data from a newer version this addon doesn't recognize, are read-only. Untouched teams in the same profile stay fully writable and keep syncing. Read-only teams remain browsable (roster, history, loot), show a banner explaining why, carry a `read-only` tag and tooltip in the team picker, and have their editing controls disabled. Their saved data is not changed. Guild Mode is unaffected.
+
+### Upgrade and Mixed-Version Notes
+
+- Guildmates on v1.2.1 through v1.2.3 still receive the loot entry and apply DKP costs normally, without errors.
+
+---
+
 ## [v1.2.3] - 2026-12-11
 
 Version 1.2.3 makes Community Team membership easy to read. Every roster row now shows whether the player has actually joined the team, so you can tell a roster-only player from a member. Officers can invite roster players to the team straight from the roster, and the raid invite options in the DKP table no longer error on this client. Your saved data carries over as it is.

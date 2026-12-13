@@ -64,7 +64,8 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp066_roster_membership.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp069_ms_os.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp070_storebids_sync.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp071_schema_defer.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp071_schema_defer.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp072_team_info.lua"
   ],
-  "lua51_suites": ["test_cdkp070_storebids_sync", "test_cdkp071_schema_defer"]
+  "lua51_suites": ["test_cdkp070_storebids_sync", "test_cdkp071_schema_defer", "test_cdkp072_team_info"]
 }

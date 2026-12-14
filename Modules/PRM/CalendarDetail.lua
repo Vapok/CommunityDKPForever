@@ -307,7 +307,7 @@ local function BuildFooter(p)
 	b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
 	b:HookScript("OnClick", function() Safe(Detail.OnCTAClick, Detail) end)
 	b:HookScript("OnEnter", function(self) Safe(Detail.OnCTAEnter, Detail, self) end)
-	b:HookScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+	b:HookScript("OnLeave", function() Safe(Detail.OnCTALeave, Detail) end)
 	f.cta = b
 	f:Hide()
 	return f
@@ -359,21 +359,29 @@ end
 ------------------------------------------------
 -- §3.5 Escape / combat regen (HookScript only; zero keyboard calls while in combat)
 ------------------------------------------------
-function Detail.WirePanel(p)
-	p:HookScript("OnKeyDown", function(self, key)
-		if InCombat() then return end
-		if key == "ESCAPE" then
-			self:SetPropagateKeyboardInput(false)
-			Safe(Detail.Close, Detail, "escape")
-		else
-			self:SetPropagateKeyboardInput(true)
-		end
-	end)
-	p:HookScript("OnShow", function(self)
-		if InCombat() then return end
+function Detail:OnCTALeave()
+	if GameTooltip then GameTooltip:Hide() end
+end
+
+function Detail.OnPanelKeyDown(self, key)
+	if InCombat() then return end
+	if key == "ESCAPE" then
+		self:SetPropagateKeyboardInput(false)
+		Safe(Detail.Close, Detail, "escape")
+	else
 		self:SetPropagateKeyboardInput(true)
-		self:EnableKeyboard(true)
-	end)
+	end
+end
+
+function Detail.OnPanelShow(self)
+	if InCombat() then return end
+	self:SetPropagateKeyboardInput(true)
+	self:EnableKeyboard(true)
+end
+
+function Detail.WirePanel(p)
+	p:HookScript("OnKeyDown", function(self, key) Safe(Detail.OnPanelKeyDown, self, key) end)
+	p:HookScript("OnShow", function(self) Safe(Detail.OnPanelShow, self) end)
 	if not Detail.eventFrame then
 		local ef = CreateFrame("Frame")
 		ef:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -859,7 +867,9 @@ local function NewSel(chip)
 	local tile = chip.tile
 	local dk = chip.dateKey
 	if not (tile and tile.cdkpWday and type(dk) == "number" and dk > 0) then return nil end
-	return { dateKey = dk, wday = tile.cdkpWday, ym = floor(dk / 100), y = floor(dk / 10000),
+	local ym = tile.cdkpYM0   -- F1: displayed month (adjacent-month tiles keep the grid's month)
+	if type(ym) ~= "number" then ym = floor(dk / 100) end
+	return { dateKey = dk, wday = tile.cdkpWday, ym = ym, y = floor(dk / 10000),
 		m = floor(dk / 100) % 100, d = dk % 100 }
 end
 
@@ -948,6 +958,13 @@ local function CloseFor(reason)
 	return function() Safe(Detail.Close, Detail, reason) end
 end
 
+function Detail:OnTeamUI(teamId)
+	local s = self.sel
+	if s and self.panel and self.panel:IsShown() and s.source == "teams" and s.teamId == teamId then
+		Safe(Detail.Render, self)
+	end
+end
+
 function Detail:OnInstall()
 	for _, list in ipairs({ VIEW, EDIT }) do
 		for _, name in ipairs(list) do
@@ -968,12 +985,7 @@ function Detail:OnInstall()
 	end
 	if PRM and PRM.RefreshTeamUI and not hooked[PRM] then
 		hooked[PRM] = true
-		hooksecurefunc(PRM, "RefreshTeamUI", function(_, teamId)
-			local s = Detail.sel
-			if s and Detail.panel and Detail.panel:IsShown() and s.source == "teams" and s.teamId == teamId then
-				Safe(Detail.Render, Detail)
-			end
-		end)
+		hooksecurefunc(PRM, "RefreshTeamUI", function(_, teamId) Safe(Detail.OnTeamUI, Detail, teamId) end)
 	end
 end
 

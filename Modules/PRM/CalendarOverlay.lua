@@ -23,6 +23,7 @@ local MAX_CHIPS = 2
 local DIM_ALPHA = 0.55
 
 local installed = false
+local detailEnsured = false   -- N1: file-local (no extra field on Blizzard's day buttons)
 Overlay.broken = false
 Overlay.pending = false
 local byDay = {}            -- last Collect() result: byDay[1..7] = sorted entry lists
@@ -245,6 +246,11 @@ local function EnsureRegenWatcher()
 	end
 	eventFrame = CreateFrame("Frame")
 	eventFrame:HookScript("OnEvent", function(self, event)
+		Safe(Overlay.OnWatcherEvent, self, event)
+	end)
+	eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+end
+function Overlay.OnWatcherEvent(self, event)
 		if event == "PLAYER_REGEN_ENABLED" then
 			self:UnregisterEvent("PLAYER_REGEN_ENABLED")
 			if Overlay.pending then
@@ -259,8 +265,6 @@ local function EnsureRegenWatcher()
 				if installed then self:UnregisterEvent("ADDON_LOADED") end
 			end
 		end
-	end)
-	eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 end
 
 local function HideChips(b)
@@ -467,11 +471,16 @@ function Overlay.Paint()
 	Overlay.Collect()
 	local now = ServerNow()
 	local monthCache = {}
+	local m0 = C_Calendar.GetMonthInfo(0) or false
+	monthCache[0] = m0
+	local ym0
+	if m0 and GoodNumber(m0.year) and GoodNumber(m0.month) then ym0 = m0.year * 100 + m0.month end
 	local hex = Hex()
 	local combat = InCombatLockdown and InCombatLockdown()
 	for i = 1, NUM_TILES do
 		local b = _G["CalendarDayButton" .. i]
 		if b then
+			b.cdkpYM0 = ym0   -- F1: displayed month, stamped before OnPaint
 			local day, off = b.day, b.monthOffset
 			local list
 			if GoodNumber(day) and GoodNumber(off) then
@@ -534,9 +543,9 @@ function Overlay.Paint()
 							c:Hide()
 						end
 					end
-					if not b.cdkpDetailEnsured then
+					if not detailEnsured then
 						local D = Detail()
-						if D and D.Ensure then b.cdkpDetailEnsured = true; Safe(D.Ensure, D) end
+						if D and D.Ensure then detailEnsured = true; Safe(D.Ensure, D) end
 					end
 				end
 			else
@@ -552,11 +561,7 @@ function Overlay.Paint()
 	end
 	local D = Detail()
 	if D and D.OnPaint then
-		local m0 = monthCache[0]
-		if m0 == nil then m0 = C_Calendar.GetMonthInfo(0) or false end
-		if m0 and GoodNumber(m0.year) and GoodNumber(m0.month) then
-			Safe(D.OnPaint, D, m0.year * 100 + m0.month)
-		end
+		if ym0 then Safe(D.OnPaint, D, ym0) end
 	end
 	Overlay.PaintSelection()
 end

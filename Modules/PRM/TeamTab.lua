@@ -833,6 +833,10 @@ local function Stack(pane, cards)
 	return max(0, y - W.GUT)
 end
 
+-- AD-78 §3.1: pure exports for the Calendar detail panel (no behaviour change).
+TeamTab.Authority = Authority
+TeamTab.RoleWord = RoleWord
+
 -- "manage" (Creator, Co-Leader: info.edit) or "overview" (Master Looter, Raider, archived; AD-76 §4.1).
 function TeamTab.ViewMode(ctx)
 	return CommDKP:CanManage("info.edit", nil, ctx) and "manage" or "overview"

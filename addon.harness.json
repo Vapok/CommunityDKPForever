@@ -67,7 +67,8 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp071_schema_defer.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp072_team_info.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp072_calendar.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp073_guild_schedule.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp073_guild_schedule.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp075_calendar_detail.lua"
   ],
-  "lua51_suites": ["test_cdkp070_storebids_sync", "test_cdkp071_schema_defer", "test_cdkp072_team_info", "test_cdkp072_calendar", "test_cdkp073_guild_schedule"]
+  "lua51_suites": ["test_cdkp070_storebids_sync", "test_cdkp071_schema_defer", "test_cdkp072_team_info", "test_cdkp072_calendar", "test_cdkp073_guild_schedule", "test_cdkp075_calendar_detail"]
 }

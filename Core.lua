@@ -2491,6 +2491,14 @@ local function IsSecretValue(v)
 	return issecretvalue ~= nil and v ~= nil and issecretvalue(v) and true or false
 end
 
+-- Live zone name for an unlisted raid / party encounter; every source is Secret-checked (AD-82 §3.4).
+local function InstanceZone(instanceType)
+	local zone = GetRealZoneText()
+	if IsSecretValue(zone) or not zone or zone == "" then zone = (GetInstanceInfo()) end
+	if IsSecretValue(zone) or not zone or zone == "" then zone = (instanceType == "raid") and "Forever Raid" or "Forever Dungeon" end
+	return zone
+end
+
 -- Static positional ID (ONYXIA, WORLD) -> zone, boss.
 local function StaticByID(id)
 	if id == nil then return nil end
@@ -2578,9 +2586,7 @@ function CommDKP:ResolveOrRegisterEncounter(encounterID, encounterName)
 	if not hasName or not nid or not core.DB then return nil end
 	local _, instanceType = IsInInstance()
 	if instanceType == "raid" or instanceType == "party" then		-- AD-51 D-51.9: 5-man dungeons too
-		zone = GetRealZoneText()
-		if IsSecretValue(zone) or not zone or zone == "" then zone = (GetInstanceInfo()) end
-		if IsSecretValue(zone) or not zone or zone == "" then zone = (instanceType == "raid") and "Forever Raid" or "Forever Dungeon" end
+		zone = InstanceZone(instanceType)
 	elseif instanceType == nil or instanceType == "none" then
 		zone = core.ZoneList[core.RaidZoneIndex.WORLD]				-- new outdoor (world) boss
 	else
@@ -2766,6 +2772,172 @@ end
 
 function CommDKP:HideButtonGlow(button)
 	if button and button.cdkpGlow then button.cdkpGlow:Hide() end
+end
+
+-------------------------------------
+-- AD-82 (CDKP-079): one boss-kill pipeline for BOSS_KILL and ENCOUNTER_END.
+-- Session memory only (never saved). File scope here stays side-effect free.
+-------------------------------------
+local BK = { WINDOW = 300, NOTICE_DELAY = 5, PAIR_GAP = 5, CAP = 16 }
+CommDKP.BossKill = BK
+local bkRecs = {}				-- { src = "B"|"E", t, id, name, boss, used }
+local bkNotice = nil			-- { t } pending BR-79.9 notice
+local bkLastAward = nil			-- GetTime() of the last kill that reached the award branch with a zone
+
+local function Now() return (type(GetTime) == "function" and GetTime()) or 0 end
+
+-- Readable non-empty string, else nil. The Secret check always runs first.
+local function ReadName(v)
+	if IsSecretValue(v) then return nil end
+	if type(v) == "string" and v ~= "" then return v end
+	return nil
+end
+
+-- AD-82 §3.4: returns zone, bossName, isNew; or nil. id and name are readable or nil.
+local function Resolve(id, name, instType)
+	local zone, bossName, _, isNew
+	if id ~= nil and name ~= nil then
+		zone, bossName, _, isNew = CommDKP:ResolveOrRegisterEncounter(id, name)
+	elseif id ~= nil then
+		zone, bossName = CommDKP:ResolveEncounter(id)				-- pure: static or stored custom ID, no writes
+		isNew = false
+	elseif name ~= nil then
+		zone, bossName, _, isNew = CommDKP:ResolveOrRegisterEncounter(nil, name)	-- static name only, no writes
+	end
+	if zone then return zone, bossName, isNew end
+	if name and (instType == "raid" or instType == "party") then		-- BR-79.8 fallback, never stored
+		return InstanceZone(instType), name, false
+	end
+	return nil
+end
+
+local function Prune(now)
+	for i = #bkRecs, 1, -1 do
+		if now - bkRecs[i].t > BK.WINDOW then table.remove(bkRecs, i) end
+	end
+end
+
+-- Newest unused record of the OTHER event type that describes the same kill (AD-82 §5.2).
+local function FindPair(src, id, name, now)
+	for i = #bkRecs, 1, -1 do
+		local r = bkRecs[i]
+		if now - r.t <= BK.WINDOW and not r.used and r.src ~= src then
+			if (id ~= nil and r.id == id) or (name ~= nil and (r.name == name or r.boss == name)) then return r end
+		end
+	end
+	return nil
+end
+
+local function Remember(src, id, name, bossName, now)
+	bkRecs[#bkRecs + 1] = { src = src, t = now, id = id, name = name, boss = bossName, used = false }
+	while #bkRecs > BK.CAP do table.remove(bkRecs, 1) end
+end
+
+-- AD-82 §6 (BR-79.9): deferred, one-shot, local chat line only.
+local function NoticeDue()
+	local n = bkNotice; bkNotice = nil
+	if not n then return end
+	if bkLastAward and bkLastAward >= n.t - BK.PAIR_GAP then return end		-- a readable event of this kill already awarded
+	if not (core.DB and core.DB.modes.AutoAward and core.RaidInProgress) then return end
+	if not CommDKP:CheckRaidLeader() then return end
+	CommDKP:Print(L["BOSSKILLUNREADABLE"])
+end
+
+local function ArmNotice(now)
+	if bkNotice then return end												-- one line per kill (both events unreadable -> one line)
+	if bkLastAward and now - bkLastAward <= BK.PAIR_GAP then return end		-- readable event came first
+	if not (C_Timer and C_Timer.After) then return end
+	bkNotice = { t = now }
+	C_Timer.After(BK.NOTICE_DELAY, NoticeDue)
+end
+
+local function ProcessKill(src, id, name)
+	local inRaid, inGroup = IsInRaid(), IsInGroup()
+	local _, instType = IsInInstance()
+	if inGroup and name and CommDKP.RecordKilledNPC then CommDKP:RecordKilledNPC(name) end	-- AC-1 / D-51.11, idempotent
+	if instType == "scenario" or instType == "pvp" or instType == "arena" then return end		-- BR-79.7 / D-82.2
+	CommDKP:CheckOfficer()
+	local now = Now()
+	local dungeon = (instType == "party")
+	local canNotice = (not dungeon) and instType == "raid" and core.IsOfficer and inRaid
+		and core.DB.modes.AutoAward and core.RaidInProgress
+	if id == nil and name == nil then											-- unusable: no state written (BR-79.3)
+		if canNotice then ArmNotice(now) end
+		return
+	end
+	Prune(now)
+	local pair = FindPair(src, id, name, now)									-- §5 pre-check on raw keys
+	if pair then pair.used = true; return end
+	local discover = instType == "raid" or dungeon or ((instType == nil or instType == "none") and inRaid)
+	local zone, bossName, isNew
+	if discover or (core.IsOfficer and inRaid) then							-- v1.2.4 call condition, unchanged
+		zone, bossName, isNew = Resolve(id, name, instType)
+	end
+	if bossName and bossName ~= name then										-- §5 post-check on the resolved name
+		pair = FindPair(src, nil, bossName, now)
+		if pair then pair.used = true; return end
+	end
+	local idTxt = (id ~= nil) and tostring(id) or "?"							-- id is readable here by construction
+	if dungeon then
+		Remember(src, id, name, bossName, now)
+		-- 5-man: context only, never Standby / AutoAward (even with a raid group inside the party instance)
+		if zone and core.IsOfficer then
+			if isNew then CommDKP:Print("Discovered new WoW Forever dungeon encounter: "..zone.." - "..bossName.." (ID: "..idTxt..")") end
+			CommDKP:ApplyBossContext(zone, bossName)
+		end
+	elseif core.IsOfficer and inRaid then
+		if zone then
+			Remember(src, id, name, bossName, now)								-- BEFORE side effects: an error below can never cause a 2nd award
+			bkLastAward = now
+			if isNew then CommDKP:Print("Discovered new WoW Forever raid encounter: "..zone.." - "..bossName.." (ID: "..idTxt..")") end
+			CommDKP:ApplyBossContext(zone, bossName)
+			if core.DB.modes.StandbyOptIn and core.RaidInProgress then
+				CommDKP_Standby_Announce(name or bossName)
+			end
+			if core.DB.modes.AutoAward and core.RaidInProgress then
+				if not core.DB.modes.StandbyOptIn and core.DB.DKPBonus.IncStandby then
+					CommDKP:AutoAward(3, core.DB.DKPBonus.BossKillBonus, core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss)
+				else
+					CommDKP:AutoAward(1, core.DB.DKPBonus.BossKillBonus, core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss)
+				end
+			end
+		else																	-- not remembered: the other event may still resolve it
+			if name then
+				CommDKP:Print("Event ID: "..idTxt.." - > "..name.." Killed. Please report this Event ID at https://github.com/Vapok/CommunityDKPForever/issues to update raid event handlers.")
+			elseif canNotice then
+				ArmNotice(now)															-- readable ID, no readable boss name (BR-79.9)
+			end
+		end
+	elseif inRaid then
+		Remember(src, id, name, bossName, now)
+		if name then core.DB.bossargs.LastKilledBoss = name end
+	else
+		Remember(src, id, name, bossName, now)
+	end
+end
+
+-- BOSS_KILL(encounterID, encounterName); ENCOUNTER_END(encounterID, encounterName, difficultyID, groupSize, success).
+function CommDKP:OnBossKillEvent(event, a1, a2, a3, a4, a5)
+	if not (core.DB and core.DB.modes and core.DB.bossargs) then return end
+	if event == "ENCOUNTER_END" then
+		if IsSecretValue(a5) or a5 ~= 1 then return end		-- AD-82 §3.2: wipe / unknown result: no effect, no state
+	elseif event ~= "BOSS_KILL" then
+		return
+	end
+	-- a3 (difficultyID) and a4 (groupSize) are never read: IsInInstance() decides dungeon vs raid (AD-51).
+	local id = nil
+	if not IsSecretValue(a1) and a1 ~= nil then id = a1 end	-- raw readable ID (number expected; passed through unchanged)
+	local name = ReadName(a2)								-- readable non-empty string, else nil
+	return ProcessKill(event == "BOSS_KILL" and "B" or "E", id, name)
+end
+
+-- Test seams (no production caller).
+function CommDKP:BossKill_Reset()
+	bkRecs, bkNotice, bkLastAward = {}, nil, nil
+end
+
+function CommDKP:BossKill_RecordCount()
+	return #bkRecs
 end
 
 function CommDKP:TableStrFind(tar, val, field, limit)             -- same function as above, but searches values that contain the searched string rather than exact string matches

@@ -11,11 +11,6 @@ local function IsSecret(v)
 	return issecretvalue ~= nil and v ~= nil and issecretvalue(v) and true or false
 end
 
--- AD-51 (CDKP-048): the body moved to Modules/LootSource.lua (CommDKP:RecordKilledNPC); local name kept for call sites.
-local function RecordKilledNPC(name)
-	if CommDKP.RecordKilledNPC then CommDKP:RecordKilledNPC(name) end
-end
-
 -- Chat events whose text/sender may arrive as Secret Values during restricted encounter contexts.
 local SECRET_CHAT_EVENTS = { CHAT_MSG_WHISPER = true, CHAT_MSG_RAID = true, CHAT_MSG_RAID_LEADER = true, CHAT_MSG_GUILD = true }
 local lastSecretNotice = 0
@@ -447,55 +442,7 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 	if event == "TRAIT_CONFIG_UPDATED" then		-- AD-19.2 (012g): debounced live spec/role refresh (BR-12.14.6)
 		if core.Initialized then CommDKP:QueueTalentRefresh() end
 	elseif event == "BOSS_KILL" then
-		if IsSecret(arg1) or IsSecret((...)) then return end	-- AD-11.5: never index/store/print Secret Values
-		local boss_name = ...
-		local inRaid, inGroup = IsInRaid(), IsInGroup()
-		local _, instType = IsInInstance()
-		local dungeon = (instType == "party")
-		if inGroup then
-			RecordKilledNPC(boss_name)			-- AC-1: LastKilledNPC holds the boss name (AD-51 D-51.11: was IsInRaid)
-		end
-		CommDKP:CheckOfficer()
-		-- AD-51 D-51.10: discovery is local menu data for every client in a raid/party instance (outdoors: raid only)
-		local discover = instType == "raid" or dungeon or ((instType == nil or instType == "none") and inRaid)
-		local zone, bossName, source, isNew
-		-- `or (core.IsOfficer and inRaid)` keeps the old call condition exactly (static ID/name/range hits in any instance type)
-		if discover or (core.IsOfficer and inRaid) then
-			-- AD-11.5: static IDs, known world bosses by name, and discovered Forever encounters
-			zone, bossName, source, isNew = CommDKP:ResolveOrRegisterEncounter(arg1, boss_name)
-		end
-		if dungeon then
-			-- 5-man: context only, never Standby / AutoAward (even with a raid group inside the party instance)
-			if zone and core.IsOfficer then
-				if isNew then
-					CommDKP:Print("Discovered new WoW Forever dungeon encounter: "..zone.." - "..bossName.." (ID: "..tostring(arg1)..")")
-				end
-				CommDKP:ApplyBossContext(zone, bossName)
-			end
-		elseif core.IsOfficer and inRaid then
-			if zone then
-				if isNew then
-					CommDKP:Print("Discovered new WoW Forever raid encounter: "..zone.." - "..bossName.." (ID: "..tostring(arg1)..")")
-				end
-				CommDKP:ApplyBossContext(zone, bossName)		-- works with or without ConfigTab2
-
-				if core.DB.modes.StandbyOptIn and core.RaidInProgress then
-					CommDKP_Standby_Announce(boss_name)
-				end
-
-				if core.DB.modes.AutoAward and core.RaidInProgress then
-					if not core.DB.modes.StandbyOptIn and core.DB.DKPBonus.IncStandby then
-						CommDKP:AutoAward(3, core.DB.DKPBonus.BossKillBonus, core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss)
-					else
-						CommDKP:AutoAward(1, core.DB.DKPBonus.BossKillBonus, core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss)
-					end
-				end
-			else
-				CommDKP:Print("Event ID: "..tostring(arg1).." - > "..tostring(boss_name).." Killed. Please report this Event ID at https://github.com/Vapok/CommunityDKPForever/issues to update raid event handlers.")
-			end
-		elseif inRaid then
-			core.DB.bossargs.LastKilledBoss = boss_name
-		end
+		CommDKP:OnBossKillEvent("BOSS_KILL", arg1, ...)		-- AD-82: shared pipeline (Core.lua)
 	elseif event == "ENCOUNTER_START" then
 		core.InEncounter = true
 		if core.DB.defaults.AutoLog and IsInRaid() then
@@ -507,10 +454,7 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 	elseif event == "ENCOUNTER_END" then
 		-- args: encounterID, encounterName, difficultyID, groupSize, success
 		core.InEncounter = false
-		local _, encounterName, _, _, success = arg1, ...
-		if success == 1 and IsInGroup() then
-			RecordKilledNPC(encounterName)
-		end
+		CommDKP:OnBossKillEvent("ENCOUNTER_END", arg1, ...)	-- AD-82: the pipeline gates on success
 	elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then   		-- logs 15 recent zones entered while in a raid party
 		-- A zone change can skip ENCOUNTER_END (disconnect, release); resync the encounter flag.
 		core.InEncounter = (type(IsEncounterInProgress) == "function" and IsEncounterInProgress()) and true or false

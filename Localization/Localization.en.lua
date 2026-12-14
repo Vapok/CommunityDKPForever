@@ -836,6 +836,7 @@ core.L = {
   -- CDKP-003/004 (AD-1, AD-3)
   BIDDINGLOCKED = "Bidding is unavailable during an active encounter.",
   CHATLOCKED = "Announcement suppressed during encounter.",
+  BOSSKILLUNREADABLE = "A boss kill was detected, but the boss name could not be read. No boss kill bonus was awarded: award it with Manual Adjustment.",
 
   -- CDKP-006 (AD-5.5)
   OPENDKPWINDOW = "Open CommunityDKP Window",

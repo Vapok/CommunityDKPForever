@@ -145,13 +145,28 @@ local function GuildClose(bossName)
 	end
 end
 
+local guildOptIn;	-- record of the open Guild opt-in announcement; session memory only
+
+-- AD-82 §7 (BR-79.10): the Guild line is dropped while chat is locked at encounter end, so wait for it to open.
+local function GuildAnnounceWhenOpen(record, msg, retries)
+	if guildOptIn ~= record then return end				-- superseded by a newer boss kill
+	if not CommDKP:CheckRaidLeader() then return end	-- only raid leader announces
+	if not CommDKP:IsMessagingRestricted() then
+		CommDKP:SendGuildChat(msg, CommDKP.PRM.GM_CTX)
+	elseif retries < ANNOUNCE_RETRIES then
+		C_Timer.After(1, function() CommDKP.PRM:RunGM(GuildAnnounceWhenOpen, record, msg, retries + 1) end)
+	else
+		CommDKP:Print(L["CHATLOCKED"])
+	end
+end
+
 function CommDKP_Standby_Announce(bossName)
 	if InTeamContext() then return TeamAnnounce(bossName) end
 	core.StandbyActive = true; -- activates opt in
 	table.wipe(CommDKP:GetTable(CommDKP_Standby, true));
-	if CommDKP:CheckRaidLeader() then
-		CommDKP:SendGuildChat(bossName..L["STANDBYOPTINBEGIN"], CommDKP.PRM.GM_CTX) -- only raid leader announces
-	end
+	local record = {}
+	guildOptIn = record
+	GuildAnnounceWhenOpen(record, bossName..L["STANDBYOPTINBEGIN"], 0)
 	C_Timer.After(120, function() CommDKP.PRM:RunGM(GuildClose, bossName) end)
 end
 

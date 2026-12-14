@@ -266,7 +266,7 @@ function LS:OnEvent(event, a1, a2, a5)
 	elseif event == "BOSS_KILL" then
 		LS:NoteEncounter(a2)
 	elseif event == "ENCOUNTER_END" then
-		if a5 == 1 then LS:NoteEncounter(a2) end
+		if not IsSecret(a5) and a5 == 1 then LS:NoteEncounter(a2) end
 	elseif event == "LOOT_CLOSED" then
 		LS:Reset()
 	end

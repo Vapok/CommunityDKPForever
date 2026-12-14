@@ -157,3 +157,55 @@ end
 if hooksecurefunc and PRM and PRM.TeamTab and type(PRM.TeamTab.Apply) == "function" then
 	hooksecurefunc(PRM.TeamTab, "Apply", Safe(function() GT:Apply() end))
 end
+
+------------------------------------------------
+-- Calendar detail handlers (AD-78 §3.1): no community / officers / motd for Guild teams
+------------------------------------------------
+GT.CalendarHandlers = {
+	describe = function(id)
+		local TI = GS and GS.TeamInfo
+		if not (TI and type(id) == "string") then return nil end
+		local s = TI.Get(id:sub(3)).sched
+		local out = {}
+		if type(s) == "table" then
+			out.note = s.note
+			if type(s.a) == "string" and s.a ~= "" then out.stamp = s end
+		end
+		return out
+	end,
+	navState = function(id)
+		local TI = GS and GS.TeamInfo
+		local idx = type(id) == "string" and id:sub(3) or ""
+		local GState = PRM and PRM.GuildState
+		if not (IsInGuild and IsInGuild()) or (GState and GState:IsGuildLocked()) then return "noguild", "overview" end
+		local found = false
+		for _, row in ipairs(TI and TI.Teams() or {}) do
+			if row.idx == idx then found = true; break end
+		end
+		if not found then return "noguild", "overview" end
+		local D = PRM.CalendarDetail
+		local ws = D and D.WindowState and D.WindowState()
+		if ws then return ws, "overview" end
+		if PRM:IsContextLocked() and (PRM.uiMode ~= "GM" or tostring(CommDKP:GetCurrentTeamIndex()) ~= idx) then
+			return "locked", "overview"
+		end
+		return "ok", "overview"
+	end,
+	open = function(id)
+		local state = GT.CalendarHandlers.navState(id)
+		if state ~= "ok" then return false, state end
+		local idx = id:sub(3)
+		if PRM.uiMode ~= "GM" then
+			local ok, why = CommDKP:SetUIMode("GM", { persist = true })
+			if not ok and why ~= "same" then return false, why end
+		end
+		-- SetCurrentTeam stores tostring(index); team keys are strings, so the string idx is passed as is.
+		if tostring(CommDKP:GetCurrentTeamIndex()) ~= idx then CommDKP:SetCurrentTeam(idx) end
+		local D = PRM.CalendarDetail
+		if not (D and D.OpenMainOnTab8) then return false, "loading" end
+		return D.OpenMainOnTab8()
+	end,
+}
+
+local CO = PRM and PRM.CalendarOverlay
+if CO and CO.RegisterHandlers then CO.RegisterHandlers("guild", GT.CalendarHandlers) end

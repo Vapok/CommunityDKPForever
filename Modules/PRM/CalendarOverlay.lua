@@ -174,6 +174,65 @@ function Overlay.DayList(wday) return byDay[wday] end
 -- nil-safe lookup: CalendarDetail.lua is optional at runtime
 local function Detail() return PRM.CalendarDetail end
 
+-- AD-78 §3.1 Community handlers (PRM-only references).
+local function CommunitySwitchNeeded(id)
+	local ctx = PRM:GetActiveContext()
+	return not (PRM.uiMode == "PRM" and type(ctx) == "table" and ctx.teamId == id)
+end
+
+local function CommunityNavState(id)
+	local Store = PRM.Store
+	local key = Store and Store:GetMyCharKey()
+	local entry = key and Store:GetCharEntry(key)
+	local m = entry and type(entry.member) == "table" and entry.member[id]
+	local team = Store and Store:GetTeam(id)
+	if not (type(m) == "table" and m.state == "active" and team and type(team.meta) == "table"
+		and team.meta.state == "active") or Store:IsArchivedFor(key, id) then
+		return "archived"
+	end
+	local D = Detail()
+	local ws = D and D.WindowState and D.WindowState()
+	local view = PRM.TeamTab and PRM.TeamTab.ViewMode(PRM:TeamContext(id)) or "overview"
+	if ws then return ws, view end
+	if PRM:IsContextLocked() and CommunitySwitchNeeded(id) then return "locked", view end
+	return "ok", view
+end
+
+local function CommunityDescribe(id)
+	local Store, TeamInfo = PRM.Store, TI()
+	local team = Store and Store:GetTeam(id)
+	if not (team and TeamInfo) then return nil end
+	local sched = TeamInfo.Get(team).sched
+	local out = { community = true }
+	if type(sched) == "table" then
+		out.note = sched.note
+		if type(sched.a) == "string" and sched.a ~= "" then out.stamp = sched end
+	end
+	local TT, W = PRM.TeamTab, CommDKP.Widgets
+	if TT and TT.Authority and type(team.roles) == "table" then
+		local officers = {}
+		for _, o in ipairs(TT.Authority(team)) do
+			officers[#officers + 1] = { name = W.SafeText(o.name), role = o.role, roleText = TT.RoleWord(o.role) }
+		end
+		out.officers = officers
+	end
+	return out
+end
+
+local function CommunityOpen(id)
+	local state = CommunityNavState(id)
+	if state ~= "ok" then return false, state end
+	if CommunitySwitchNeeded(id) then
+		local ok, why = CommDKP:SetUIMode("PRM", { teamId = id, persist = true })
+		if not ok and why ~= "same" then return false, why end
+	end
+	local D = Detail()
+	if not (D and D.OpenMainOnTab8) then return false, "loading" end
+	return D.OpenMainOnTab8()
+end
+
+Overlay.RegisterHandlers("teams", { describe = CommunityDescribe, navState = CommunityNavState, open = CommunityOpen })
+
 ------------------------------------------------
 -- §6.3: paint
 ------------------------------------------------

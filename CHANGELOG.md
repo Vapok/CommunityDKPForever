@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 > **Experimental Alpha build.** Fixes automatic boss-kill DKP awards in raids.
 > Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
 
+### Changed
+
+- **Change Log "Don't show again" now applies to your whole account.** Ticking it hides the Change Log on every character on your account, whatever guild, realm, or faction they belong to, including characters without a guild. It still shows automatically once whenever a newer version is installed.
+
 ### Fixed
 
 - **Boss-kill DKP awards now pay out in raids.** When a raid boss dies, the automatic DKP bonus is awarded as configured, and the boss and zone are recorded for loot tracking. Each kill is processed once, so you won't get a double award or a second standby opt-in. Wipes and 5-player dungeons never award DKP.

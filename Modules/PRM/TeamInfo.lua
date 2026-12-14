@@ -323,6 +323,66 @@ local function LK(key, fallback)
 	return fallback
 end
 
+------------------------------------------------
+-- AD-81 §2: 12-hour / 24-hour display (display only; FormatClock / FormatHM / FormatRange stay 24h)
+------------------------------------------------
+TeamInfo.CAL_CLOCK12_DEFAULT = true          -- AD-81 D-81.2 (Q-78.1 = A)
+
+-- AD-81: wraps to 0..1439 and returns min, hour 1..12, minute, isAM. Non-finite / non-number -> nil.
+local function Split12(min)
+	if type(min) ~= "number" or min ~= min or min == math.huge or min == -math.huge then return nil end
+	min = floor(min) % 1440
+	local h = floor(min / 60)
+	local h12 = h % 12
+	if h12 == 0 then h12 = 12 end
+	return min, h12, min % 60, h < 12
+end
+
+function TeamInfo.FormatClock12(min)               -- "8:00 PM", no leading zero; "" for bad input
+	local w, h12, m, am = Split12(min)
+	if not w then return "" end
+	return (am and LK("CAL_CLOCK_AM", "%d:%02d AM") or LK("CAL_CLOCK_PM", "%d:%02d PM")):format(h12, m)
+end
+
+function TeamInfo.FormatClock12Chip(min)           -- Q-78.2 = B: "8 PM" on the hour, else FormatClock12
+	local w, h12, m, am = Split12(min)
+	if not w then return "" end
+	if m ~= 0 then return TeamInfo.FormatClock12(w) end
+	return (am and LK("CAL_CLOCK_AM_H", "%d AM") or LK("CAL_CLOCK_PM_H", "%d PM")):format(h12)
+end
+
+function TeamInfo.FormatClockAs(min, use12h)
+	if use12h then return TeamInfo.FormatClock12(min) end
+	return TeamInfo.FormatClock(min)
+end
+
+function TeamInfo.FormatClockChipAs(min, use12h)
+	if use12h then return TeamInfo.FormatClock12Chip(min) end
+	return TeamInfo.FormatClock(min)
+end
+
+function TeamInfo.FormatRangeAs(startMin, durMin, use12h)
+	if not use12h then return TeamInfo.FormatRange(startMin, durMin) end
+	local from = TeamInfo.FormatClock12(startMin)
+	if not durMin then return from end
+	return from .. "-" .. TeamInfo.FormatClock12(startMin + durMin)
+end
+
+-- Pure pref resolver: prefs table (or nil) -> boolean.
+function TeamInfo.CalClock12(prefs)
+	if type(prefs) == "table" and prefs.calendarClock12 ~= nil then return prefs.calendarClock12 == true end
+	return TeamInfo.CAL_CLOCK12_DEFAULT == true
+end
+
+-- This character's choice. No readOnly guard (a read). Missing Store / method / key / entry -> default.
+function TeamInfo.Use12h()
+	local Store = PRM.Store
+	if not (Store and Store.GetMyCharKey and Store.GetCharEntry) then return TeamInfo.CalClock12(nil) end
+	local key = Store:GetMyCharKey()
+	local e = key and Store:GetCharEntry(key)
+	return TeamInfo.CalClock12(e and e.prefs)
+end
+
 function TeamInfo.FormatDur(durMin)
 	local h, m = floor(durMin / 60), durMin % 60
 	if h > 0 and m > 0 then return LK("CTEAM_DUR_HM", "%d h %d min"):format(h, m) end

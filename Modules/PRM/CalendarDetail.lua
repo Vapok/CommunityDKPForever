@@ -464,12 +464,19 @@ local function DateText(sel)
 	return LK("CAL_DETAIL_DATE", "%s, %s %d, %d"):format(dn, mn, sel.d, sel.y)
 end
 
-local function SlotLine1(e, offset)
+-- AD-81: the overlay owns the 12h / 24h choice; it is optional at runtime, so fall back to 24h.
+local function Clock(min)
+	local O = Overlay()
+	if O and O.FormatTime then return O.FormatTime(min) end
 	local TeamInfo = TI()
-	local sv = TeamInfo.FormatClock(e.startMin)
+	return TeamInfo and TeamInfo.FormatClock(min) or ""
+end
+
+local function SlotLine1(e, offset)
+	local sv = Clock(e.startMin)
 	if offset ~= 0 then
 		return MUTED_HEX .. LK("CAL_TT_TIME_LOCAL", "%s server (%s local)"):format(
-			WHITE .. sv .. "|r" .. MUTED_HEX, WHITE .. TeamInfo.FormatClock(e.startMin + offset) .. "|r" .. MUTED_HEX) .. "|r"
+			WHITE .. sv .. "|r" .. MUTED_HEX, WHITE .. Clock(e.startMin + offset) .. "|r" .. MUTED_HEX) .. "|r"
 	end
 	return MUTED_HEX .. LK("CAL_TT_TIME", "%s server"):format(WHITE .. sv .. "|r" .. MUTED_HEX) .. "|r"
 end
@@ -795,7 +802,6 @@ function Detail:RenderList(rows)
 	RenderHeader(p, T, s, { name = LK("CAL_DETAIL_LIST_HEAD", "%d scheduled raids"):format(#rows) })
 	Color(p.Header.name, { 0.91, 0.878, 0.8 })
 	local L = p.List
-	local TeamInfo = TI()
 	local n = 0
 	for i, row in ipairs(rows) do
 		local r = L.rows[i]
@@ -811,7 +817,7 @@ function Detail:RenderList(rows)
 		r:ClearAllPoints()
 		r:SetPoint("TOPLEFT", L, "TOPLEFT", INSET, -((i - 1) * (ROW_H + ROW_GAP)))
 		r.rail:SetColorTexture(ar, ag, ab, 1)
-		r.l1:SetText(WHITE .. TeamInfo.FormatClock(e.startMin) .. "|r " .. MUTED_HEX .. "·|r " .. accHex .. Text(row.teamName) .. "|r")
+		r.l1:SetText(WHITE .. Clock(e.startMin) .. "|r " .. MUTED_HEX .. "·|r " .. accHex .. Text(row.teamName) .. "|r")
 		local parts = { accHex .. (row.isGuild and LK("CAL_DETAIL_TAG_GUILD", "GUILD") or LK("CAL_DETAIL_TAG_TEAM", "COMMUNITY")) .. "|r" }
 		local l2 = SlotLine2(e)
 		if l2 ~= "" then parts[#parts + 1] = MUTED_HEX .. l2 .. "|r" end

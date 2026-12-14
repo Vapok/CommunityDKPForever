@@ -130,6 +130,26 @@ local function Enabled()
 	return not (e and type(e.prefs) == "table" and e.prefs.calendarOverlay == false)
 end
 
+-- AD-81 D-81.4: 12h / 24h is read at call time, never cached.
+local function Clock12()
+	local TeamInfo = TI()
+	return TeamInfo ~= nil and TeamInfo.Use12h() or false
+end
+
+function Overlay.Use12h() return Clock12() end
+
+function Overlay.FormatTime(min)
+	local TeamInfo = TI()
+	if not TeamInfo then return "" end
+	return TeamInfo.FormatClockAs(min, Clock12())
+end
+
+function Overlay.ChipTime(min)
+	local TeamInfo = TI()
+	if not TeamInfo then return "" end
+	return TeamInfo.FormatClockChipAs(min, Clock12())
+end
+
 function Overlay.Collect()
 	local out = { {}, {}, {}, {}, {}, {}, {} }
 	byDay = out
@@ -536,7 +556,7 @@ function Overlay.Paint()
 								r, g, bl = RGB("prmHi", 0.31, 0.72, 0.69)
 								nameHex = hex
 							end
-							ShowChip(c, TeamInfo.FormatClock(e.startMin) .. " " .. nameHex .. e.teamName .. "|r", alpha, r, g, bl, false)
+							ShowChip(c, Overlay.ChipTime(e.startMin) .. " " .. nameHex .. e.teamName .. "|r", alpha, r, g, bl, false)
 						else
 							c.rail:Hide(); c.pill:Hide(); c.text:Hide(); c.glyph:Hide()
 							Overlay.ChipHover(c, false)
@@ -603,10 +623,10 @@ function Overlay.OnEnter(self, owner)
 		offset = TeamInfo.LocalOffset(sv.hour, sv.minute, lt.hour, lt.min)
 	end
 	for _, e in ipairs(list) do
-		local sv_text = TeamInfo.FormatClock(e.startMin)
+		local sv_text = Overlay.FormatTime(e.startMin)
 		local timeText
 		if offset ~= 0 then
-			timeText = LK("CAL_TT_TIME_LOCAL", "%s server (%s local)"):format(sv_text, TeamInfo.FormatClock(e.startMin + offset))
+			timeText = LK("CAL_TT_TIME_LOCAL", "%s server (%s local)"):format(sv_text, Overlay.FormatTime(e.startMin + offset))
 		else
 			timeText = LK("CAL_TT_TIME", "%s server"):format(sv_text)
 		end

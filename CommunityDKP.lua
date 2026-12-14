@@ -740,7 +740,7 @@ function CommDKP:CreateMenu()
 	if CommDKP.PRM and CommDKP.PRM.ContextBar then CommDKP.PRM.ContextBar:Build(f) end   -- AD-40 §3: mode tabs, Context Bar
 
 	-- AD-19.2 (012d) (f) / UX §13.4.4 / BR-12.7: borderless 16x16 Change Log glyph just left of [X].
-	-- Toggles the on-demand Change Log; never writes HideChangeLogs.
+	-- Toggles the on-demand Change Log; never writes the account Change Log preference (AD-83).
 	local clBtn = CreateFrame("Button", "CommDKPConfigChangeLogButton", f)
 	clBtn:SetSize(16, 16)
 	clBtn:SetHitRectInsets(-2, -2, -2, -2)
@@ -1042,7 +1042,7 @@ function CommDKP:CreateMenu()
 	---------------------------------------
 	-- CHANGE LOG WINDOW
 	---------------------------------------
-	if core.DB.defaults.HideChangeLogs < core.BuildNumber then CommDKP:CreateChangeLog() end
+	if not CommDKP:IsChangeLogHidden() then CommDKP:CreateChangeLog() end   -- AD-83: account-wide (CommDKP_DB.__acct)
 	CommDKP.UIConfig:Hide(); -- hide menu after creation until called.
 	CommDKP:FilterDKPTable(core.currentSort)   -- initial sort and populates data values in DKPTable.Rows{} CommDKP:FilterDKPTable() -> CommDKP:SortDKPTable() -> CommDKP:DKPTable_Update()
 	CommDKP:UpdateGuildUIState()               -- AD-20.2.2: RosterCard + side-tabs exist now
@@ -1053,8 +1053,8 @@ function CommDKP:CreateMenu()
 end
 
 ---------------------------------------
--- AD-19.2 (012d) (f) / BR-12.7: Change Log window, built on demand (login path when HideChangeLogs < BuildNumber,
--- or the header-rail button). Idempotent; builds shown and focused.
+-- AD-19.2 (012d) (f) / BR-12.7: Change Log window, built on demand (login path unless dismissed per the account Change Log
+-- preference (AD-83), or the header-rail button). Idempotent; builds shown and focused.
 ---------------------------------------
 function CommDKP:CreateChangeLog()
 	if CommDKP.ChangeLogDisplay then return CommDKP.ChangeLogDisplay end
@@ -1150,15 +1150,9 @@ function CommDKP:CreateChangeLog()
 	child:SetHeight(body)
 
 	f.DontShowCheck = W.CreateCheckbox(f, nil, L["DONTSHOW"]);
-	f.DontShowCheck:SetChecked((tonumber(core.DB.defaults.HideChangeLogs) or 0) >= core.BuildNumber)   -- AD-19.2 (012d) (f): saved truth
+	f.DontShowCheck:SetChecked(CommDKP:IsChangeLogHidden())   -- AD-83: account value (BR-80.4)
 	f.DontShowCheck:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 14, 10);
-	f.DontShowCheck:SetScript("OnClick", function(self)
-		if self:GetChecked() then
-			core.DB.defaults.HideChangeLogs = core.BuildNumber
-		else
-			core.DB.defaults.HideChangeLogs = 0
-		end
-	end)
+	f.DontShowCheck:SetScript("OnClick", function(self) CommDKP:SetChangeLogHidden(self:GetChecked() and true or false) end)   -- AD-83 BR-80.3: last click wins
 
 	local h = 30 + 30 + W.CARD_HDR + 6 + 12 + body + 46   -- title bar, version heading, card header, pads, body, footer
 	f:SetSize(CL_FRAME_WIDTH, math.max(CL_MIN_HEIGHT, math.min(h, CL_MAX_HEIGHT)));  -- resize container
@@ -1166,7 +1160,7 @@ function CommDKP:CreateChangeLog()
 	return f
 end
 
-function CommDKP:ToggleChangeLog()          -- AD-19: never writes HideChangeLogs (BR-12.7.3)
+function CommDKP:ToggleChangeLog()          -- AD-19 / AD-83: never writes the Change Log preference (BR-12.7.3, BR-80.4)
 	local cl = CommDKP.ChangeLogDisplay
 	if not cl then CommDKP:CreateChangeLog(); return end
 	if cl:IsShown() then cl:Hide() else cl:Show(); CommDKP:FocusChangeLog(true) end

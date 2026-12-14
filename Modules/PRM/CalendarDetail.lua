@@ -4,9 +4,10 @@
 	Data comes only from the overlay's entries (`Overlay.DayList`) and the lazy handler registry
 	(`Overlay.Handlers(source)`: describe / navState / open). Nothing here knows where an entry came from.
 
-	Chunk 78B scope: panel shell, pure model (BuildDay), selection / toggle / swap-in-place, single + list + back views,
-	visual tokens, WindowState, OpenMainOnTab8 and CTA painting + dispatch. The Blizzard-frame hooks, month-change
-	close, RefreshTeamUI re-render, Escape keyboard handling and the localization keys are chunk 78C.
+	Chunk 78B: panel shell, pure model (BuildDay), selection / toggle / swap-in-place, single + list + back views,
+	visual tokens, WindowState, OpenMainOnTab8 and CTA painting + dispatch.
+	Chunk 78C: Blizzard-frame hooks + HideBlizzardView, month-change re-resolve (OnPaint), RefreshTeamUI re-render,
+	Escape keyboard handling and combat regen (no keyboard / propagation calls while InCombatLockdown()).
 
 	Hard rules (AD-78 §1.2 / §8): scripts on our own frames use HookScript only, no guild-side module
 	reference, anonymous panel frame (PRM-001), no backdrop API use, no Unicode arrows in FontStrings
@@ -355,6 +356,47 @@ local function BuildList(p)
 	return l
 end
 
+------------------------------------------------
+-- §3.5 Escape / combat regen (HookScript only; zero keyboard calls while in combat)
+------------------------------------------------
+function Detail.WirePanel(p)
+	p:HookScript("OnKeyDown", function(self, key)
+		if InCombat() then return end
+		if key == "ESCAPE" then
+			self:SetPropagateKeyboardInput(false)
+			Safe(Detail.Close, Detail, "escape")
+		else
+			self:SetPropagateKeyboardInput(true)
+		end
+	end)
+	p:HookScript("OnShow", function(self)
+		if InCombat() then return end
+		self:SetPropagateKeyboardInput(true)
+		self:EnableKeyboard(true)
+	end)
+	if not Detail.eventFrame then
+		local ef = CreateFrame("Frame")
+		ef:RegisterEvent("PLAYER_REGEN_DISABLED")
+		ef:RegisterEvent("PLAYER_REGEN_ENABLED")
+		ef:HookScript("OnEvent", function(_, event)
+			Safe(Detail.OnRegen, Detail, event)
+		end)
+		Detail.eventFrame = ef
+	end
+end
+
+function Detail:OnRegen(event)
+	local p = self.panel
+	if not p then return end
+	if event == "PLAYER_REGEN_DISABLED" then
+		p:EnableKeyboard(false)                       -- allowed in combat: releases keyboard capture
+	elseif event == "PLAYER_REGEN_ENABLED" and p:IsShown() then
+		p:SetPropagateKeyboardInput(true)
+		p:EnableKeyboard(true)
+		self:PaintCTA()
+	end
+end
+
 -- Built lazily, only when CalendarFrame exists and we are out of combat (D-78.8). One panel per session.
 function Detail:Ensure()
 	if self.panel then return self.panel end
@@ -382,6 +424,7 @@ function Detail:Ensure()
 	p.List = BuildList(p)
 	p:Hide()
 	self.panel = p
+	Detail.WirePanel(p)
 	return p
 end
 
@@ -823,7 +866,7 @@ end
 function Detail:Open(sel)
 	local p = self:Ensure()
 	if not p then self.sel = nil; return false end
-	if self.HideBlizzardView then Safe(self.HideBlizzardView, self) end   -- chunk 78C
+	Safe(Detail.HideBlizzardView)
 	self.openFail = nil
 	self.sel = sel
 	self:Render()
@@ -882,4 +925,83 @@ function Detail:Close(reason)
 	if self.panel then self.panel:Hide() end
 	local ov = Overlay()
 	if ov and ov.PaintSelection then ov.PaintSelection() end
+end
+
+------------------------------------------------
+-- §3.4 Blizzard-frame interplay (probe H2: f:Hide() only; never CalendarFrame_* calls)
+------------------------------------------------
+local VIEW = { "CalendarViewHolidayFrame", "CalendarViewEventFrame", "CalendarViewRaidFrame" }
+local EDIT = { "CalendarCreateEventFrame", "CalendarEventPickerFrame", "CalendarTexturePickerFrame", "CalendarMassInviteFrame" }
+
+function Detail.HideBlizzardView()
+	if InCombat() then return end
+	for _, name in ipairs(VIEW) do
+		local f = _G[name]
+		if f and f.IsShown and f:IsShown() and not (f.IsProtected and f:IsProtected()) then f:Hide() end
+	end
+end
+
+local hooked = setmetatable({}, { __mode = "k" })
+local postHooked = false
+
+local function CloseFor(reason)
+	return function() Safe(Detail.Close, Detail, reason) end
+end
+
+function Detail:OnInstall()
+	for _, list in ipairs({ VIEW, EDIT }) do
+		for _, name in ipairs(list) do
+			local f = _G[name]
+			if f and f.HookScript and not hooked[f] then
+				hooked[f] = true
+				f:HookScript("OnShow", CloseFor("blizzard"))
+			end
+		end
+	end
+	if not postHooked and type(CalendarFrame_ShowEventFrame) == "function" then
+		postHooked = true
+		hooksecurefunc("CalendarFrame_ShowEventFrame", CloseFor("blizzard"))
+	end
+	if CalendarFrame and CalendarFrame.HookScript and not hooked[CalendarFrame] then
+		hooked[CalendarFrame] = true
+		CalendarFrame:HookScript("OnHide", CloseFor("calendar"))
+	end
+	if PRM and PRM.RefreshTeamUI and not hooked[PRM] then
+		hooked[PRM] = true
+		hooksecurefunc(PRM, "RefreshTeamUI", function(_, teamId)
+			local s = Detail.sel
+			if s and Detail.panel and Detail.panel:IsShown() and s.source == "teams" and s.teamId == teamId then
+				Safe(Detail.Render, Detail)
+			end
+		end)
+	end
+end
+
+-- Called by the overlay on every paint with the displayed month (y*100+m). Re-resolves the open selection.
+function Detail:OnPaint(ym0)
+	local s = self.sel
+	if not s then return end
+	if ym0 ~= s.ym then return self:Close("month") end
+	local ov = Overlay()
+	local rows = Detail.BuildDay(ov and ov.DayList and ov.DayList(s.wday))
+	if s.view == "single" then
+		if FindRow(rows, s.source, s.teamId) then return self:Render() end
+		if s.fromMore and #rows >= 2 then
+			s.view, s.source, s.teamId, s.back = "list", nil, nil, false
+		elseif #rows == 1 then
+			s.view, s.source, s.teamId, s.back = "single", rows[1].source, rows[1].teamId, false
+		else
+			return self:Close("gone")
+		end
+		return self:Render()
+	end
+	if #rows == 0 then return self:Close("gone") end
+	if #rows == 1 then
+		s.view, s.source, s.teamId, s.back = "single", rows[1].source, rows[1].teamId, false
+	end
+	return self:Render()
+end
+
+if PRM.CalendarOverlay and PRM.CalendarOverlay.IsInstalled and PRM.CalendarOverlay:IsInstalled() then
+	Safe(Detail.OnInstall, Detail)
 end

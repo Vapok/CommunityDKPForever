@@ -685,8 +685,8 @@ local function BuildReadOnlyRows(card)
 		r.Label = W.CreateText(card.Body, "caption", nil, "LEFT", "textMuted")
 		local y = 4 + (n - 1) * 22
 		r.Day:SetPoint("TOPLEFT", card.Body, "TOPLEFT", 12, -y); r.Day:SetWidth(96)
-		r.Time:SetPoint("TOPLEFT", card.Body, "TOPLEFT", 120, -y); r.Time:SetWidth(118)
-		r.Label:SetPoint("TOPLEFT", card.Body, "TOPLEFT", 252, -y); r.Label:SetWidth(284)
+		r.Time:SetPoint("TOPLEFT", card.Body, "TOPLEFT", 120, -y); r.Time:SetWidth(140)
+		r.Label:SetPoint("TOPLEFT", card.Body, "TOPLEFT", 272, -y); r.Label:SetWidth(264)
 		for _, fs in ipairs({ r.Day, r.Time, r.Label }) do
 			if fs.SetWordWrap then fs:SetWordWrap(false) end
 		end
@@ -804,10 +804,11 @@ function Cards.FillSchedule(card, teamId, team, editable, opts)
 		card:SetHeight(SCHED_EMPTY_H)
 		return
 	end
+	local use12 = TeamInfo.Use12h()
 	for i = 1, n do
 		local s, r = slots[i], card.RoRows[i]
 		r.Day:SetText(DayName(s.day))
-		r.Time:SetText(TeamInfo.FormatRange(s.startMin, s.durMin))
+		r.Time:SetText(TeamInfo.FormatRangeAs(s.startMin, s.durMin, use12))
 		r.Label:SetText(W.SafeText(s.label or ""))
 		r.Day:Show(); r.Time:Show(); r.Label:Show()
 	end

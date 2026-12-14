@@ -14,7 +14,7 @@ local OPT_FOOTER_H = 34                   -- AD-47 §5.4 sticky Save footer
 local OPT_SLIDER_W, OPT_SLIDER_X, OPT_SLIDER_GAP = 200, 34, 60
 local ACCENT_CARD_H, ACCENT_CARD_WARN_H, ACCENT_NOTE_W = 156, 194, 510   -- CDKP-033 Community Teams card (AD-39 §2)
 local TEAMINFO_BASE_H = 58             -- AD-77 §4.3: Team Message section (the Calendar box moved to its own card)
-local CALENDAR_CARD_H = 80                -- AD-77 §4.3: personal WoW Calendar card
+local CALENDAR_CARD_H = 106               -- AD-77 §4.3: personal WoW Calendar card
 local RAID_SECTION_H, BLOCK_LIST_W, BLOCK_LIST_H, BLOCK_ROW_H = 200, 496, 110, 22   -- CDKP-036 raid rows (AD-42 §3.9)
 local SCOPE_NOTE_H = 18                   -- CDKP-036 isolation note above the first card (AD-42 §6.5)
 local SWATCH_EDGE = { 0, 0, 0, 1 }
@@ -301,8 +301,29 @@ local function BuildCalendarCard(card, body)
   end)
   cb:HookScript("OnLeave", function() GameTooltip:Hide() end)
   card.CalOverlay = cb
+  -- AD-81 §5: clock format for the Calendar and read-only schedule cards; independent of the overlay box (D-81.7).
+  local clock = W.CreateCheckbox(body, nil, L["PRMOPT_CALCLOCK12"] or "Use 12-hour clock format (AM/PM)", function(self)
+    local entry = Writable() and Entry(true)
+    if entry then entry.prefs.calendarClock12 = self:GetChecked() and true or false end
+    local PRM = CommDKP.PRM
+    local CO = PRM and PRM.CalendarOverlay
+    if CO and CO.Refresh then CO:Refresh() end
+    local TT = PRM and PRM.TeamTab                     -- also re-fills the Guild pane (GT post-hooks TeamTab.Apply)
+    if TT and TT.Refresh then xpcall(function() TT:Refresh() end, geterrorhandler()) end
+    card.RefreshCalendar()
+  end)
+  clock:SetPoint("TOPLEFT", body, "TOPLEFT", 24, -34)
+  if clock.SetMotionScriptsWhileDisabled then clock:SetMotionScriptsWhileDisabled(true) end
+  local clockTooltip = L["PRMOPT_CALCLOCK12_TT"] or "Shows raid times on the WoW Calendar and read-only Team Overview schedules in 12-hour format. Works even when the Calendar marks are off."
+  clock:HookScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(clockTooltip, 1.0, 1.0, 1.0, 1, true)
+    GameTooltip:Show()
+  end)
+  clock:HookScript("OnLeave", function() GameTooltip:Hide() end)
+  card.CalClock12 = clock
   local cap = W.CreateText(body, "caption", L["PRMOPT_CALENDAR_CAP"] or "Your guild's raid teams and your Community Teams. Only you see it.", "LEFT", "textMuted")
-  cap:SetPoint("TOPLEFT", body, "TOPLEFT", 9 + 26, -34)
+  cap:SetPoint("TOPLEFT", body, "TOPLEFT", 9 + 26, -60)
   cap:SetWidth(OPT_CARD_W - 2 * W.PAD - 26)
   if cap.SetWordWrap then cap:SetWordWrap(false) end
   card.CalCaption = cap
@@ -313,6 +334,11 @@ local function BuildCalendarCard(card, body)
     cb:SetEnabled(writable)
     cb:SetAlpha(writable and 1 or W.CHECK_DISABLED_ALPHA)
     cap:SetAlpha(writable and 1 or W.CHECK_DISABLED_ALPHA)
+    local TeamInfo = CommDKP.PRM and CommDKP.PRM.TeamInfo
+    local def = not (TeamInfo and TeamInfo.CAL_CLOCK12_DEFAULT == false)
+    clock:SetChecked(Pref("calendarClock12", def))
+    clock:SetEnabled(writable)                         -- D-81.7: NOT dependent on calendarOverlay
+    clock:SetAlpha(writable and 1 or W.CHECK_DISABLED_ALPHA)
   end
   body:HookScript("OnShow", function() card.RefreshCalendar() end)
   card.RefreshCalendar()

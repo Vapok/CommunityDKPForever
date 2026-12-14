@@ -288,6 +288,18 @@ function TeamInfo.ParseHM(s, allowLong)
 	return min
 end
 
+-- AD-79: Length. "H:MM" (ParseHM rules) or hours "3" / "3." / "3.5" / ".5" (max 2 + 2 digits), half-up to the minute.
+function TeamInfo.ParseDur(s)
+	if type(s) ~= "string" or IsSecret(s) then return nil end
+	if sfind(s, ":", 1, true) then return TeamInfo.ParseHM(s, true) end
+	local whole, _, frac = s:match("^%s*(%d*)(%.?)(%d*)%s*$")
+	if not whole or #whole > 2 or #frac > 2 or (whole == "" and frac == "") then return nil end
+	local hund = (tonumber(whole) or 0) * 100 + (tonumber(frac) or 0) * (#frac == 1 and 10 or 1)
+	local min = floor((hund * 60 + 50) / 100)
+	if min < C.DUR_MIN or min > C.DUR_MAX then return nil end
+	return min
+end
+
 function TeamInfo.FormatClock(min)                 -- Start: "%02d:%02d"
 	min = floor(min) % 1440
 	return sfmt("%02d:%02d", floor(min / 60), min % 60)
@@ -346,7 +358,7 @@ function TeamInfo.BuildSlots(rows)
 			local dur
 			local lt = r.lenText
 			if lt ~= nil and not (type(lt) == "string" and lt:match("^%s*$")) then
-				dur = TeamInfo.ParseHM(lt, true)
+				dur = TeamInfo.ParseDur(lt)
 				if not dur then return nil, "len", i end
 			end
 			local label

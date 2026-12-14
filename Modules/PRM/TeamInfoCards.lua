@@ -476,11 +476,19 @@ local function SchedRecompute(card)
 	local savedSlots, savedNote = card.savedSlots or {}, card.savedNote or ""
 	local dirty = (why ~= nil) or SchedSig(slots, note) ~= SchedSig(savedSlots, savedNote)
 	SetDirty(card, dirty, why == nil)
-	local used = false
-	for _, r in ipairs(card.Rows) do if r.day then used = true end end
+	-- AD-79 §3.3: a Length that parses but is not yet "H:MM" is still being typed: hold the draft, dirty or not
+	local used, pendingLen = false, false
+	for _, r in ipairs(card.Rows) do
+		if r.day then
+			used = true
+			local text = r.Len:GetText() or ""
+			local min = TeamInfo.ParseDur(text)
+			if min and TeamInfo.FormatHM(min) ~= text then pendingLen = true end
+		end
+	end
 	local hasAny = used or note ~= "" or #savedSlots > 0 or savedNote ~= ""
 	card.BtnClear:SetEnabled(hasAny and not card.pending and true or false)
-	if card.dirty then
+	if card.dirty or pendingLen then
 		card.draft = { teamId = card.teamId }
 	else
 		card.draft = nil
@@ -505,6 +513,21 @@ local function LoadRows(card, slots, note)
 	card.filling = false
 end
 
+-- AD-79: canonical "H:MM" on commit. Invalid or empty text is left exactly as typed. Idempotent.
+-- Never called from OnTextChanged: "3." must survive while the user types.
+local function CommitLen(card, row)
+	if card.filling or not card.editable or row.day == nil then return end
+	local text = row.Len:GetText() or ""
+	local min = TeamInfo.ParseDur(text)
+	if not min then return end
+	local canon = TeamInfo.FormatHM(min)
+	if canon == text then return end
+	card.filling = true
+	row.Len:SetText(canon)
+	card.filling = false
+	card:Recompute()
+end
+
 local function SchedClear(card)
 	if card.pending then return end
 	local hadSaved = #(card.savedSlots or {}) > 0 or (card.savedNote or "") ~= ""
@@ -527,6 +550,7 @@ local function SchedClear(card)
 end
 
 local function SchedSave(card)
+	for _, r in ipairs(card.Rows) do CommitLen(card, r) end   -- AD-79: Save does not take focus from the box
 	if not card.dirty then return end
 	local slots = TeamInfo.BuildSlots(ReadRows(card))
 	if not slots then return end
@@ -540,10 +564,34 @@ local function SchedSave(card)
 	end)
 end
 
+-- AD-79 §4: Tab / Shift+Tab over the used rows' boxes (Start, Length, Label), then the note box, wrapping.
+local function TabFrom(card, eb)
+	if eb.cdkpCommit then eb.cdkpCommit() end
+	local list = {}
+	for _, r in ipairs(card.Rows) do
+		if r.day ~= nil then
+			list[#list + 1] = r.Start; list[#list + 1] = r.Len; list[#list + 1] = r.Label
+		end
+	end
+	list[#list + 1] = card.Note
+	local step = IsShiftKeyDown() and -1 or 1
+	for i, box in ipairs(list) do
+		if box == eb then
+			local target = list[(i - 1 + step) % #list + 1]
+			if target ~= eb then target:SetFocus() end
+			return
+		end
+	end
+end
+
 -- A single-line box whose text is cleaned live (escapes, control bytes, byte cap).
 local function LiveBox(card, eb, chars, bytes)
 	eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-	eb:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+	eb:SetScript("OnEnterPressed", function(self)
+		if self.cdkpCommit then self.cdkpCommit() end
+		self:ClearFocus()
+	end)
+	eb:SetScript("OnTabPressed", function(self) TabFrom(card, self) end)
 	eb:SetScript("OnTextChanged", function(self, user)
 		if card.filling then return end
 		if user then
@@ -614,6 +662,8 @@ local function BuildSlotRow(card, n)
 	LiveBox(card, row.Start, 5, 5)
 	LiveBox(card, row.Len, 5, 5)
 	LiveBox(card, row.Label, TeamInfo.C.LABEL_CHARS, TeamInfo.C.LABEL_BYTES)
+	row.Len.cdkpCommit = function() CommitLen(card, row) end
+	row.Len:HookScript("OnEditFocusLost", row.Len.cdkpCommit)   -- Hook: the kit and HookInvalid use this event too
 
 	row.Clear = W.CreateIconButton(body, W.TEX.close, Lk("CTEAM_DAY_NONE", "Not used"), function()
 		ResetRow(card, row); Disarm(card); SetTransient(card, nil); card:Recompute()

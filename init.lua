@@ -1207,6 +1207,8 @@ function CommDKP:MonolithMigrationProcess(asNewTeam)
 		if keepPRM ~= nil then tempDB.__prm = keepPRM end
 		local keepGS = type(CommDKP_DB) == "table" and rawget(CommDKP_DB, "__gsync") or nil   -- AD-46: never delete the guild sync journal
 		if keepGS ~= nil then tempDB.__gsync = keepGS end
+		local keepAcct = type(CommDKP_DB) == "table" and rawget(CommDKP_DB, "__acct") or nil   -- AD-83: account prefs survive the import
+		if keepAcct ~= nil then tempDB.__acct = keepAcct end
 		CommDKP_DB         = tempDB
 
 		CommDKP_DKPTable   = MonDKP_DKPTable

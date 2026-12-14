@@ -684,6 +684,35 @@ function CommDKP:RepairIdentityBuckets()
 	end
 end
 
+-- AD-83 (CDKP-080): account-wide preferences, CommDKP_DB.__acct (reserved "__" key; never a realm bucket,
+-- never synced). CommDKP_DB is read at call time (the Monolith import reassigns the global).
+local ACCT_KEY = "__acct"
+
+-- Returns the __acct table, or nil. With create, a missing one is made and a non-table one is kept as __acctInvalid.
+function CommDKP:GetAccountPrefs(create)
+	if type(CommDKP_DB) ~= "table" then return nil end
+	local a = rawget(CommDKP_DB, ACCT_KEY)
+	if type(a) == "table" then return a end
+	if not create then return nil end
+	if a ~= nil then rawset(CommDKP_DB, ACCT_KEY .. "Invalid", a) end   -- preserve, never discard
+	a = {}
+	rawset(CommDKP_DB, ACCT_KEY, a)
+	return a
+end
+
+-- BR-80.2: dismissed only for the running build. Missing, non-numeric, older or newer -> false (shown). Never writes.
+function CommDKP:IsChangeLogHidden()
+	local a = CommDKP:GetAccountPrefs(false)
+	local v = a and tonumber(rawget(a, "HideChangeLogs"))
+	return v ~= nil and v == core.BuildNumber
+end
+
+-- BR-80.3: the checkbox is the only caller. true -> running build, false -> 0.
+function CommDKP:SetChangeLogHidden(hide)
+	local a = CommDKP:GetAccountPrefs(true)
+	if a then a.HideChangeLogs = hide and core.BuildNumber or 0 end
+end
+
 function CommDKP:GetGuildRankIndex(player)
 	if not IsInGuild() then return end
 	local e = CommDKP:GuildRoster_Get().byName[CommDKP:NormalizeName(player) or ""]   -- AD-55 §4.2 (AD-10.3)

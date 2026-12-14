@@ -642,6 +642,7 @@ local function BuildSlotRow(card, n)
 				if d == 0 then ResetRow(card, row) else SetRowDay(row, d) end
 				Disarm(card); SetTransient(card, nil)
 				card:Recompute()
+				if d ~= 0 then row.Start:SetFocus() end   -- AD-80: user pick only; the list is already closed (Row_OnClick)
 			end
 			DD:UIDropDownMenu_AddButton(info, level)
 		end

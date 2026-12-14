@@ -274,7 +274,7 @@ local HANDLERS = {   -- built once: no per-event closures
 	NAME_PLATE_UNIT_ADDED = function(a1) if GoodStr(a1) then LS:Learn(a1) end end,
 	INSTANCE_ENCOUNTER_ENGAGE_UNIT = function() for i = 1, 5 do LS:Learn(BOSS_UNITS[i]) end end,
 	BOSS_KILL = function(_, a2) LS:NoteEncounter(a2) end,
-	ENCOUNTER_END = function(_, a2, a5) if a5 == 1 then LS:NoteEncounter(a2) end end,
+	ENCOUNTER_END = function(_, a2, a5) if not IsSecret(a5) and a5 == 1 then LS:NoteEncounter(a2) end end,
 	LOOT_CLOSED = function() LS:Reset() end,
 }
 

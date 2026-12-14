@@ -69,7 +69,8 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp072_calendar.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp073_guild_schedule.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp075_calendar_detail.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp078_clock_format.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp078_clock_format.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp079_boss_kill_award.lua"
   ],
-  "lua51_suites": ["test_cdkp070_storebids_sync", "test_cdkp071_schema_defer", "test_cdkp072_team_info", "test_cdkp072_calendar", "test_cdkp073_guild_schedule", "test_cdkp075_calendar_detail", "test_cdkp078_clock_format"]
+  "lua51_suites": ["test_cdkp070_storebids_sync", "test_cdkp071_schema_defer", "test_cdkp072_team_info", "test_cdkp072_calendar", "test_cdkp073_guild_schedule", "test_cdkp075_calendar_detail", "test_cdkp078_clock_format", "test_cdkp079_boss_kill_award"]
 }

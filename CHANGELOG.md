@@ -3,6 +3,19 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.2.5] - 2026-12-14
+
+Version 1.2.5 fixes automatic boss kill DKP bonuses that were not paying out on WoW Forever raids. Your saved data carries over as it is.
+
+### Fixed
+
+- **Boss kill bonuses now award.** When a raid boss dies, the automatic boss bonus is awarded to the raid again, in both Guild Mode and Community Teams. The kill also sets the active boss and zone for loot tracking, and runs boss discovery and the standby opt-in once per kill, with no double awards.
+- **Wipes and 5-player dungeons do not award.** A wipe awards nothing and does not change the current boss. 5-player dungeons only record the boss and never award the bonus or open standby.
+- **Standby opt-in announcements are not dropped.** If chat is locked when an encounter ends, the standby opt-in announcement waits briefly and retries instead of being lost.
+- **Manual award notice.** If a successful raid kill has no readable boss name, the raid leader gets a chat line asking them to award the boss bonus manually.
+
+---
+
 ## [v1.2.4] - 2026-12-12
 
 Version 1.2.4 fixes two problems. Guild Mode loot with **Log Bids** turned on now reaches other officers and guild members reliably, and returning from v2.0.0 no longer locks every Community Team. Only the teams that need it stay read-only. Your saved data carries over as it is.

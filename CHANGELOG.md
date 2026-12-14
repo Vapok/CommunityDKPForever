@@ -3,6 +3,37 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-alpha.7] - 2026-12-14
+
+> **Experimental Alpha build.** Adds Team Overview with a team message and Raiding Schedule, raid markers on the WoW Calendar, and a 12-hour or 24-hour clock option.
+> Officers: update before your members. Saving a team message or schedule upgrades that team's storage, so members still on v1.2.x can't edit that team.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Added
+
+- **Team Overview tab.** The tab sits at the top of the side rail, above Filters, in both Community Teams and Guild Mode.
+  - **Community Teams:** The Team Leader and Co-Leaders see **Manage Team** in this spot, with editors for the team message and Raiding Schedule. Everyone else sees **Team Overview**, a read-only view of the team's message, Raiding Schedule and Team Officers. Only the Team Leader can change the Team Officers.
+  - **Guild Mode:** Team Overview follows the Raid Team picked in its dropdown. Guild Officers and the Guild Leader can edit that team's Raiding Schedule, and the change reaches online guildmates automatically. Raiders see it read-only.
+- **Team message (MOTD).** Team Leaders and Co-Leaders can set a message of the day for a Community Team. Each player can choose whether updates print to their chat when they log in or when the message changes. Your own saves don't print.
+- **Raiding Schedule.** Up to 3 weekly raid slots, each with a day, start time and length, plus an optional note. Times are in server time.
+- **WoW Calendar raid markers.** Raid teams with a schedule show on the client's WoW Calendar above the holiday artwork. Guild raid teams are gold and Community Teams use the team's accent colour. Hover over a day to see its raids with times, showing server and local time when they differ. No server Calendar events or invites are created.
+- **Raid Detail panel.** Click a raid marker to open a panel beside the Calendar with that raid's slots, note and, for Community Teams, its officers. Days with several raids show a list you can pick from. **Open Team Overview** jumps straight to that team's tab.
+- **WoW Calendar options.** A **WoW Calendar** section in **Options**, right after **General**, works in both modes. It has two settings:
+  - Show raid schedules on the WoW Calendar.
+  - Show times as 12-hour (the default, for example `8 PM` on a day tile, `8:30 PM` in tooltips) or 24-hour (`20:00`). The schedule editor always uses 24-hour times.
+- **Schedule editor shortcuts.**
+  - The Length box accepts whole or decimal hours, so `3`, `3.0`, `3:00`, `3:30` and `3.5` all work. Leaving the box or saving rewrites it as `H:MM`, so `3.5` becomes `3:30`.
+  - `Tab` and `Shift+Tab` move between Start, Length and Label for each used row, then to the Note box.
+  - Picking a weekday from the Day dropdown moves the cursor straight into Start.
+
+### Upgrade and Known Limitations
+
+- **Officers: update first.** Saving a team message or Raiding Schedule upgrades that team's storage. Members still on v1.2.x can't edit that team after that, so make sure your team is on this version before you save.
+- Players on v1.2.x and older don't see team messages or Raiding Schedules. They may also stop receiving later team changes from an officer who has saved one, until they update.
+- Schedules are edited from Team Overview or Manage Team. The Raid Detail panel is read-only.
+
+---
+
 ## [v2.0.0-alpha.6] - 2026-12-12
 
 > **Experimental Alpha build.** Adds Main Spec / Off Spec bidding, fixes Log Bids syncing in Guild Mode, and makes the v2 storage upgrade per team so a rollback to v1.2.4 stays safe.

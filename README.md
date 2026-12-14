@@ -58,6 +58,27 @@ The roster `Rank` column and the bidder lists in `Bidding` and `Submit Bid` show
 
 Team data keeps itself up to date. Grouped teammates sync in the background, and the dot in the team bar shows how fresh your copy is. Out of a group, your addon asks officers it can see are online. **Sync Now** in the team bar asks any reachable officer. The [Community Teams Syncing](https://github.com/Vapok/CommunityDKPForever/wiki/Community-Teams-Syncing) page explains each status.
 
+### Team Overview, team message and Raiding Schedule
+
+Every Community Team and every guild has a **Team Overview** tab at the top of the side rail, above Filters. It shows the team's message of the day, its Raiding Schedule and its officers.
+
+- **Community Teams:** The Team Leader and Co-Leaders see **Manage Team** in that spot, and write the message and schedule there. Everyone else sees **Team Overview**, which is read-only. Only the Team Leader can change the Team Officers.
+- **Guild Mode:** Team Overview follows the Raid Team you pick in its dropdown. Guild Officers and the Guild Leader can edit that team's Raiding Schedule, and changes reach online guildmates on their own. Raiders see it read-only.
+
+Each player chooses whether team message updates print to their chat when they log in or when the message changes.
+
+The Raiding Schedule has up to 3 weekly raid slots. Each used slot has a day, a start time, a length and an optional label, and the schedule has one optional note. Times are in server time. The Length box takes whole or decimal hours, so `3`, `3:30` and `3.5` all work. When you leave the box, `3.5` is rewritten as `3:30`. `Tab` and `Shift+Tab` move between the fields, and picking a day from the dropdown moves the cursor into Start.
+
+### WoW Calendar raid markers
+
+Raid teams with a schedule show on the WoW Calendar. Guild raid teams appear in gold, and Community Teams use the team's accent colour. The markers sit above the holiday artwork, and hovering a day lists its raids with their times.
+
+Click a marker to open the **Raid Detail** panel beside the Calendar. It shows the raid's slots and note, plus the team officers for Community Teams. If a day has more than one raid, pick one from the list. **Open Team Overview** takes you straight to that team's tab.
+
+The markers are only a view. Nothing is added to the server's Calendar, and no events or invites are created.
+
+Under **Options**, the **WoW Calendar** section turns the raid markers on or off and picks the time format. 12-hour time is the default, such as `8 PM` or `8:30 PM`. 24-hour time shows `20:00`. The Raiding Schedule editor always uses 24-hour time.
+
 ### Minimap menu
 
 Right-click the minimap button for **Open DKP Window**, **General Options**, **Looting Modes**, **Loot Drops**, and **Pending Invites** (only when you have invites waiting). **Loot Drops** is greyed out until a boss has dropped something.
@@ -82,10 +103,11 @@ The DKP roster is on the left. The tabs down the right-hand side change what sho
 
 | Tab | What it's for |
 |---|---|
+| **Team Overview** | The team's message of the day, Raiding Schedule and officers. In Community Teams, Team Leaders and Co-Leaders see **Manage Team** here instead, where they edit those items. In Guild Mode, it shows the Raid Team picked in its dropdown. |
 | **Roster** | Search the DKP table and filter it by class, group, online status or raid membership. A class distribution graph sits underneath. |
 | **Adjust DKP** | Boss kill bonuses, the Raid Timer, manual adjustments, weekly decay and Zero Sum payouts. |
 | **Manage** | Add and remove players, set up raid teams, and set the officer whitelist. |
-| **Options** | Default bonus amounts, minimum and maximum bids, bid timer, window scale and accent colors. Badges show which settings are shared with your Guild or Team and which only affect you. |
+| **Options** | Default bonus amounts, minimum and maximum bids, bid timer, window scale and accent colors. Badges show which settings are shared with your Guild or Team and which only affect you. The WoW Calendar section sits here too. |
 | **Loot History** | Every item handed out, who got it, what it cost, and which boss and zone it came from. |
 | **DKP History** | Every DKP award, adjustment and decay. |
 | **Item Prices** | Item prices (minimum bid or fixed cost) and how many times each item has been disenchanted. |

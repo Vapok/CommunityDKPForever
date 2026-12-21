@@ -43,6 +43,7 @@ Modules/Sync.lua
 Modules/comm.lua
 Modules/CommGate.lua
 Modules/Standby.lua
+Modules/PlusOne.lua
 Modules/SpecTier.lua
 Modules/RollRules.lua
 Modules/LootSource.lua

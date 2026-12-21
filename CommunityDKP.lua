@@ -396,6 +396,11 @@ function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable
 		id = "dkp"
 	end
 	local p1id = (id == "p1ms" or id == "p1os")
+	if p1id and SortButtons[id] == nil and CommDKP.ApplyPlusOneHeader and CommDKP.PlusOne then   -- PR71: p1 header buttons are lazily built; create before the nil-button bail
+		local P1 = CommDKP.PlusOne; local k = P1.TeamKey()
+		local st = P1.State(k)
+		CommDKP:ApplyPlusOneHeader(true, RRm.TrackOS(core.DB.modes), k, st and st.holders and #st.holders or 0)
+	end
 	local button;                                 -- passing "reset" forces it to do initial sort (A to Z repeatedly instead of A to Z then Z to A toggled)
 
 	if id == "class" or id == "rank" or id == "role" or id == "spec" or id == "version" then

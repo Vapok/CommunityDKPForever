@@ -918,7 +918,7 @@ end
 function CommDKP:PurgeBucketStep(st, deadline)   -- AD-56 §4.1: returns true when the bucket is at or under its limit
 	local rows, limit = st.rows, st.limit
 	if #rows ~= st.n then   -- mutation guard: rows inserted/removed by someone else between slices
-		st.phase, st.ci, st.n = "check", 2, #rows
+		st.phase, st.ci, st.n, st.keep = "check", 2, #rows, nil
 	end
 	if st.phase == "check" then
 		local i, n = st.ci, st.n

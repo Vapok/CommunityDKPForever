@@ -1,7 +1,7 @@
 -- PlusOne.lua: MS > OS +1 ledger core (AD-84 §2.2-§2.4, §8.8, §8.9; CDKP-081). Fold / keys / cache / chat helpers.
 -- The fold, Chat, PostLines and prompt rule are pure Lua 5.1 (no WoW API). Load order: immediately before
 -- Modules/SpecTier.lua, so SpecTier is resolved lazily at call time. Secret-safe: strings are type-checked only.
--- WriteEvent is a seam here; Chunk 84L (PlusOneUI) installs the authoring body.
+-- WriteEvent (84L) authors the hidden p1e R/A/Z rows; dialogs / prompt / Post queue live in PlusOneUI.lua.
 local _, core = ...
 local CommDKP = core.CommDKP
 local P1 = {}
@@ -212,9 +212,86 @@ function P1.InGroup(name)
 	return true
 end
 
--- Authoring seam (84L installs the body). Returns false until then.
+-- Authoring (AD-84 §2.5, I-84.3) -------------------------------------------------------------------
+
+local eventSeq = 0   -- session counter: unique index even within one second
+
+-- Same normalisation as Bidding's BidderName (PRM canonical name, else roster-resolved; never a realm split).
+local function bidderName(name)
+	local PRM = CommDKP.PRM
+	if PRM and PRM:IsPRMContext(PRM:GetExecContext()) then
+		return PRM.Store.CanonicalName(name) or name
+	end
+	name = CommDKP:StripRealm(name) or name
+	return CommDKP:ResolveRosterName(name) or name
+end
+
+P1.BidderName = bidderName
+
+-- e = "R" | "A" | "Z"; officers only. R: fields {p1n, p1k}. A: {p1p, p1s, p1d}. Z: {p1p, p1s}.
+-- Returns ok, status ("done" | "asking" | reason). Writes nothing on any refusal.
 function P1.WriteEvent(teamKey, e, fields)
-	return false, "unavailable"
+	if e ~= "R" and e ~= "A" and e ~= "Z" then return false, "bad-event" end
+	fields = type(fields) == "table" and fields or {}
+	if not CommDKP:CanManage("loot.award") then return false, "denied" end
+	if P1.TeamKey() ~= teamKey then
+		CommDKP:Print((core.L or {})["PLUS1_TEAM_CHANGED"] or "Active team changed. Nothing was changed.")
+		return false, "team-changed"
+	end
+	local target, spec, delta
+	if e ~= "R" then
+		if not plainString(fields.p1p) then return false, "bad-target" end
+		spec = normSpec(fields.p1s)
+		if spec == nil then return false, "bad-spec" end
+		target = bidderName(fields.p1p)
+		if not plainString(target) then return false, "bad-target" end
+		if e == "A" then
+			delta = fields.p1d
+			if delta ~= 1 and delta ~= -1 then return false, "bad-delta" end
+		end
+		-- Never below 0: refuse -1 / Set to 0 at 0 (the UI disables them too).
+		if (e == "Z" or delta == -1) and P1.Count(teamKey, target, spec) <= 0 then return false, "at-zero" end
+	end
+	local officer = CommDKP:GetPlayerName()
+	if not plainString(officer) then return false, "no-officer" end
+	local now = time()
+	local stamp = GetServerTime and GetServerTime() or now
+	eventSeq = eventSeq + 1
+	local seq = eventSeq
+	local describe
+	if e == "R" then describe = "reset +1s for " .. P1.TeamName(teamKey)
+	elseif e == "A" then describe = ("adjust %s %s %+d"):format(target, spec, delta)
+	else describe = ("set %s %s +1s to 0"):format(target, spec) end
+
+	local committed = false
+	local result = CommDKP:GateCommit({
+		action = "loot.award",
+		describe = describe,
+		commit = function()
+			local loots = CommDKP:GetTable(CommDKP_Loot, true)
+			local row = {
+				player = officer, loot = P1.EVENT_LINK[e], zone = "", boss = "", date = now, cost = 0,
+				index = officer .. "-" .. now .. "-P" .. seq,
+				hidden = true, p1e = e, p1t = stamp,
+			}
+			if e == "R" then
+				row.p1n = tonumber(fields.p1n)
+				row.p1k = tonumber(fields.p1k)
+			else
+				row.p1p, row.p1s = target, spec
+				if e == "A" then row.p1d = delta end
+			end
+			table.insert(loots, 1, row)
+			CommDKP:Index_NoteInsert(loots, row, 1)
+			CommDKP.Sync:SendData("CommDKPLootDist", row)
+			committed = true
+			CommDKP:LootHistory_Reset()
+			CommDKP:LootHistory_Update((core.L or {})["NOFILTER"])
+		end,
+	})
+	if committed then return true, "done" end
+	if result == "asking" then return true, "asking" end
+	return false, result or "refused"
 end
 
 -- Chat helpers (§8.7, §8.8) -----------------------------------------------------------------------

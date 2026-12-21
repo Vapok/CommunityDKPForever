@@ -41,6 +41,7 @@ function CommDKP:DKPModes_Main()
   local StaticDescription = L["STATICDESCRIPTION"]
   local RollDescription = L["ROLLDESCRIPTION"]
   local ZeroSumDescription = L["ZEROSUMDESCRIPTION"];
+  local Plus1Description = (L.MODES_MSPLUS1_DESC1 or "") .. "\n" .. (L.MODES_MSPLUS1_DESC2 or "")   -- CDKP-081
 
   if core.DB.modes.mode == "Minimum Bid Values" then
     f.DKPModesMain.ModeDescriptionHeader:SetText(L["MINBIDVALUESHEAD"])
@@ -54,9 +55,12 @@ function CommDKP:DKPModes_Main()
   elseif core.DB.modes.mode == "Zero Sum" then
     f.DKPModesMain.ModeDescriptionHeader:SetText(L["ZEROSUMHEAD"])
     f.DKPModesMain.ModeDescription:SetText(ZeroSumDescription)
+  elseif core.DB.modes.mode == "MS > OS +1" then
+    f.DKPModesMain.ModeDescriptionHeader:SetText(L.MODE_MSPLUS1)
+    f.DKPModesMain.ModeDescription:SetText(Plus1Description)
   end
 
-  -- Mode DROPDOWN box 
+  -- Mode DROPDOWN box
   local CurMode = core.DB.modes.mode;
   local LocalMode;
 
@@ -68,6 +72,8 @@ function CommDKP:DKPModes_Main()
     LocalMode = L["ROLLBIDDINGHEAD"]
   elseif CurMode == "Zero Sum" then
     LocalMode = L["ZEROSUMHEAD"]
+  elseif CurMode == "MS > OS +1" then
+    LocalMode = L.MODE_MSPLUS1
   end
 
 
@@ -85,6 +91,8 @@ function CommDKP:DKPModes_Main()
     DKPMode.text, DKPMode.arg1, DKPMode.checked, DKPMode.isNotRadio = L["ROLLBIDDINGHEAD"], "Roll Based Bidding", "Roll Based Bidding" == CurMode, false
     DD:UIDropDownMenu_AddButton(DKPMode)
     DKPMode.text, DKPMode.arg1, DKPMode.checked, DKPMode.isNotRadio = L["ZEROSUMHEAD"], "Zero Sum", "Zero Sum" == CurMode, false
+    DD:UIDropDownMenu_AddButton(DKPMode)
+    DKPMode.text, DKPMode.arg1, DKPMode.checked, DKPMode.isNotRadio = L.MODE_MSPLUS1, "MS > OS +1", "MS > OS +1" == CurMode, false
     DD:UIDropDownMenu_AddButton(DKPMode)
   end)
 
@@ -176,6 +184,10 @@ function CommDKP:DKPModes_Main()
         end
         DD:UIDropDownMenu_SetText(f.DKPModesMain.ItemCostDropDown, "Integer")
       end
+    elseif newValue == "MS > OS +1" then
+      -- AD-84 §9.1: writes ONLY mode (DKP values are kept); LayoutModesMain -> ApplyPlusOneLayout does the rest.
+      M().mode = "MS > OS +1"
+      f.DKPModesMain.ModeDescription:SetText(Plus1Description)
     elseif newValue == "Zero Sum" then
       M().mode = "Zero Sum"
       M().costvalue = "Integer"
@@ -220,6 +232,8 @@ function CommDKP:DKPModes_Main()
       LocalMode = L["ROLLBIDDINGHEAD"]
     elseif CurMode == "Zero Sum" then
       LocalMode = L["ZEROSUMHEAD"]
+    elseif CurMode == "MS > OS +1" then
+      LocalMode = L.MODE_MSPLUS1
     end
 
     DD:UIDropDownMenu_SetText(f.DKPModesMain.ModesDropDown, LocalMode)
@@ -1215,20 +1229,151 @@ if core.DB.modes.rolls.maxKarma == nil then
     GameTooltip:Hide()
   end)
 
+  -- CDKP-081 (AD-84 §9.1, UX §3/§4): MS > OS +1 Rules card, team strip and hidden-values strip. Built hidden.
+  do
+    local p = f.DKPModesMain
+    p.P1Card = W.CreateCard(p, L.MODES_PLUS1_CARD, CARD_W, 150)
+    p.P1Card:SetPoint("TOPLEFT", p.ModeCard, "BOTTOMLEFT", 0, -W.GUT)
+    p.P1Card:Hide()
+    local body = p.P1Card.Body
+    -- Track checkbox: written on click only (read-time default false; AD-73 RF-3: no build-time write).
+    p.Plus1Track = W.CreateCheckbox(body, nil, L.MODES_PLUS1_TRACK)
+    p.Plus1Track:SetPoint("TOPLEFT", body, "TOPLEFT", COL1, -8)
+    p.Plus1TrackCap = body:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    p.Plus1TrackCap:SetPoint("TOPRIGHT", body, "TOPRIGHT", -W.PAD, -10)
+    p.Plus1Note = W.CreateCaption(body, nil, 2)
+    p.Plus1Note:SetPoint("TOPLEFT", body, "TOPLEFT", COL1, -32)
+    p.Plus1Note:SetWidth(CARD_W - 6 - 2 * W.PAD)
+    function p.PaintPlus1Caps()
+      local on = (S:View("modes") or {}).Plus1TrackOS == true
+      p.Plus1TrackCap:SetText(on and L.MODES_PLUS1_TRACK_ON or L.MODES_PLUS1_TRACK_DEF)
+      p.Plus1Note:SetText(on and ((L.MODES_PLUS1_ON_1 or "") .. " " .. (L.MODES_PLUS1_ON_2 or ""))
+        or ((L.MODES_PLUS1_OFF_1 or "") .. " " .. (L.MODES_PLUS1_OFF_2 or "")))
+    end
+    p.Plus1Track:SetScript("OnClick", function(self)
+      local on = self:GetChecked() and true or false
+      M().Plus1TrackOS = on
+      p.PaintPlus1Caps()
+      S:Changed("looting")
+      PlaySound(808)
+    end)
+    p.Plus1Track:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:SetText(L.MODES_PLUS1_TRACK, 0.25, 0.75, 0.90, 1, true)
+      GameTooltip:AddLine((L.MODES_PLUS1_OFF_1 or "") .. " " .. (L.MODES_PLUS1_OFF_2 or ""), 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    p.Plus1Track:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    p.Plus1RuleLabel = W.CreateText(body, "label", L.MODES_PLUS1_RULELINE_LABEL, "LEFT")
+    p.Plus1RuleLabel:SetPoint("TOPLEFT", body, "TOPLEFT", COL1, -66)
+    p.Plus1Rule = W.CreateReadOnlyTextBox(body, 432, 22)
+    p.Plus1Rule:SetPoint("TOPLEFT", body, "TOPLEFT", COL1, -80)
+    p.Plus1Rule:SetText(L.PLUS1_RULELINE)
+    p.TeamNote = W.CreateText(body, "caption", "", "LEFT", "textMuted")
+    p.TeamNote:SetPoint("TOPLEFT", body, "TOPLEFT", COL1, -112)
+    -- Mode card team strip (Δ-81.1): Guild "+1 counts: <team>"; Community "Team: <name>"
+    p.TeamStrip = W.CreateTeamStrip(p.ModeCard.Body, FIELD_W, "")
+    p.TeamStrip:SetHeight(22)
+    p.TeamStrip:Hide()
+    -- Hidden-values strip (O-81.10)
+    p.HiddenStrip = CreateFrame("Frame", nil, p)
+    p.HiddenStrip:SetSize(CARD_W, 34)
+    p.HiddenStrip.Text = W.CreateCaption(p.HiddenStrip, nil, 2)
+    p.HiddenStrip.Text:SetPoint("TOPLEFT", p.HiddenStrip, "TOPLEFT", COL1, -2)
+    p.HiddenStrip.Text:SetWidth(CARD_W - 2 * COL1)
+    p.HiddenStrip.Text:SetText((L.MODES_PLUS1_HIDDEN_1 or "") .. " " .. (L.MODES_PLUS1_HIDDEN_2 or ""))
+    p.HiddenStrip:Hide()
+  end
+
   -- Pane height = the visible card stack (Mode card fitted to its caption + Cost + Bid, + Roll when shown,
   -- with 8 px gaps); the region's rail covers any overflow. Recomputed on build, OnShow and every mode switch.
   -- AD-21.2 (BR-14.1): the Mode card follows its caption's rendered height; the relative card chain
   -- (Cost -> Mode BOTTOMLEFT -8, Bid -> Cost, Roll -> Bid) moves with it, and the pane height is the visible stack.
   local MODE_MIN_H, MODE_CHROME_H, COST_H, BID_H, ROLL_H = 130, 90, 131, 185, 115   -- 90 = 77 caption top + 10 pad + 3 inset
+  -- CDKP-081 (AD-84 §9.1): MS > OS +1 geometry. The Rules card replaces the Cost card; the Bid card is trimmed (Δ-81.2).
+  local P1_RULES_H, P1_BID_H, P1_HIDDEN_H, P1_STRIP_H = 150, 104, 34, 28
+  local P1_HIDE = { "MaxBidBehaviorDropDown", "MaxBidBehaviorHeader", "AntiSnipe", "ZeroSumType", "ZeroSumTypeHeader",
+    "RollRangeNote", "SubZeroBidding", "AllowNegativeBidders" }
+  local function IsP1() return CommDKP.RollRules.IsPlusOne(S:View("modes") or core.DB.modes) end
+  local function Plus1TeamText()
+    local PRM = CommDKP.PRM
+    local team = PRM and PRM:IsPRMContext(PRM:GetActiveContext())
+    local P1 = CommDKP.PlusOne
+    local name = P1 and P1.TeamName and P1.TeamName(P1.TeamKey()) or ""
+    local fmt = team and (L.PLUS1_TEAMSTRIP_TEAM or "Team: %s") or (L.PLUS1_TEAMSTRIP_GUILD or "+1 counts: %s")
+    return fmt:format(name), name
+  end
+  -- The single place that shows / hides / re-anchors the MS > OS +1 blocks. It never writes M().
+  local function ApplyPlusOneLayout(on)
+    local p = f.DKPModesMain
+    if not on and not p.cdkpP1On then return end
+    p.cdkpP1On = on or nil
+    if on then
+      for _, k in ipairs(P1_HIDE) do if p[k] then p[k]:Hide() end end
+      p.CostCard:Hide()
+      p.P1Card:Show()
+      p.BidCard:ClearAllPoints(); p.BidCard:SetPoint("TOPLEFT", p.P1Card, "BOTTOMLEFT", 0, -W.GUT)
+      p.BidCard:SetHeight(P1_BID_H)
+      p.ChannelsDropDown:ClearAllPoints(); p.ChannelsDropDown:SetPoint("TOPLEFT", p.BidCard.Body, "TOPLEFT", COL1, -22)
+      p.EnableMsOs:ClearAllPoints(); p.EnableMsOs:SetPoint("TOPLEFT", p.BidCard.Body, "TOPLEFT", COL1, -60)
+      p.EnableMsOsCap:ClearAllPoints(); p.EnableMsOsCap:SetPoint("TOPRIGHT", p.BidCard.Body, "TOPRIGHT", -W.PAD, -62)
+      p.EnableMsOs:SetChecked(true); p.EnableMsOs:Disable()          -- locked ON here (display only; saved value kept)
+      p.EnableMsOsCap:SetText(L.MODES_MSOS_LOCKED)
+      p.RollContainer:Hide()
+      p.HiddenStrip:ClearAllPoints(); p.HiddenStrip:SetPoint("TOPLEFT", p.BidCard, "BOTTOMLEFT", 0, -W.GUT)
+      p.HiddenStrip:Show()
+      p.Plus1Track:SetChecked((S:View("modes") or {}).Plus1TrackOS == true)
+      p.PaintPlus1Caps()
+      local txt, name = Plus1TeamText()
+      p.TeamStrip.Text:SetText(txt)
+      p.TeamNote:SetText((L.MODES_PLUS1_TEAMNOTE or "%s"):format(name))
+      p.TeamStrip:Show()
+    else
+      p.P1Card:Hide(); p.HiddenStrip:Hide(); p.TeamStrip:Hide()
+      p.CostCard:Show()
+      p.BidCard:ClearAllPoints(); p.BidCard:SetPoint("TOPLEFT", p.CostCard, "BOTTOMLEFT", 0, -W.GUT)
+      p.BidCard:SetHeight(BID_H)
+      p.ChannelsDropDown:ClearAllPoints(); p.ChannelsDropDown:SetPoint("TOPLEFT", p.BidCard.Body, "TOPLEFT", COL1, -70)
+      p.EnableMsOs:ClearAllPoints(); p.EnableMsOs:SetPoint("TOPLEFT", p.BidCard.Body, "TOPLEFT", COL1, -130)
+      p.EnableMsOsCap:ClearAllPoints(); p.EnableMsOsCap:SetPoint("TOPRIGHT", p.BidCard.Body, "TOPRIGHT", -W.PAD, -132)
+      p.EnableMsOs:Enable()
+      local m = S:View("modes") or {}
+      local msos = CommDKP.SpecTier.Enabled(m)
+      p.EnableMsOs:SetChecked(msos)
+      p.EnableMsOsCap:SetText(msos and L.MODES_MSOS_ON or L.MODES_MSOS_OFF)
+      -- restore the build-time visibility rules (no writes)
+      local zs, cv = m.ZeroSumBidType, m.costvalue
+      local isMin, isZS = m.mode == "Minimum Bid Values", m.mode == "Zero Sum"
+      local maxBid = isMin or (isZS and zs ~= "Static")
+      p.MaxBidBehaviorDropDown:SetShown(maxBid); p.MaxBidBehaviorHeader:SetShown(maxBid)
+      p.AntiSnipe:Show()
+      p.ZeroSumType:SetShown(isZS); p.ZeroSumTypeHeader:SetShown(isZS)
+      local szHidden = cv == "Percent" or (isZS and zs == "Static")
+      p.SubZeroBidding:SetShown(not szHidden)
+      p.AllowNegativeBidders:SetShown(not (szHidden or m.SubZeroBidding == false))
+      p.RollContainer:SetShown(CommDKP.RollRules.IsRollCapture(m))
+      if p.RefreshRollNote then p.RefreshRollNote() end
+    end
+  end
+  f.DKPModesMain.ApplyPlusOneLayout = ApplyPlusOneLayout
   local function LayoutModesMain()
     local pane = f.DKPModesMain
+    local p1 = IsP1()
+    ApplyPlusOneLayout(p1)
     local d = pane.ModeDescription
     local hc = d and d.GetStringHeight and d:GetStringHeight() or 0
     if not hc or hc < 1 then hc = 120 end                       -- fonts not laid out yet: assume 10 caption lines
     local modeH = math.max(MODE_MIN_H, math.ceil(hc) + MODE_CHROME_H)
+    local h
+    if p1 then
+      modeH = modeH + P1_STRIP_H                                  -- room for the team strip under the caption
+      pane.TeamStrip:ClearAllPoints(); pane.TeamStrip:SetPoint("TOPLEFT", d, "BOTTOMLEFT", 0, -6)
+      h = modeH + W.GUT + P1_RULES_H + W.GUT + P1_BID_H + W.GUT + P1_HIDDEN_H
+    else
+      h = modeH + W.GUT + COST_H + W.GUT + BID_H
+      if pane.RollContainer and pane.RollContainer:IsShown() then h = h + W.GUT + ROLL_H end
+    end
     pane.ModeCard:SetHeight(modeH)
-    local h = modeH + W.GUT + COST_H + W.GUT + BID_H
-    if pane.RollContainer and pane.RollContainer:IsShown() then h = h + W.GUT + ROLL_H end
     pane:SetHeight(h)
     local sf = f.ScrollFrame
     if sf and sf.UpdateRail and sf.GetScrollChild and sf:GetScrollChild() == pane then
@@ -1317,15 +1462,16 @@ if core.DB.modes.rolls.maxKarma == nil then
     local mode, zs, cv = m.mode, m.ZeroSumBidType, m.costvalue
     local isMin, isStatic = mode == "Minimum Bid Values", mode == "Static Item Values"
     local isRoll, isZS = mode == "Roll Based Bidding", mode == "Zero Sum"
+    local isP1 = mode == "MS > OS +1"
     DD:CloseDropDownMenus()                                          -- an open list would show stale checks
     -- Mode card
     CurMode = mode
     LocalMode = (isMin and L["MINBIDVALUESHEAD"]) or (isStatic and L["STATICITEMVALUESHEAD"])
-      or (isRoll and L["ROLLBIDDINGHEAD"]) or (isZS and L["ZEROSUMHEAD"]) or nil
+      or (isRoll and L["ROLLBIDDINGHEAD"]) or (isZS and L["ZEROSUMHEAD"]) or (isP1 and L.MODE_MSPLUS1) or nil
     DD:UIDropDownMenu_SetText(p.ModesDropDown, LocalMode)
     p.ModeDescriptionHeader:SetText(LocalMode or "")
     p.ModeDescription:SetText((isMin and MinBidDescription) or (isStatic and StaticDescription)
-      or (isRoll and RollDescription) or (isZS and ZeroSumDescription) or "")
+      or (isRoll and RollDescription) or (isZS and ZeroSumDescription) or (isP1 and Plus1Description) or "")
     -- Cost card
     DD:UIDropDownMenu_SetText(p.RoundDropDown, m.rounding)
     DD:UIDropDownMenu_SetText(p.ItemCostDropDown, L[string.upper(cv or "Integer")])
@@ -1348,6 +1494,7 @@ if core.DB.modes.rolls.maxKarma == nil then
       p.EnableMsOs:SetChecked(msos)
       p.EnableMsOsCap:SetText(msos and L.MODES_MSOS_ON or L.MODES_MSOS_OFF)
     end
+    if p.Plus1Track then p.Plus1Track:SetChecked(m.Plus1TrackOS == true) end   -- read-time default false (Δ-81.3)
     -- Roll card
     local rc = p.RollContainer
     DD:UIDropDownMenu_SetText(rc.RollBiddingModeDropdown, m.RollMode or "Default")

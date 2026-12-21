@@ -74,6 +74,7 @@ function CommDKP:BidsSubmitted_Clear()
   Bids_Submitted = {};
   rollDecl = {}                                   -- AD-73 §6.1: the award ends the auction's MS/OS state
   core.AuctionMsOs = nil
+  core.AuctionPlus1 = nil                         -- AD-84 §8.1
 end
 
 -- CDKP-036 (AD-42 §4): the PRM namespace while a Community Team context executes, else nil (Guild Mode).
@@ -123,11 +124,34 @@ end
 local function InnerBid(a, b) return (tonumber(a.bid) or 0) > (tonumber(b.bid) or 0) end
 local function InnerDkp(a, b) return (tonumber(a.dkp) or 0) > (tonumber(b.dkp) or 0) end
 
+-- AD-84 §7.2: p1 snapshot on an entry of a `#P` auction (the latched team). OS with Track OFF: 0 + p1x (en dash).
+local function StampP1(e)
+  local a = core.AuctionPlus1
+  if not (a and type(e) == "table") then return end
+  if e.spec == "OS" and not a.track then
+    e.p1, e.p1x = 0, true
+  else
+    e.p1, e.p1x = CommDKP.PlusOne.Count(a.key, e.player, e.spec == "OS" and "OS" or "MS"), nil
+  end
+end
+
+-- AD-84 §7.2: re-stamp every entry when the team's ledger moved (O(B)). Returns true when it did.
+local function RefreshP1()
+  local a = core.AuctionPlus1
+  if not a then return false end
+  local ver = CommDKP.PlusOne.Version(a.key)
+  if ver == a.ver then return false end
+  a.ver = ver
+  for i = 1, #Bids_Submitted do StampP1(Bids_Submitted[i]) end
+  return true
+end
+
 -- AD-42 §4.2 (E-7) + AD-63 §3.5: bid list sharing, Guild and Community Teams alike: at most one per second (trailing,
 -- latest state, in the context that scheduled it); final = true drops the pending flush and sends at once.
 local pendingShare = nil                 -- { ctx = context the scheduled flush belongs to }
 
 local function SendBidCopy()
+  RefreshP1()                                              -- AD-84: raiders trust the officer's p1
   local copy = {}
   for i = 1, #Bids_Submitted do copy[i] = Bids_Submitted[i] end
   CommDKP.Sync:SendData("CommDKPBidShare", copy)
@@ -222,6 +246,51 @@ local function RollPattern()
   return rollPat
 end
 
+-- AD-84 §8.3: `#P` roll capture. Group members only, no roster check (PUGs), 1-100 = MS / 1-99 = OS, a `!bid`
+-- declaration beats the range. Logic only: the paint is requested, never done here (AD-63).
+local function Plus1_OnRoll(name, roll, low, high)
+  local P1, RR = CommDKP.PlusOne, CommDKP.RollRules
+  if not P1.InGroup(name) then return end                  -- silent: nearby /roll
+  low, high = tonumber(low), tonumber(high)
+  if low ~= 1 or (high ~= 100 and high ~= 99) then
+    CommDKP:SendChat(P1.Chat(L["PLUS1_DECLINE"]:format(low or 0, high or 0)), "WHISPER", nil, name)
+    return
+  end
+  local lname, dup = name:lower(), false
+  for i = 1, #Bids_Submitted do
+    local p = Bids_Submitted[i] and Bids_Submitted[i].player
+    if type(p) == "string" and p:lower() == lname then dup = true; break end
+  end
+  if dup then
+    CommDKP:SendChat(L["ONLYONEROLLWARN"], "WHISPER", nil, name)
+    CommDKP:BidScrollFrame_Request()
+    return
+  end
+  local spec = rollDecl[lname] or (high == 99 and "OS" or "MS")
+  local r = tonumber(roll)
+  RefreshP1()
+  local entry = { player = name, roll = r, range = " ("..low.."-"..high..")", spec = spec }
+  StampP1(entry)
+  local best = CommDKP.SpecTier.Best(Bids_Submitted, RR.CompareEntries)
+  local isTop = (not best) or RR.CompareEntries(entry, best)
+  if core.DB.modes.AnnounceBid and isTop then
+    local tag = entry.p1x and L["PLUS1_TAG_NOCOUNT"]:format(spec) or L["PLUS1_TAG"]:format(spec, entry.p1)
+    local msgTarget = core.DB.modes.AnnounceRaidWarning and "RAID_WARNING" or "RAID"
+    local line
+    if core.DB.modes.AnnounceBidName then
+      line = L["PLUS1_NEWHIGHROLLER"]:format(name, r, tag)
+    else
+      line = L["PLUS1_NEWHIGHROLL"]:format(r, tag)
+    end
+    CommDKP:SendChat(P1.Chat(line), msgTarget)
+  end
+  table.insert(Bids_Submitted, entry)
+  local BA = CommDKP.BidAck
+  if BA then BA:Sync(name, nil, (OwnAck(name))) end
+  if core.DB.modes.BroadcastBids then ShareBids() end
+  CommDKP:BidScrollFrame_Request()
+end
+
 local function Roll_OnEvent(self, event, arg1, ...)
   if event == "CHAT_MSG_SYSTEM" and core.BidInProgress then
     -- CDKP-003: system text can be a Secret Value in restricted contexts; never pattern-match it.
@@ -232,6 +301,7 @@ local function Roll_OnEvent(self, event, arg1, ...)
 
     for name, roll, low, high in string.gmatch(arg1, pattern) do
       name = BidderName(name)                          -- AD-13.3 / AD-42 §4.2
+      if core.AuctionPlus1 then Plus1_OnRoll(name, roll, low, high); return end   -- AD-84 §8.3
       local tbl = CommDKP:GetTable(CommDKP_DKPTable, true)
       local row = RosterRow(tbl, name)                 -- AD-63 §3.2
       if not row then
@@ -312,6 +382,32 @@ local function BidCmd(...)
   return cmd;
 end
 
+-- AD-84 §7.3: the `#P` `!bid` reply (any sender; no DKP roster gate). Outside the whisper body on purpose (§8.4).
+local function Plus1RollReply(pb, name)
+  if pb.kind ~= "spec" or not pb.spec then return L["PLUS1_HOWTO"] end
+  local key, e = name:lower(), nil
+  for i = 1, #Bids_Submitted do
+    local p = Bids_Submitted[i] and Bids_Submitted[i].player
+    if type(p) == "string" and p:lower() == key then e = Bids_Submitted[i]; break end
+  end
+  local declared = (L["PLUS1_DECLARED"]):format(L["MSOS_" .. pb.spec])
+  if not e then
+    rollDecl[key] = pb.spec
+    return declared
+  elseif pb.spec == (CommDKP.SpecTier.Rank(e) == 2 and "OS" or "MS") then
+    return declared                                          -- idempotent
+  elseif pb.spec == "OS" then
+    e.spec = "OS"; rollDecl[key] = "OS"                      -- D-73.10: a captured roll may only drop MS -> OS
+    StampP1(e)
+    local BA = CommDKP.BidAck
+    if BA then BA:Sync(e.player, nil, (OwnAck(e.player))) end
+    if core.DB.modes.BroadcastBids then ShareBids() end
+    CommDKP:BidScrollFrame_Request()
+    return declared
+  end
+  return L["MSOS_ROLLLOCKED"]
+end
+
 function CommDKP_CHAT_MSG_WHISPER(text, ...)
   local name = ...;
   -- CDKP-003 (AC-3): refuse Secret Value text/sender before any string operation.
@@ -340,11 +436,13 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
     if core.BidInProgress then
       -- AD-45 §6.2 (Q-45.6): in a roll auction !bid never inserts or charges; it replies with the roll range
       local R = CommDKP.RollRules
-      if R.IsRollCapture(core.DB.modes) then
+      if R.CapturesRolls(core.DB.modes) then
         local reply
         local pb = CommDKP.SpecTier.ParseBid(text)        -- AD-73 §6.3
         if pb.kind == "cancel" then
           reply = L["ROLLNOCANCEL"]
+        elseif core.AuctionPlus1 then
+          reply = Plus1RollReply(pb, name)                -- AD-84 §7.3
         else
           local d = tonumber(CommDKP:GetPlayerDKP(name))
           if not d then
@@ -1072,6 +1170,10 @@ local function StartBidding()
   core.BidInProgress = true;
   rollDecl = {}                                                -- AD-73 §6.1: latch MS/OS for this auction (toggling mid-auction has no effect)
   core.AuctionMsOs = CommDKP.SpecTier.Enabled(core.DB.modes) or nil
+  -- AD-84 §8.1: latch for the whole auction (a mode / Track change mid-auction has no effect)
+  core.AuctionPlus1 = CommDKP.RollRules.IsPlusOne(core.DB.modes)
+    and { key = CommDKP.PlusOne.TeamKey(core.AuctionCtx), track = CommDKP.RollRules.TrackOS(core.DB.modes), ver = nil } or nil
+  if core.AuctionPlus1 then core.AuctionMsOs = true end
   local msosTok = core.AuctionMsOs and "S" or nil
   if CommDKP.BidAck then CommDKP.BidAck:StartOwn(core.AuctionCtx, CurrItemForBid) end   -- AD-54: my window's auction = my auction
 
@@ -1133,12 +1235,18 @@ local function StartBidding()
     end
   else
     if core.DB.modes.costvalue == "Percent" then perc = "%" else perc = " DKP" end;
-    CommDKP:BroadcastBidTimer(core.BiddingWindow.bidTimer:GetText(), core.BiddingWindow.item:GetText().." Cost: "..core.BiddingWindow.cost:GetNumber()..perc, CurrItemIcon)
-    local isRoll = CommDKP.RollRules.IsRollCapture(core.DB.modes)   -- AD-45 §3.3.4: "#R" marks a roll auction
-    CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.cost:GetText()..perc.."#"..CurrItemIcon.."#0"..(isRoll and "#R" or "")..(msosTok and (isRoll and "#S" or "##S") or ""))
+    local isRoll = CommDKP.RollRules.CapturesRolls(core.DB.modes)   -- AD-45 §3.3.4: "#R" marks a roll auction (AD-84: incl. #P)
+    if core.AuctionPlus1 then
+      -- AD-84 §7.1: no cost in this mode: BidInfo#<item>#0#<icon>#0#R#S#P, title = the item text only
+      CommDKP:BroadcastBidTimer(core.BiddingWindow.bidTimer:GetText(), core.BiddingWindow.item:GetText(), CurrItemIcon)
+      CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#0#"..CurrItemIcon.."#0#R#S#P")
+    else
+      CommDKP:BroadcastBidTimer(core.BiddingWindow.bidTimer:GetText(), core.BiddingWindow.item:GetText().." Cost: "..core.BiddingWindow.cost:GetNumber()..perc, CurrItemIcon)
+      CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.cost:GetText()..perc.."#"..CurrItemIcon.."#0"..(isRoll and "#R" or "")..(msosTok and (isRoll and "#S" or "##S") or ""))
+    end
     CommDKP:BidInterface_Toggle()
     
-    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.cost:GetText()..perc, CurrItemIcon, 0, isRoll and "R" or nil, msosTok)
+    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.AuctionPlus1 and "0" or (core.BiddingWindow.cost:GetText()..perc), CurrItemIcon, 0, isRoll and "R" or nil, msosTok, core.AuctionPlus1 and "P" or nil)
   end
 
   if core.BidInterface then                    -- AD-42 §4.1 (36F): my own Bid Interface shows this auction's team
@@ -1146,7 +1254,11 @@ local function StartBidding()
     W.RepaintWindowTeam(core.BidInterface)
   end
 
-  if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
+  -- AD-84 §8.9: new-raid prompt (PlusOneUI, chunk 84L) when present; never blocks the auction
+  local P1UI = core.AuctionPlus1 and CommDKP.PlusOneUI
+  if P1UI and P1UI.MaybePrompt then P1UI:MaybePrompt(core.AuctionPlus1.key) end
+
+  if CommDKP.RollRules.CapturesRolls(core.DB.modes) then
     events:RegisterEvent("CHAT_MSG_SYSTEM")
     events:SetScript("OnEvent", Roll_OnEvent);
   end
@@ -1176,7 +1288,14 @@ local function StartBidding()
     end
     if teamAuction and channelText == "" then channelText = L["BIDCHANNEL_ADDON"] or "the CommunityDKP bid window" end
 
-    if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
+    if core.AuctionPlus1 then
+      -- AD-84 §8.7: item link stays unescaped (a doubled `|` breaks the link); over-long links fall back to the name
+      local item = core.BiddingWindow.item:GetText()
+      local head = L["PLUS1_ROLLFOR"]:format(item)
+      if #head > 255 then head = L["PLUS1_ROLLFOR"]:format((CommDKP:ParseItemLink(item)) or item) end
+      CommDKP:SendChat(head, "RAID_WARNING")
+      CommDKP:SendChat(CommDKP.PlusOne.Chat(L["PLUS1_RULELINE"]), "RAID_WARNING")
+    elseif CommDKP.RollRules.IsRollCapture(core.DB.modes) then
       CommDKP:SendChat(L["ROLLFOR"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.cost:GetText()..perc..")", "RAID_WARNING")
       CommDKP:SendChat(L["TOBIDROLLRANGE"].." "..channelText.." "..L["WITH"].." !dkp", "RAID_WARNING")
     elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
@@ -1280,6 +1399,7 @@ function CommDKP:ClearBidWindow()
   SelectedBidder = {}
   rollDecl = {}                                -- AD-73 §6.1
   core.AuctionMsOs = nil
+  core.AuctionPlus1 = nil                      -- AD-84 §8.1
   lastTie = nil
   if core.DB.modes.BroadcastBids then
     ShareBids(true)
@@ -1748,6 +1868,7 @@ function CommDKP:BidScrollFrame_Update()
       showRows = numrows
     end
 
+    if RefreshP1() and core.DB.modes.BroadcastBids and core.BidAuctioneer then ShareBids() end   -- AD-84 §7.2
     SortBidTable()
     -- AD-45 §6.5: tie for the highest roll -> gold roll cells + a one-line notice to the auctioneer only
     local R = CommDKP.RollRules

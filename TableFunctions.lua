@@ -88,7 +88,9 @@ local function CountDown(time)
 	end
 end
 
-local function DKPTable_OnClick(self)   
+local function DKPTable_OnClick(self)
+	if self.cdkpP1Only or self.cdkpP1Divider then return end   -- CDKP-081 84K: display-only rows are never selectable
+	--   
 	local offset = FauxScrollFrame_GetOffset(CommDKP.DKPTable) or 0
 	local index, TempSearch;
 	SelectedRow = self.index
@@ -1102,6 +1104,16 @@ local function RightClickMenu(self)
 
 	if CommDKP.PRM and CommDKP.PRM.routing then ApplyPRMMenu(menu, self.index) end
 
+	-- CDKP-081 84K: officers get `Adjust +1s...` first, only in MS > OS +1 (the other entries are unchanged)
+	if core.IsOfficer and CommDKP.RollRules.IsPlusOne(core.DB.modes) and core.WorkingTable[self.index] then
+		local name = core.WorkingTable[self.index].player
+		tinsert(menu, 1, { text = L["PLUS1_ADJUST"], notCheckable = true, func = function()
+			LibDD:CloseDropDownMenus()
+			local ui = CommDKP.PlusOneUI                             -- installed by chunk 84L
+			if ui and ui.OpenAdjust then ui:OpenAdjust(name) end
+		end })
+	end
+
 	LibDD:EasyMenu(menu, menuFrame, "cursor", 0 , 0, "MENU", 1);
 end
 
@@ -1157,7 +1169,25 @@ end
 local function Row_OnLeave(self)
 	if self.cdkpRosterPRM then LeaveRosterRow() else GameTooltip:Hide() end
 end
-local function Row_OnMouseDown(self, button) if button == "RightButton" then RightClickMenu(self) end end
+-- CDKP-081 84K (AD-84 s9.3, D-81.11): the only menu a "Not on roster" row offers.
+local function PlusOneOnlyMenu(self)
+	local name = self.cdkpP1Only
+	if not (core.IsOfficer and name) then return end
+	LibDD:EasyMenu({
+		{ text = name, isTitle = true, notCheckable = true },
+		{ text = L["PLUS1_ADJUST"], notCheckable = true, func = function()
+			LibDD:CloseDropDownMenus()
+			local ui = CommDKP.PlusOneUI                             -- installed by chunk 84L
+			if ui and ui.OpenAdjust then ui:OpenAdjust(name) end
+		end },
+	}, menuFrame, "cursor", 0, 0, "MENU", 1)
+end
+local function Row_OnMouseDown(self, button)
+	if button ~= "RightButton" then return end
+	if self.cdkpP1Divider then return end
+	if self.cdkpP1Only then return PlusOneOnlyMenu(self) end
+	RightClickMenu(self)
+end
 local function Empty_OnClick() CommDKP_RestoreFilterOptions() end          -- restores filter selections to default on click
 CommDKP.RosterSeams = { onEnter = Row_OnEnter, onLeave = Row_OnLeave, onMouseDown = Row_OnMouseDown,
 	onClick = DKPTable_OnClick, emptyClick = Empty_OnClick }             -- test seam (session-only)
@@ -1315,7 +1345,67 @@ function CommDKP:PaintWaitPanel()
 	PaintWaitVariant(panel, teamId)
 end
 
+-- CDKP-081 84K (AD-84 s9.3): MS > OS +1 cells. Display only: no stored field is read for writing or changed.
+local P1_ROW_BASE_COLOR = { 1, 1, 1, 1 }
+local function P1Centers(track)                       -- row x of the +1 cell centres (the DKP column is the right 40%)
+	local x0, w = core.TableWidth * 0.6, core.TableWidth * 0.4
+	if track then return x0 + w * 0.25, x0 + w * 0.75 end
+	return x0 + w * 0.5, nil
+end
+local function P1Cell(row, track)                      -- re-anchors DKPInfo[3] (+ the OS cell) once per paint of a +1 row
+	local cx1, cx2 = P1Centers(track)
+	local c3 = row.DKPInfo[3]
+	if not row.cdkpP1Cols then
+		row.cdkpP1Cols = true
+		P1_ROW_BASE_COLOR[1], P1_ROW_BASE_COLOR[2], P1_ROW_BASE_COLOR[3], P1_ROW_BASE_COLOR[4] = c3:GetTextColor()
+		row.cdkpP1Base = { P1_ROW_BASE_COLOR[1], P1_ROW_BASE_COLOR[2], P1_ROW_BASE_COLOR[3], P1_ROW_BASE_COLOR[4] }
+	end
+	c3:ClearAllPoints(); c3:SetPoint("CENTER", row, "LEFT", cx1, 0)
+	c3.adjusted:SetText(""); c3.adjustedArrow:SetTexture(nil)
+	local rr = c3.rollrange; if rr then rr:SetText(""); rr:Hide() end
+	if not row.P1os then row.P1os = W.CreateText(row, "body", nil, "CENTER") end
+	if cx2 then
+		row.P1os:ClearAllPoints(); row.P1os:SetPoint("CENTER", row, "LEFT", cx2, 0); row.P1os:Show()
+	else
+		row.P1os:Hide()
+	end
+end
+local function P1Restore(row)                          -- back to the Total DKP cell layout
+	if not row.cdkpP1Cols then return end
+	row.cdkpP1Cols = nil
+	local c3 = row.DKPInfo[3]
+	c3:ClearAllPoints(); c3:SetPoint("RIGHT", row, "RIGHT", -80, 0)
+	local b = row.cdkpP1Base
+	if b then c3:SetTextColor(b[1], b[2], b[3], b[4]) end
+	if row.P1os then row.P1os:Hide() end
+end
+local function P1ResetFlags(row)
+	row.cdkpP1Only, row.cdkpP1Divider = nil, nil
+end
+
+-- Holders that are not in the viewed team's roster. Cached by P1 stamp + roster stamp + Track.
+local pugCache = { sig = nil, list = {} }
+local function P1Pugs(teamKey, state, track)
+	local roster = CommDKP:GetTable(CommDKP_DKPTable, true) or {}
+	local sig = tostring(teamKey) .. "|" .. tostring(state.version) .. "|" .. tostring(CommDKP:Index_Stamp(roster)) .. "|" .. #roster .. "|" .. tostring(track)
+	if pugCache.sig == sig then return pugCache.list end
+	local onRoster = {}
+	for i = 1, #roster do
+		local p = roster[i] and roster[i].player
+		if type(p) == "string" then onRoster[p:lower()] = true end
+	end
+	local list = {}
+	for _, k in ipairs(state.holders) do
+		if not onRoster[k] and ((state.ms[k] or 0) > 0 or (track and (state.os[k] or 0) > 0)) then
+			list[#list + 1] = k
+		end
+	end
+	pugCache.sig, pugCache.list = sig, list
+	return list
+end
+
 local lastRollHeader   -- CDKP-039 45G: last IsRollCapture state applied to the roster header
+local lastP1           -- CDKP-081 84K: last MS > OS +1 state applied to the roster header
 function CommDKP:DKPTable_Update()
 	local ui = CommDKP.UIConfig
 	if not (ui and ui:IsShown()) then return end                 -- D-38.12 (BR-38.66): no main window yet
@@ -1326,6 +1416,21 @@ function CommDKP:DKPTable_Update()
 		CommDKP:ApplyRollColumnHeader()
 	end
 	local probe = core.UIProbe; if probe then probe.render = (probe.render or 0) + 1 end   -- AD-62 (62B)
+
+	-- CDKP-081 84K: zero extra work outside MS > OS +1 (one boolean compare after the leave pass)
+	local p1 = CommDKP.RollRules.IsPlusOne(core.DB.modes)
+	local p1Key, p1State, p1Track, p1Pugs, p1Pad
+	if p1 then
+		local P1 = CommDKP.PlusOne
+		p1Key = P1.TeamKey()
+		p1State = P1.State(p1Key)
+		p1Track = CommDKP.RollRules.TrackOS(core.DB.modes)
+		p1Pugs = P1Pugs(p1Key, p1State, p1Track)
+		CommDKP:ApplyPlusOneHeader(true, p1Track, p1Key, #p1State.holders)
+	elseif lastP1 then
+		CommDKP:ApplyPlusOneHeader(false)
+	end
+	lastP1 = p1
 
 	-- AD-62 (62B) §5.1: repair block removed (CommDKP:RepairRosterRecords runs in the sort pass); limited-view rebuild removed (D-62.11).
 	local wt = core.WorkingTable
@@ -1342,6 +1447,8 @@ function CommDKP:DKPTable_Update()
 	local sig = tostring(center) .. "|" .. tostring(teamId) .. "|" .. tostring(CommDKP.GuildRoster_GetRev and CommDKP:GuildRoster_GetRev() or 0)
 	if sig ~= dispSig then dispSig = sig; dispVer = dispVer + 1 end
 
+	if p1 and numOptions > 0 and #p1Pugs > 0 then p1Pad = #p1Pugs + 1 end   -- divider + display-only rows after the roster
+
 	local waitTeam = WaitingTeam()                         -- AD-70 §8.5: no row of a partial copy is ever shown
 	local waitPanel = rawget(CommDKP.DKPTable, "WaitPanel")
 	if waitTeam then
@@ -1349,9 +1456,12 @@ function CommDKP:DKPTable_Update()
 		waitPanel:Show()
 		PaintWaitVariant(waitPanel, waitTeam)
 		numOptions = 0
+		p1Pad = nil
 	elseif waitPanel then
 		waitPanel:Hide()
 	end
+	local rosterCount = numOptions
+	if p1Pad then numOptions = numOptions + p1Pad end
 
 	for i=1, core.TableNumRows do     -- show rows if they have values
 		local row, index = Rows[i], offset + i
@@ -1361,6 +1471,8 @@ function CommDKP:DKPTable_Update()
 			row:Show()
 			row.index = index
 			row.player = rec.player                              -- AD-62 §5.4: handlers read row.player
+			if row.cdkpP1Only or row.cdkpP1Divider then P1ResetFlags(row) end
+			if p1 then P1Cell(row, p1Track) else P1Restore(row) end
 			row.DKPInfo[1]:SetText(rec.player)
 			row.DKPInfo[1].rowCounter:SetText(index)
 			row.DKPInfo[1]:SetTextColor(d.c.r, d.c.g, d.c.b, 1)
@@ -1369,8 +1481,12 @@ function CommDKP:DKPTable_Update()
 			if center == "rank" and teamId then mid = (CommDKP:GetDisplayRank(rec.player, teamCtx)) end   -- AD-52 D-52.4: live, display only (I-62.6)
 			if mid ~= nil then row.DKPInfo[2]:SetText(mid) end
 
-			row.DKPInfo[3]:SetText(CommDKP_round(rec.dkp, rounding))
 			local CheckAdjusted = rec.dkp - rec.previous_dkp;
+			if p1 then
+				W.PaintPlusOne(row.DKPInfo[3], p1State.ms[d.key] or 0)
+				if p1Track then W.PaintPlusOne(row.P1os, p1State.os[d.key] or 0) end
+			else
+			row.DKPInfo[3]:SetText(CommDKP_round(rec.dkp, rounding))
 			if(CheckAdjusted > 0) then
 				CheckAdjusted = strjoin("", "+", CheckAdjusted)
 				row.DKPInfo[3].adjustedArrow:SetTexture("Interface\\AddOns\\CommunityDKPForever\\Media\\Textures\\green-up-arrow.png");
@@ -1380,9 +1496,12 @@ function CommDKP:DKPTable_Update()
 				row.DKPInfo[3].adjustedArrow:SetTexture(nil);
 			end
 			row.DKPInfo[3].adjusted:SetText("("..CommDKP_round(CheckAdjusted, rounding)..")");
+			end
 
 			local rr = row.DKPInfo[3].rollrange
-			if rollNow then
+			if p1 then
+				rr:SetText(""); rr:Hide()
+			elseif rollNow then
 				local lo, hi = CommDKP.RollRules.Range(core.DB.modes.rolls, rec.dkp)   -- D-39.D/E
 				rr:SetText("("..lo.."-"..hi..")")
 				rr:Show()  -- D-40.1
@@ -1394,13 +1513,41 @@ function CommDKP:DKPTable_Update()
 			PaintRow(row, sel[d.key] == true)
 			if d.isSelf then
 				row.DKPInfo[2]:SetText("|cff00ff00"..row.DKPInfo[2]:GetText().."|r")
-				row.DKPInfo[3]:SetText("|cff00ff00"..CommDKP_round(rec.dkp, rounding).."|r")
+				if not p1 then row.DKPInfo[3]:SetText("|cff00ff00"..CommDKP_round(rec.dkp, rounding).."|r") end
 				row:GetNormalTexture():SetAlpha(0.8)
 			end
 			if teamId then PaintRosterRow(row, rec, standbySet[rec.player] == true, stateReader) else ClearRosterRow(row) end
+		elseif p1Pad and index <= numOptions then
+			-- CDKP-081 84K (Delta-81.11): divider + "Not on roster" rows live only here, never in core.WorkingTable
+			local j = index - rosterCount
+			row:Show()
+			row.index = index
+			row.player = nil
+			ClearRosterRow(row)
+			P1Cell(row, p1Track)
+			PaintRow(row, false)
+			row:GetNormalTexture():SetAlpha(0)
+			row.DKPInfo[1].rowCounter:SetText("")
+			local info = row.DKPInfo
+			if j == 1 then
+				row.cdkpP1Divider, row.cdkpP1Only = true, nil
+				info[1]:SetText(""); info[3]:SetText("")
+				if row.P1os then row.P1os:SetText("") end
+				info[2]:SetText("|cff9a9488"..L["PLUS1_NOTROSTER"].."|r")
+			else
+				local k = p1Pugs[j - 1]
+				local nm = p1State.names[k] or k
+				row.cdkpP1Divider, row.cdkpP1Only = nil, nm
+				info[1]:SetText(nm)
+				info[1]:SetTextColor(0.847, 0.816, 0.753, 1)      -- #D8D0C0
+				info[2]:SetText("\226\128\147")
+				W.PaintPlusOne(info[3], p1State.ms[k] or 0)
+				if p1Track then W.PaintPlusOne(row.P1os, p1State.os[k] or 0) end
+			end
 		else
 			row:Hide()
 			row.player = nil                                     -- AD-62 §5.4
+			row.cdkpP1Only, row.cdkpP1Divider = nil, nil
 		end
 	end
 
@@ -1408,6 +1555,7 @@ function CommDKP:DKPTable_Update()
 		local row1 = Rows[1]
 		ClearRosterRow(row1)
 		row1.player = nil
+		P1ResetFlags(row1); P1Restore(row1)
 		row1.DKPInfo[1].rowCounter:SetText("")
 		row1.DKPInfo[1]:SetText("")
 		row1.DKPInfo[2]:SetText("|cffff6060"..L["NOENTRIESRETURNED"].."|r")

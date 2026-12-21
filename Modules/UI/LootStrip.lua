@@ -98,9 +98,9 @@ local function Render(inst)
 	local pre = hot and "E6D9BF" or "B9A789"
 	local text
 	if tier == 1 then
-		text = "|cff" .. pre .. d.prefix .. "|r |cff" .. body .. d.full .. "|r"
+		text = "|cff" .. pre .. d.prefix .. "|r |cff" .. body .. d.full .. (d.suffix or "") .. "|r"
 	elseif tier == 2 then
-		text = "|cff" .. body .. d.full .. "|r"
+		text = "|cff" .. body .. d.full .. (d.suffix or "") .. "|r"
 	else
 		text = "|cff" .. body .. d.compact .. "|r"
 	end
@@ -216,20 +216,28 @@ local function PaintInstance(inst, f, mode, geom, stale, waiting)
 	local canEdit = CommDKP:CanManage("settings.edit") == true
 	stale = stale == true
 
-	local d = Describe({ modes = modes, scope = mode == "team" and "team" or "guild", canEdit = canEdit, stale = stale })
+	-- CDKP-081 (O-81.9): Guild Mode + MS > OS +1 appends " · <Team>" at tiers 1-2 (counts are per team). Teams: none.
+	local teamName
+	if mode ~= "team" and modes and modes.mode == "MS > OS +1" and CommDKP.GetTeamName and CommDKP.GetCurrentTeamIndex then
+		local ok, v = pcall(function() return CommDKP:GetTeamName(CommDKP:GetCurrentTeamIndex()) end)
+		if ok and type(v) == "string" and v ~= "" then teamName = W.StripEscapes and W.StripEscapes(v) or v end
+	end
+	local d = Describe({ modes = modes, scope = mode == "team" and "team" or "guild", canEdit = canEdit, stale = stale,
+		teamName = teamName })
 	if not d then return end
+	d.suffix = (teamName and d.known) and (" · " .. teamName) or ""
 
 	local stripRight, _, avail = geom(f)
 	local officer = canEdit
-	local w1 = LS.TierWidth(MeasureWidth(strip, d.prefix .. " " .. d.full), officer)
-	local w2 = LS.TierWidth(MeasureWidth(strip, d.full), officer)
+	local w1 = LS.TierWidth(MeasureWidth(strip, d.prefix .. " " .. d.full .. d.suffix), officer)
+	local w2 = LS.TierWidth(MeasureWidth(strip, d.full .. d.suffix), officer)
 	local w3 = LS.TierWidth(MeasureWidth(strip, d.compact), false)
 	local tier, width, labelW = LS.PickTier(w1, w2, w3, avail)
 
 	-- keep the open tooltip's strip stable: skip a tier change while it is shown (UX §3.5)
 	if inst.tier and tier ~= inst.tier and GameTooltip and GameTooltip:IsOwned(strip) then return end
 
-	local key = table.concat({ tier, width, labelW or 0, d.title, d.compact, tostring(stale), tostring(canEdit), tostring(d.known) }, "\1")
+	local key = table.concat({ tier, width, labelW or 0, d.title, d.compact, d.suffix, tostring(stale), tostring(canEdit), tostring(d.known) }, "\1")
 	inst.d, inst.canEdit, inst.stripRight = d, canEdit, stripRight
 	if key == inst.key then return end
 	inst.key, inst.tier = key, tier

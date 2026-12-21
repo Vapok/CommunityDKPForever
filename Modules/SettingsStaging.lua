@@ -115,6 +115,7 @@ local ORDER_LIST = {
 	"modes.AnnounceRaidWarning", "modes.DeclineLowerBids", "modes.StandbyOptIn", "modes.AnnounceAward",
 	"modes.BroadcastBids", "modes.StoreBids", "modes.OnlineOnly", "modes.SameZoneOnly",
 	"modes.AnnounceLoot", "modes.AnnounceQuality",   -- CDKP-044 (AD-48 §6.2): after SameZoneOnly, T42 order unchanged
+	"modes.Plus1TrackOS",                            -- CDKP-081 (AD-84 §2.1): appended, existing order unchanged
 }
 for _, k in ipairs(S.DKP_BONUS) do ORDER_LIST[#ORDER_LIST + 1] = "DKPBonus." .. k end
 for _, s in ipairs(S.SLOTS) do ORDER_LIST[#ORDER_LIST + 1] = "MinBidBySlot." .. s end
@@ -147,6 +148,7 @@ local LABEL_KEY = {
 	["modes.BroadcastBids"] = "BROADCASTBIDS", ["modes.StoreBids"] = "LOGBIDS",
 	["modes.OnlineOnly"] = "ONLINEONLY", ["modes.SameZoneOnly"] = "INZONEONLY",
 	["modes.AnnounceLoot"] = "MODES_ANNOUNCE_CHECK", ["modes.AnnounceQuality"] = "MODES_QUALITY_LABEL",
+	["modes.Plus1TrackOS"] = "MODES_PLUS1_TRACK",
 	["DKPBonus.OnTimeBonus"] = "ONTIMEBONUS", ["DKPBonus.BossKillBonus"] = "BOSSKILLBONUS",
 	["DKPBonus.CompletionBonus"] = "RAIDCOMPLETIONBONUS", ["DKPBonus.NewBossKillBonus"] = "NEWBOSSKILLBONUS",
 	["DKPBonus.UnexcusedAbsence"] = "UNEXCUSEDABSENCE", ["DKPBonus.DecayPercentage"] = "DECAYPERCENTAGE",
@@ -171,8 +173,9 @@ function P.Label(path)
 	return path:match("([^%.]+)$") or path
 end
 
-local MODE_KEY = { "MINBIDVALUESHEAD", "STATICITEMVALUESHEAD", "ROLLBIDDINGHEAD", "ZEROSUMHEAD" }
-local MODE_NAME = { ["Minimum Bid Values"] = 1, ["Static Item Values"] = 2, ["Roll Based Bidding"] = 3, ["Zero Sum"] = 4 }
+local MODE_KEY = { "MINBIDVALUESHEAD", "STATICITEMVALUESHEAD", "ROLLBIDDINGHEAD", "ZEROSUMHEAD", "MODE_MSPLUS1" }
+local MODE_NAME = { ["Minimum Bid Values"] = 1, ["Static Item Values"] = 2, ["Roll Based Bidding"] = 3, ["Zero Sum"] = 4,
+	["MS > OS +1"] = 5 }
 local COSTSEL_KEY = { ["First Bidder"] = "FIRSTBIDDER", ["Second Bidder"] = "SECONDBIDDER",
 	["Second Bidder or Min"] = "SECONDBIDDERORMIN" }
 local MAXBEH_KEY = { ["Max DKP"] = "MAXBIDBEHAVIORMAXDKP", ["Max Item Value"] = "MAXBIDBEHAVIORMAXITEMVALUE",
@@ -659,8 +662,11 @@ function S:Validate(surface)
 	Flush(surface)
 	if not self.session then return true end
 	if surface == "looting" then
-		local rolls = self.session.work.modes and self.session.work.modes.rolls
-		if rolls and CommDKP.RollsInvalid and CommDKP.RollsInvalid(rolls) then
+		local wm = self.session.work.modes
+		local rolls = wm and wm.rolls
+		-- CDKP-081 (AD-84 §2.1): MS > OS +1 never reads the roll range (hidden, values kept): skip its check.
+		local plus1 = CommDKP.RollRules and CommDKP.RollRules.IsPlusOne(wm)
+		if not plus1 and rolls and CommDKP.RollsInvalid and CommDKP.RollsInvalid(rolls) then
 			StaticPopupDialogs["NOTIFY_ROLLS"] = {
 				text = "|CFFFF0000" .. (L.WARNING or "Warning") .. "|r: " .. (L.INVALIDROLLRANGE or ""),
 				button1 = L.OK or "OK", timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,

@@ -238,6 +238,10 @@ local function GetWF()
 			BIDCANCELLED = L["BIDCANCELLED"],
 			ROLLSPEC = (L["MSOS_ROLLSPEC"] or ""):match("^([^%%]*)"), ROLLLOCKED = (L["MSOS_ROLLLOCKED"] or ""):match("^([^%%]*)"),
 			manualDenied = L["YOURBID"].." "..L["MANUALLYDENIED"],
+			-- AD-84 §8.4: MS > OS +1 outgoing whispers (text before the first % / ( )
+			PLUS1_DECLINE = (L["PLUS1_DECLINE"] or ""):match("^([^%%%(]*)"),
+			PLUS1_DECLARED = (L["PLUS1_DECLARED"] or ""):match("^%%s([^%%%(]*)") or "",   -- tail after the leading %s
+			PLUS1_HOWTO = (L["PLUS1_HOWTO"] or ""):match("^([^%%%(]*)"),
 		}
 	end
 	return WF
@@ -282,6 +286,12 @@ ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER_INFORM", function(self, event,
 		elseif wf.ROLLSPEC ~= "" and strfind(msg, wf.ROLLSPEC, 1, true) == 1 then
 			return true
 		elseif wf.ROLLLOCKED ~= "" and strfind(msg, wf.ROLLLOCKED, 1, true) == 1 then
+			return true
+		elseif wf.PLUS1_DECLINE ~= "" and strfind(msg, wf.PLUS1_DECLINE, 1, true) == 1 then
+			return true
+		elseif wf.PLUS1_HOWTO ~= "" and strfind(msg, wf.PLUS1_HOWTO, 1, true) == 1 then
+			return true
+		elseif wf.PLUS1_DECLARED ~= "" and strfind(msg, wf.PLUS1_DECLARED, 1, true) ~= nil then
 			return true
 		end
 	end

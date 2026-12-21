@@ -75,7 +75,7 @@ local function FilterLists()
 	local zones, byZone = {}, {}
 	for i = 1, #loot do
 		local e = loot[i]
-		if type(e) == "table" then
+		if type(e) == "table" and e.hidden ~= true then   -- AD-84 §9.7: +1 event rows never reach the filter lists
 			local pl = e.player
 			if type(pl) == "string" and not e.de then
 				local k = pl:lower()
@@ -220,8 +220,13 @@ local function DeleteLootHistoryEntry(index)
 	}
 	local origSpec = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]].spec
 	if origSpec ~= nil then tempTable.spec = origSpec end   -- AD-73 §3.3 / §10.5: only when present (byte-identical otherwise)
+	local origRow = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]
+	if origRow.p1c ~= nil then                              -- AD-84 §5 / §9.7: the reversal row carries the +1 fields
+		tempTable.p1c = origRow.p1c
+		if origRow.p1t ~= nil then tempTable.p1t = origRow.p1t end
+	end
 
-	if search_player then
+	if search_player and origRow.p1c == nil then            -- +1 rows are zero-cost: never touch a DKP balance
 		CommDKP:GetTable(CommDKP_DKPTable, true)[search_player[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search_player[1][1]].dkp + tempTable.cost 							-- refund previous looter
 		CommDKP:GetTable(CommDKP_DKPTable, true)[search_player[1][1]].lifetime_spent = CommDKP:GetTable(CommDKP_DKPTable, true)[search_player[1][1]].lifetime_spent + tempTable.cost 		-- remove from lifetime_spent
 	end
@@ -248,6 +253,7 @@ local function CommDKPDeleteMenu(index)
 	local entry = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]    -- AD-40 §7.5: described as clicked
 	local describe = ("delete the loot history entry %s won by %s"):format(tostring(entry.loot), tostring(entry.player))
 
+	if entry.p1c == 1 then deleteString = deleteString.."\n\n"..(L["PLUS1_DEL_REVERSE"] or "This also removes the +1 it gave.") end
 	StaticPopupDialogs["DELETE_LOOT_ENTRY"] = {
 	  text = CommDKP:NameTeamInConfirm(deleteString, nil, true),   -- AD-42 §7.2: names a Community Team
 	  button1 = L["YES"],
@@ -556,13 +562,21 @@ local COLUMNS_MSOS = {  -- AD-73 §10.5 (U-69.6): Σ 510; item 176 -> 156 and bo
 	{ key = "cost",   w = 52,  align = "RIGHT",  label = COLUMNS[4].label },
 	{ key = "boss",   w = 86,  align = "LEFT",   label = COLUMNS[5].label },
 }
+local COLUMNS_P1 = {   -- AD-84 §9.7 (U-81.11): Σ 510; Count replaces Cost + Spec
+	{ key = "date",   w = 84,  align = "LEFT",   label = COLUMNS[1].label },
+	{ key = "player", w = 100, align = "LEFT",   label = COLUMNS[2].label },
+	{ key = "item",   w = 170, align = "LEFT",   label = COLUMNS[3].label },
+	{ key = "count",  w = 62,  align = "CENTER", label = function() return L["LOGCOL_COUNT"] or "Count" end },
+	{ key = "boss",   w = 94,  align = "LEFT",   label = COLUMNS[5].label },
+}
 local function ColW(key, cols)
 	for _, c in ipairs(cols or COLUMNS) do if c.key == key then return c.w end end
 	return 0
 end
-local BOSS_TEXT_W_BY = { [false] = ColW("boss") - 2 * CELL_PAD, [true] = ColW("boss", COLUMNS_MSOS) - 2 * CELL_PAD }   -- 90 / 74; BR-15.2.3: by key
+local BOSS_TEXT_W_BY = { [false] = ColW("boss") - 2 * CELL_PAD, [true] = ColW("boss", COLUMNS_MSOS) - 2 * CELL_PAD,
+	plus1 = ColW("boss", COLUMNS_P1) - 2 * CELL_PAD }   -- 90 / 74; BR-15.2.3: by key
 local BOSS_TEXT_W = BOSS_TEXT_W_BY[false]
-local LABEL_KEYS = { "date", "player", "item", "spec", "cost", "boss" }
+local LABEL_KEYS = { "date", "player", "item", "spec", "cost", "count", "boss" }
 local MS_HEX_FALLBACK, OS_HEX = "ffd4af37", "ff8C97A6"
 local ITEM_ICON_X, ITEM_TEXT_X = 5, 26               -- §13.5.2: 16x16 icon at +5, link text at +26
 local GUIDE_COLOR = { 0.478, 0.373, 0.165, 0.35 }    -- trimQuiet @ 35 % (§13.5.1)
@@ -592,6 +606,7 @@ end
 
 -- AD-19.2 (f) data parity: the shipped :439-464 predicates, verbatim, as one pure builder.
 -- `category` is the dropdown category the shipped code read from curDropDownMenuFilterCategory.
+local P1On                                                 -- AD-84: forward declaration (defined with the tooltip helpers)
 local function ZoneBossMatch(e, zone, boss)                -- BR-15.3.3: exact, on the row entry's own stored strings
 	if not zone then return true end
 	if e.zone ~= zone then return false end
@@ -601,12 +616,13 @@ local function BuildLootRows(loot, filter, category, zone, boss)   -- AD-22.2.4:
 	local LootTable = {}
 	core.HistProbe = core.HistProbe or {}
 	core.HistProbe.lootRows = (core.HistProbe.lootRows or 0) + 1
+	local p1on = P1On()                                     -- AD-84 Δ-81.9: event rows only in this mode (no-filter / Players)
 	if filter and filter ~= L["NOFILTER"] and filter ~= L["DELETEDENTRY"] then
 		-- items or players
 		for i=1, #loot do
 			local e = loot[i]
 			if category == L["PLAYERS"] then
-				if not e.deletes and not e.deletedby and not e.hidden and e.player == filter and ZoneBossMatch(e, zone, boss) then
+				if not e.deletes and not e.deletedby and (not e.hidden or (p1on and e.p1e)) and (e.player == filter or (p1on and e.p1e and e.p1p == filter)) and ZoneBossMatch(e, zone, boss) then
 					table.insert(LootTable, e)
 				end
 			elseif category == L["ITEMS"] then
@@ -625,7 +641,7 @@ local function BuildLootRows(loot, filter, category, zone, boss)   -- AD-22.2.4:
 	else -- no filter
 		for i=1, #loot do
 			local e = loot[i]
-			if not e.deletes and not e.deletedby and not e.hidden and ZoneBossMatch(e, zone, boss) then
+			if not e.deletes and not e.deletedby and (not e.hidden or (p1on and e.p1e)) and ZoneBossMatch(e, zone, boss) then
 				table.insert(LootTable, e)
 			end
 		end
@@ -674,6 +690,77 @@ local function LootMsOs()                                 -- AD-73 §10.5: the o
 	return SpecTier ~= nil and SpecTier.Enabled(core.DB and core.DB.modes) or false
 end
 
+P1On = function()                                     -- AD-84: the viewed team's modes (core.DB.modes) are MS > OS +1
+	local RR = CommDKP.RollRules
+	return RR ~= nil and RR.IsPlusOne ~= nil and core.DB ~= nil and RR.IsPlusOne(core.DB.modes) and true or false
+end
+
+-- Count chip kind (§9.7, Δ-81.12): nil = legacy row (blank).
+local function CountKind(entry)
+	local c = entry.p1c
+	if c ~= 0 and c ~= 1 then return nil end
+	local os = SpecTier ~= nil and SpecTier.Norm(entry.spec) == "OS"
+	if c == 1 then return os and "OS+1" or "MS+1" end
+	if os and not CommDKP.RollRules.TrackOS(core.DB.modes) then return "OS" end
+	return "Free"
+end
+
+-- Per-event old/new fold values (§9.7), one O(N) pass cached by the bucket stamp. Mirrors PlusOne.Fold.
+local evCache = { loot = nil, ver = nil, map = nil }
+local function EventValues(loot)
+	local ver = CommDKP:Index_Stamp(loot)
+	if evCache.loot == loot and evCache.ver == ver and evCache.map then return evCache.map end
+	local evs = {}
+	for i = 1, #loot do
+		local r = loot[i]
+		if type(r) == "table" and r.deletes == nil and r.deletedby == nil then
+			local e = r.p1e
+			if e == "R" or e == "A" or e == "Z" or (e == nil and (r.p1c == 1 or r.p1c == 0)) then evs[#evs + 1] = r end
+		end
+	end
+	local P1 = CommDKP.PlusOne
+	table.sort(evs, function(a, b)
+		local ka, kb = P1.Key(a), P1.Key(b)
+		if ka ~= kb then return ka < kb end
+		return tostring(a.index) < tostring(b.index)
+	end)
+	local map, ms, os = {}, {}, {}
+	for _, r in ipairs(evs) do
+		local e = r.p1e
+		if e == "R" then
+			ms, os = {}, {}
+		elseif e == nil then
+			if r.p1c == 1 and type(r.player) == "string" then
+				local b = SpecTier.Norm(r.spec) == "OS" and os or ms
+				local k = r.player:lower()
+				b[k] = (b[k] or 0) + 1
+			end
+		elseif type(r.p1p) == "string" and SpecTier.Norm(r.p1s) then
+			local b = SpecTier.Norm(r.p1s) == "OS" and os or ms
+			local k = r.p1p:lower()
+			local old = b[k] or 0
+			local new = (e == "Z") and 0 or math.max(0, old + (tonumber(r.p1d) or 0))
+			b[k] = new
+			map[r] = { old, new }
+		end
+	end
+	evCache.loot, evCache.ver, evCache.map = loot, ver, map
+	return map
+end
+
+local function EventText(entry, loot)
+	local officer = strsplit("-", tostring(entry.index or ""))
+	local e = entry.p1e
+	if e == "R" then
+		return (L["PLUS1_EVENT_RESET"] or "+1s reset")..(officer ~= "" and (" - "..officer) or "")
+	end
+	local v = EventValues(loot)[entry]
+	local spec = SpecTier and SpecTier.Norm(entry.p1s) or nil
+	local txt = (L["PLUS1_EVENT_ADJUST"] or "+1 adjusted")..": "..tostring(entry.p1p or "")..(spec and (" "..spec) or "")
+	if v then txt = txt.." +"..v[1].." -> +"..v[2] end
+	return txt..(officer ~= "" and (" - "..officer) or "")
+end
+
 -- "ffRRGGBB" for the MS tier: gold in Guild, the Team accent inside a Team window; slate for OS.
 local function TierHex(spec, frame)
 	if spec == "OS" then return OS_HEX end
@@ -690,6 +777,15 @@ end
 local function Row_OnEnter(self)
 	local entry = self.entry
 	if not entry then return end
+	if entry.p1e then                                        -- AD-84 §9.7: event row tooltip (author / time only)
+		tooltip:SetOwner(self, "ANCHOR_RIGHT", 0, 0)
+		tooltip:SetText(EventText(entry, CommDKP:GetTable(CommDKP_Loot, true)))
+		local officer = strsplit("-", tostring(entry.index or ""))
+		tooltip:AddDoubleLine(L["AWARDEDBY"] or "By", officer, 0.25, 0.75, 0.90)
+		tooltip:AddLine(CommDKP:FormatTime(entry.date) or "", 0.73, 0.65, 0.54)
+		tooltip:Show()
+		return
+	end
 	local msos = LootMsOs()
 	local filter = activeFilter
 	local itemToLink = entry["loot"]
@@ -706,6 +802,16 @@ local function Row_OnEnter(self)
 	if awardSpec then                                        -- AD-73 §10.5: line under the item, hover only
 		tooltip:AddLine("|cff8c97a6"..(L["MSOS_AWARDED_AS"] or "Awarded as:").."|r |c"..TierHex(awardSpec, self)..
 			(awardSpec == "MS" and (L["MSOS_MS_LONG"] or "MS (Main Spec)") or (L["MSOS_OS_LONG"] or "OS (Off Spec)")).."|r")
+	end
+	if P1On() then                                           -- AD-84 §9.7 / Δ-81.12: concise +1 info
+		local kind = CountKind(entry)
+		if kind == "MS+1" or kind == "OS+1" then
+			tooltip:AddLine("Counted: "..(kind == "MS+1" and "MS +1" or "OS +1"), 0.55, 0.59, 0.65)
+		elseif kind == "OS" then
+			tooltip:AddLine("Counted: OS (free)", 0.55, 0.59, 0.65)
+		elseif kind == "Free" then
+			tooltip:AddLine("Free (officer)", 0.55, 0.59, 0.65)
+		end
 	end
 	tooltip:AddLine(" ")
 
@@ -824,7 +930,7 @@ end
 -- Shipped :673-689: right-click officer menu (never in the Deleted view); Shift/Alt-click chat links.
 local function Row_OnMouseDown(self, button)
 	local entry = self.entry
-	if not entry then return end
+	if not entry or entry.p1e then return end                -- AD-84 Δ-81.9: event rows are never selectable
 	local filter = activeFilter
 	if button == "RightButton" and filter ~= L["DELETEDENTRY"] then
 		if CommDKP:CanManage("loot.award") then
@@ -871,13 +977,14 @@ end
 
 -- AD-73 §10.5: re-anchors the strip labels / ticks, the row cells, the Spec chips and the guides ONLY when `msos`
 -- changed (tab.LogTable.cdkpMsOs cache). Both cell sets exist from creation; the Spec label / chip hide when OFF.
-local function ApplyLootColumns(tab, msos)
+local function ApplyLootColumns(tab, msos, p1)
 	local sf, strip, grid, rows = tab.LogTable, tab.LogStrip, tab.LogGrid, tab.LogRows
 	if not (sf and strip and grid and rows) then return end
 	msos = msos and true or false
-	if sf.cdkpMsOs == msos then return end
-	sf.cdkpMsOs = msos
-	local cols = msos and COLUMNS_MSOS or COLUMNS
+	local key = p1 and "plus1" or msos                      -- AD-84: the +1 layout wins over the MS/OS one
+	if sf.cdkpMsOs == key then return end
+	sf.cdkpMsOs = key
+	local cols = p1 and COLUMNS_P1 or (msos and COLUMNS_MSOS or COLUMNS)
 	local xs, x = {}, 0
 	for ci, col in ipairs(cols) do xs[ci] = x; x = x + col.w end
 	for _, key in ipairs(LABEL_KEYS) do strip.LabelByKey[key]:Hide() end
@@ -910,6 +1017,9 @@ local function ApplyLootColumns(tab, msos)
 			if col.key == "spec" then
 				row.SpecChip:ClearAllPoints()
 				row.SpecChip:SetPoint("CENTER", row, "LEFT", xs[ci] + col.w / 2, 0)
+			elseif col.key == "count" then
+				row.CountChip:ClearAllPoints()
+				row.CountChip:SetPoint("CENTER", row, "LEFT", xs[ci] + col.w / 2, 0)
 			else
 				AnchorCell(row.cells[col.key], row, col, xs[ci])
 				if col.key == "item" then
@@ -918,7 +1028,9 @@ local function ApplyLootColumns(tab, msos)
 				end
 			end
 		end
-		if not msos then W.PaintSpecChip(row.SpecChip, nil) end   -- hidden in the shipped layout (stored spec untouched)
+		if not msos or p1 then W.PaintSpecChip(row.SpecChip, nil) end   -- hidden in the shipped layout (stored spec untouched)
+		if not p1 then W.PaintCountChip(row.CountChip, nil) end
+		row.cells.cost:SetShown(not p1)
 	end
 end
 
@@ -934,7 +1046,8 @@ local function BuildLootLogTable(tab)
 	strip:SetWidth(TABLE_W)
 	strip.Labels, strip.Ticks, strip.LabelByKey = {}, {}, {}
 	local x = 0
-	for ci, col in ipairs(COLUMNS_MSOS) do                 -- the superset: 6 labels, 5 ticks; ApplyLootColumns lays out + hides
+	local labelCols = { COLUMNS_MSOS[1], COLUMNS_MSOS[2], COLUMNS_MSOS[3], COLUMNS_MSOS[4], COLUMNS_MSOS[5], COLUMNS_P1[4], COLUMNS_MSOS[6] }
+	for ci, col in ipairs(labelCols) do                    -- the superset: 7 labels, 6 ticks; ApplyLootColumns lays out + hides
 		local lbl = W.CreateText(strip, "label", col.label(), col.align, "gold")   -- the Spec header is a plain label (no sort)
 		lbl:SetWordWrap(false)
 		strip.Labels[ci] = lbl
@@ -974,6 +1087,13 @@ local function BuildLootLogTable(tab)
 		end
 		row.SpecChip = W.CreateSpecChip(row, 22, 14)       -- AD-73 §10.5: built once per row; hidden in the shipped layout
 		row.SpecChip:Hide()
+		row.CountChip = W.CreateCountChip(row, 14)         -- AD-84 §9.7: built once per row; hidden outside this mode
+		row.CountChip:Hide()
+		row.EventText = W.CreateText(row, "body", nil, "LEFT")
+		row.EventText:SetPoint("LEFT", row, "LEFT", CELL_PAD, 0)
+		row.EventText:SetWidth(TABLE_W - 2 * CELL_PAD)
+		row.EventText:SetWordWrap(false)
+		row.EventText:Hide()
 		-- Day break: 1 px trim @ 30 % at the top of the first row of a new date.
 		row.dayRule = row:CreateTexture(nil, "ARTWORK")
 		row.dayRule:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
@@ -1002,7 +1122,7 @@ local function BuildLootLogTable(tab)
 	grid:SetFrameLevel((rows[NUM_ROWS]:GetFrameLevel() or 0) + 2)
 	if grid.EnableMouse then grid:EnableMouse(false) end
 	grid.Guides = {}
-	for ci = 2, #COLUMNS_MSOS do
+	for ci = 2, #labelCols do
 		local g = grid:CreateTexture(nil, "OVERLAY")
 		g:SetColorTexture(unpack(GUIDE_COLOR))
 		g:SetWidth(1)
@@ -1017,17 +1137,38 @@ local function BuildLootLogTable(tab)
 	tab.LogRows = rows
 	tab.rows = tab.rows or {}
 	sf.cdkpMsOs = nil
-	ApplyLootColumns(tab, LootMsOs())                      -- initial layout (shipped when OFF)
+	ApplyLootColumns(tab, LootMsOs(), P1On())              -- initial layout (shipped when OFF)
 	return sf
 end
 
 local function PaintRow(row, entry, prev)
 	local msos = LootMsOs()
+	local p1 = P1On()
 	row.entry = entry
 	local cells = row.cells
 	local deletedView = activeFilter == L["DELETEDENTRY"]
 	local thedate = DisplayDate(entry)
 	local day = SplitDate(thedate)
+
+	if entry.p1e and p1 then                                 -- AD-84 Δ-81.9: full-width event row (R / A / Z)
+		for _, fs in pairs(cells) do fs:Hide() end
+		row.icon:Hide()
+		W.PaintSpecChip(row.SpecChip, nil)
+		W.PaintCountChip(row.CountChip, nil)
+		row.EventText:SetText(W.SafeText(EventText(entry, CommDKP:GetTable(CommDKP_Loot, true))))
+		row.EventText:SetTextColor(unpack(C("textMuted")))
+		row.EventText:Show()
+		row.dayRule:SetShown(prev ~= nil and SplitDate(DisplayDate(prev)) ~= day)
+		row.reassignBar:Hide()
+		row:Show()
+		return
+	end
+	if row.EventText:IsShown() then
+		row.EventText:Hide()
+		for _, fs in pairs(cells) do fs:Show() end
+		row.icon:Show()
+	end
+	cells.cost:SetShown(not p1)
 
 	-- Date
 	cells.date:SetText(day)
@@ -1069,13 +1210,14 @@ local function PaintRow(row, entry, prev)
 	if zone ~= "" and not deletedView then
 		cells.boss:SetText(boss.." |cffb9a789"..zone.."|r")
 		local w = cells.boss:GetStringWidth() or 0
-		if w > BOSS_TEXT_W_BY[msos] then cells.boss:SetText(boss) end
+		if w > BOSS_TEXT_W_BY[p1 and "plus1" or msos] then cells.boss:SetText(boss) end
 	else
 		cells.boss:SetText(boss)
 	end
 
 	-- Spec chip: legacy rows without a valid spec stay blank (never inferred as MS); hidden when the toggle is OFF
-	W.PaintSpecChip(row.SpecChip, msos and SpecTier.Norm(entry.spec) or nil)
+	W.PaintSpecChip(row.SpecChip, (msos and not p1) and SpecTier.Norm(entry.spec) or nil)
+	W.PaintCountChip(row.CountChip, p1 and CountKind(entry) or nil)   -- legacy rows without p1c stay blank
 
 	row.dayRule:SetShown(prev ~= nil and SplitDate(DisplayDate(prev)) ~= day)
 	row.reassignBar:SetShown(entry.reassigned and true or false)
@@ -1156,7 +1298,7 @@ function CommDKP:LootHistory_Update(filter)				-- if "filter" is included in cal
 	end
 
 	if not BuildLootLogTable(tab) then return end
-	ApplyLootColumns(tab, LootMsOs())                          -- AD-73 §10.5: before painting; no-op unless the toggle flipped
+	ApplyLootColumns(tab, LootMsOs(), P1On())                  -- AD-73 §10.5: before painting; no-op unless the toggle flipped
 	Refresh()
 end
 

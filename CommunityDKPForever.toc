@@ -43,6 +43,7 @@ Modules/Sync.lua
 Modules/comm.lua
 Modules/CommGate.lua
 Modules/Standby.lua
+Modules/PlusOne.lua
 Modules/SpecTier.lua
 Modules/RollRules.lua
 Modules/LootSource.lua
@@ -85,6 +86,7 @@ Modules/LootHistory.lua
 Modules/DKPHistory.lua
 ConfigMenuTabs.lua
 Modules/Award.lua
+Modules/PlusOneUI.lua
 Modules/LootPriceTab.lua
 Modules/AdjustDKP.lua
 Modules/ManageEntries.lua

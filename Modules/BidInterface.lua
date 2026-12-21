@@ -38,18 +38,21 @@ end
 -- AD-73 §10.1.2: the MS/OS selector row grows the content the same way (window-local term, +28).
 local ACK_GROW, YOURBID_H = 28, 124
 local SPEC_GROW = 28
+local YOURBID_P1 = 118   -- AD-84 §9.4 (Δ-81.4): the `#P` Your Bid card (the selector is part of this layout)
 local function BIDINT_HEIGHT(collapsed)
   local f = core.BidInterface
-  local grown = W.GrownHeight(f) + ((f and f.cdkpAckGrow) or 0) + ((f and f.cdkpSpecGrow) or 0)
-  if collapsed then return 328 + grown end
-  return 556 + grown
+  local card = (f and f.cdkpPlus1) and YOURBID_P1 or (YOURBID_H + ((f and f.cdkpSpecGrow) or 0))
+  local grown = W.GrownHeight(f) + ((f and f.cdkpAckGrow) or 0)
+  return (collapsed and 328 or 556) - YOURBID_H + card + grown
 end
+
+local function CardBase(f) return f.cdkpPlus1 and YOURBID_P1 or (YOURBID_H + (f.cdkpSpecGrow or 0)) end
 
 local function SetAckGrow(f, px)
   local old = f.cdkpAckGrow or 0
   if old == px then return end
   f.cdkpAckGrow = px
-  f.YourBidCard:SetHeight(YOURBID_H + px + (f.cdkpSpecGrow or 0))
+  f.YourBidCard:SetHeight(CardBase(f) + px)
   local left, top = f:GetLeft(), f:GetTop()
   if left and top then f:ClearAllPoints(); f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top) end   -- same re-anchor as W.GrowWindow
   f:SetHeight(f:GetHeight() + px - old)
@@ -60,6 +63,7 @@ end
 local function SetSpecGrow(f, px)
   local old = f.cdkpSpecGrow or 0
   if old == px then return end
+  if f.cdkpPlus1 then return end   -- AD-84 §9.4: the `#P` card is fixed (118); the selector sits at -34
   f.cdkpSpecGrow = px
   f.YourBidCard:SetHeight(YOURBID_H + px + (f.cdkpAckGrow or 0))
   local body = f.YourBidCard.Body
@@ -233,10 +237,42 @@ end
 
 -- AD-73 §10.1 items 1, 3, 8, 9: one place decides the selector row's visibility, growth, lock and note.
 -- The caption stays hidden unless the amber "unsent" note or the roll-lock note is active (Gate 1 ruling).
+-- AD-84 §9.4: `#P` Your Bid card. Your +1s at -14, selector -34, Roll -62 + live range hint, ack strip -90; the DKP rows
+-- and bid buttons are hidden. Layout is applied on a marker change only; text refreshes every call.
+local function PaintPlus1Card(f)
+  local on = f.cdkpPlus1 and true or false
+  local body = f.YourBidCard.Body
+  if on ~= (f.cdkpP1Laid or false) then
+    f.cdkpP1Laid = on
+    local sg = on and 0 or (f.cdkpSpecGrow or 0)
+    f.SpecRow:SetPoint("TOPLEFT", body, "TOPLEFT", W.PAD, on and -34 or -64)
+    f.SubmitBid:SetPoint("TOPLEFT", body, "TOPLEFT", W.PAD, (on and -62 or -64) - sg)
+    local strip = f.BidAckStrip
+    if strip then
+      local y = (on and -90 or -92) - sg
+      strip:SetPoint("TOPLEFT", body, "TOPLEFT", W.PAD, y)
+      strip:SetPoint("TOPRIGHT", body, "TOPRIGHT", -W.PAD, y)
+    end
+    f.MinBidHeader:SetShown(not on); f.MinBid:SetShown(not on); f.BidHeader:SetShown(not on)
+    if on then f.MaxBidHeader:Hide(); f.MaxBid:Hide(); f.Bid:Hide(); f.CancelBid:Hide(); f.Pass:Hide() end
+    f.Plus1Yours:SetShown(on); f.Plus1Hint:SetShown(on)
+    f.YourBidCard:SetHeight(CardBase(f) + (f.cdkpAckGrow or 0))
+  end
+  if not on then return end
+  local P1 = CommDKP.PlusOne
+  local key = P1 and P1.TeamKey(f.cdkpCtx)
+  local me = CommDKP:GetPlayerName()
+  local ms, os = (key and P1.Count(key, me, "MS")) or 0, (key and P1.Count(key, me, "OS")) or 0
+  f.Plus1Yours:SetText(W.SafeText((L["PLUS1_YOURS"] or "Your +1s:") .. " MS +" .. ms .. (os > 0 and ("  OS +" .. os) or "")))
+  local sel = f.SpecSel:GetSpec()
+  f.Plus1Hint:SetText(W.SafeText(sel == "OS" and (L["PLUS1_ROLLS_OS"] or "1-99 OS") or (L["PLUS1_ROLLS_MS"] or "1-100 MS")))
+end
+
 RefreshSpecRow = function(f)
   if not (f and f.SpecRow and f.SpecSel) then return end
   local on = f.cdkpMsOs and true or false
   f.SpecRow:SetShown(on)
+  if f.Plus1Yours then PaintPlus1Card(f) end
   SetSpecGrow(f, on and SPEC_GROW or 0)
   local cap, icon = f.SpecCaption, f.SpecWarnIcon
   local function hideNote() cap:Hide(); cap:SetText(""); icon:Hide() end
@@ -456,6 +492,7 @@ function CommDKP_BidInterface_Update()
     local tieTop, tieN = CommDKP.RollRules.TopTie(Bids_Submitted)
     tieN = tieN or 0
     local msos = core.BidInterface.cdkpMsOs and true or false   -- AD-73 §10.1.6: the auction's #S, never the local setting
+    local p1 = core.BidInterface.cdkpPlus1 and true or false     -- AD-84: the auction's #P
     local T = CommDKP.SpecTier
     for i=1, numrows do
       row = core.BidInterface.bidTable.Rows[i]
@@ -500,7 +537,21 @@ function CommDKP_BidInterface_Update()
               local minRoll, maxRoll = CommDKP.RollRules.Range(core.DB.modes.rolls, playerDKP)
 
               row.Strings[2]:SetText((entry.roll or "")..(entry.range or ""))
-              row.Strings[3]:SetText(minRoll.."-"..maxRoll)
+              if p1 then   -- AD-84 §9.4: +N badge (en dash for OS with Track OFF), muted at +0; bracket rule between p1 groups
+                local pv, prev = tonumber(entry.p1), index > 1 and Bids_Submitted[index - 1] or nil
+                row.Strings[3]:SetText(entry.p1x and "\226\128\147" or (pv and ("+" .. pv) or ""))
+                if pv and pv > 0 then row.Strings[3]:SetTextColor(1, 1, 1, 1) else row.Strings[3]:SetTextColor(MutedRGBA()) end
+                local show = prev and T.Rank(prev) == T.Rank(entry) and tonumber(prev.p1) ~= pv
+                if show then
+                  local lr, lg, lb = CommDKP.Theme:Color("line")
+                  row.BracketRule:SetColorTexture(lr or 0.4, lg or 0.4, lb or 0.4, 0.9)
+                end
+                row.BracketRule:SetShown(show and true or false)
+              else
+                row.Strings[3]:SetText(minRoll.."-"..maxRoll)
+                row.Strings[3]:SetTextColor(1, 1, 1, 1)
+                row.BracketRule:Hide()
+              end
               -- AD-45 §6.5: tied top rolls in gold (palette read at paint time)
               local tc = core.Palette and core.Palette.gold
               if tieN >= 2 and tc and CommDKP.RollRules.RollValue(entry.roll) == tieTop then
@@ -569,7 +620,7 @@ local function ApplyRaiderHeaders(f)
   end
 
   if AuctionIsRoll() then
-    f.headerButtons.dkp.t:SetText(L["EXPECTEDROLL"])
+    f.headerButtons.dkp.t:SetText(f.cdkpPlus1 and (L["PLUS1_COL"] or "+1") or L["EXPECTEDROLL"])   -- AD-84: +1 badge column
     f.headerButtons.dkp.t:Show();
   elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
     f.headerButtons.dkp.t:SetText(L["TOTALDKP"]);
@@ -651,6 +702,11 @@ local function BidWindowCreateRow(parent, id) -- Create 3 buttons for each row i
   f.TierRule:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
   f.TierRule:SetHeight(1)
   f.TierRule:Hide()
+  f.BracketRule = f:CreateTexture(nil, "OVERLAY")   -- AD-84 §9.4: `#P` bracket separator, pooled with the row
+  f.BracketRule:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+  f.BracketRule:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
+  f.BracketRule:SetHeight(1)
+  f.BracketRule:Hide()
 
   f.Strings[1].rowCounter = W.CreateText(f, "caption", nil, "LEFT")
   f.Strings[1].rowCounter:SetTextColor(MutedRGBA()) -- AD-22.8.3 (BR-084.4): textMuted, alpha 1 (was white @ 0.3)
@@ -674,7 +730,7 @@ local function BidWindowCreateRow(parent, id) -- Create 3 buttons for each row i
 end
 
 -- populate bid window
-function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag)
+function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag)
   CurrItemForBid = item;
   CurrItemIcon = icon;
 
@@ -697,11 +753,11 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag)
     if type(item) == "string" and item:find("|Hitem:") then
       local itemObj = Item:CreateFromItemLink(item)
       if not itemObj:IsItemEmpty() then
-        itemObj:ContinueOnItemLoad(function () CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag); end)
+        itemObj:ContinueOnItemLoad(function () CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag); end)
         return;
       end
     end
-    C_Timer.After(0.5, function () CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag); end);  -- not a link (legacy path): poll as before
+    C_Timer.After(0.5, function () CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag); end);  -- not a link (legacy path): poll as before
     return;
   end
 
@@ -716,6 +772,7 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag)
   
   core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()
   core.BidInterface.cdkpRoll = (rollFlag == "R") or nil   -- AD-45 §6.4: every BidInfo resets the marker
+  core.BidInterface.cdkpPlus1 = (plus1Flag == "P") or nil   -- AD-84 §7.1: "#P" MS > OS +1 auction; reset on every BidInfo
   do   -- AD-73 §4.6 / §10.1.4: the auction's "#S" marker (absent = false); the selection resets only when the auction key changes
     local f, BA = core.BidInterface, CommDKP.BidAck
     f.cdkpMsOs = (msosFlag == "S") or nil
@@ -778,6 +835,11 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag)
     core.BidInterface.CancelBid:SetScript("OnClick", CancelBid_OnClick)
   else
     core.BidInterface.SubmitBid:SetScript("OnClick", function()
+      local pbi = core.BidInterface
+      if pbi.cdkpPlus1 then   -- AD-84 Δ-81.14 / D-84.10: MS 1-100, OS 1-99; no roster check, no declaration whisper
+        RandomRoll(1, (pbi.SpecSel and pbi.SpecSel:GetSpec() == "OS") and 99 or 100)
+        return
+      end
       local min, max = RollMinMax_Get()
       if not min then
         print(L["NAMENOTFOUND"])   -- D-39.C: not on the roster; never call RandomRoll
@@ -1086,6 +1148,14 @@ function CommDKP:BidInterface_Create()
   if f.SpecCaption.SetMaxLines then f.SpecCaption:SetMaxLines(1) end
   f.SpecCaption:Hide()   -- Gate 1: hidden by default (no "MS bids outrank OS bids" caption)
   f.SpecRow:Hide()
+
+  -- AD-84 §9.4: `#P` card cells (pooled with the window; shown only in a `#P` auction by PaintPlus1Card)
+  f.Plus1Yours = W.CreateText(yb, "label", nil, "LEFT")
+  f.Plus1Yours:SetPoint("LEFT", yb, "TOPLEFT", W.PAD, -14)
+  f.Plus1Yours:Hide()
+  f.Plus1Hint = W.CreateText(yb, "caption", nil, "LEFT", "textMuted")
+  f.Plus1Hint:SetPoint("LEFT", f.SubmitBid, "RIGHT", 8, 0)
+  f.Plus1Hint:Hide()
 
   -- AD-54 U-49.1: accepted-bid strip inside the Your Bid card (textures only; hidden until BidAck:Get() has a value)
   local strip = CreateFrame("Frame", nil, yb)

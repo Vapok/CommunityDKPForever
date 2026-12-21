@@ -16,8 +16,23 @@ function R.IsRollCapture(m)
 	return type(m) == "table" and (m.mode == "Roll Based Bidding" or R.IsZeroSumRoll(m))
 end
 
+-- AD-84: "MS > OS +1" (roll auction; IsRollCapture stays false: it means a DKP-derived roll range).
+function R.IsPlusOne(m)
+	return type(m) == "table" and m.mode == "MS > OS +1"
+end
+
+-- Read-time default false; never written on read.
+function R.TrackOS(m)
+	return type(m) == "table" and m.Plus1TrackOS == true
+end
+
+-- Drives the auction engine's roll capture.
+function R.CapturesRolls(m)
+	return R.IsRollCapture(m) or R.IsPlusOne(m)
+end
+
 function R.BidStyle(m) -- "roll" | "min" | "static"
-	if R.IsRollCapture(m) then return "roll" end
+	if R.IsRollCapture(m) or R.IsPlusOne(m) then return "roll" end
 	if type(m) == "table" and (m.mode == "Minimum Bid Values"
 		or (m.mode == "Zero Sum" and m.ZeroSumBidType == "Minimum Bid")) then
 		return "min"
@@ -67,11 +82,15 @@ end
 
 -- Tier first (AD-73 §8.1: MS before OS), then the field-driven mode comparator.
 function R.CompareEntries(a, b)
-	return CommDKP.SpecTier.Compare(a, b, innerCompare)
+	return CommDKP.SpecTier.Compare(a, b, function(x, y)
+		local px, py = tonumber(x.p1), tonumber(y.p1)
+		if px and py and px ~= py then return px < py end -- AD-84: lowest +1 first (only #P auctions carry p1)
+		return innerCompare(x, y)
+	end)
 end
 
 -- Highest roll and how many entries share it (n >= 2 means a tie), within the best tier present
--- that has a roll (AD-73 §6.5, §8.2).
+-- that has a roll (AD-73 §6.5, §8.2). AD-84 §8.2: inside that tier, only the lowest-p1 bracket counts.
 function R.TopTie(list)
 	local T = CommDKP.SpecTier
 	local bestRank
@@ -81,9 +100,17 @@ function R.TopTie(list)
 			if bestRank == nil or r < bestRank then bestRank = r end
 		end
 	end
+	local bestP1
+	for _, e in ipairs(list or {}) do
+		if e.roll ~= nil and T.Rank(e) == bestRank then
+			local p = tonumber(e.p1)
+			if p and (bestP1 == nil or p < bestP1) then bestP1 = p end
+		end
+	end
 	local top, n = nil, 0
 	for _, e in ipairs(list or {}) do
-		local v = e.roll ~= nil and T.Rank(e) == bestRank and R.RollValue(e.roll) or nil
+		local v = e.roll ~= nil and T.Rank(e) == bestRank
+			and (bestP1 == nil or tonumber(e.p1) == bestP1) and R.RollValue(e.roll) or nil
 		if v then
 			if top == nil or v > top then top, n = v, 1 elseif v == top then n = n + 1 end
 		end

@@ -34,7 +34,9 @@ local function SetItemPrice(cost, loot)
 
 end
 
-local function AwardItem(player, cost, boss, zone, loot, reassign, spec)
+-- AD-84 §8.6: `p1` is nil outside `MS > OS +1`; then `{ p1c = 1|0 }` (counted / free).
+local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
+	local isP1 = type(p1) == "table"
 	local cost = cost;
 	local winner = player;
 	local curTime = time();
@@ -66,7 +68,35 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec)
 			end
 		end
 
-		if core.DB.modes.costvalue == "Percent" then
+		local p1Roll, p1Before, p1Team, p1t                          -- AD-84 §8.6/§8.7
+		if isP1 then
+			local P1 = CommDKP.PlusOne
+			p1Team = P1.TeamKey(core.AwardConfirm and core.AwardConfirm.cdkpCtx)
+			p1Before = P1.Count(p1Team, winner, spec)
+			if reassign then
+				local o = CommDKP:Index_FindRow(loots, "index", reassign)
+				p1t = o and tonumber(o.p1t) or nil                   -- inherit: a pre-reset item stays cleared
+				if o and o.p1c == 1 and not o.deletedby and CommDKP:SamePlayer(o.player, winner)
+					and CommDKP.SpecTier.Norm(o.spec) == spec and p1Before > 0 then
+					p1Before = p1Before - 1                          -- the old row is removed first
+				end
+			else
+				local list = CommDKP:BidsSubmitted_Get()
+				for i = 1, #list do
+					local e = list[i]
+					if e.player and e.roll ~= nil and CommDKP:SamePlayer(e.player, winner) then
+						p1Roll = CommDKP.RollRules.RollValue(e.roll)
+						break
+					end
+				end
+			end
+			p1t = p1t or (GetServerTime and GetServerTime()) or curTime
+			cost = 0                                                 -- no percent / PlayerRow math
+		end
+
+		if isP1 then
+			-- zero cost: nothing to compute
+		elseif core.DB.modes.costvalue == "Percent" then
 			local wrow = PlayerRow(winner)
 
 			if core.DB.modes.mode == "Roll Based Bidding" then
@@ -95,7 +125,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec)
 				local deleted = CopyTable(old)
 				local rrow = PlayerRow(deleted.player)
 				local newIndex = curOfficer.."-"..curTime-2
-				deleted.cost = deleted.cost * -1
+				if isP1 and deleted.cost == 0 then deleted.cost = 0 else deleted.cost = deleted.cost * -1 end   -- AD-84: never "-0"
 				deleted.deletes = reassign
 				deleted.index = newIndex
 				deleted.date = curTime-2
@@ -104,8 +134,10 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec)
 					deleted.bids = nil;
 				end
 				old.deletedby = newIndex
-				rrow.dkp = rrow.dkp + deleted.cost
-				rrow.lifetime_spent = rrow.lifetime_spent + deleted.cost
+				if rrow and not (isP1 and deleted.cost == 0) then   -- AD-84 §8.5: a PUG has no row; a zero-cost +1 row refunds nothing
+					rrow.dkp = rrow.dkp + deleted.cost
+					rrow.lifetime_spent = rrow.lifetime_spent + deleted.cost
+				end
 				table.insert(loots, 1, deleted)
 				CommDKP.Sync:SendData("CommDKPDelLoot", loots[1])
 			end
@@ -160,9 +192,15 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec)
 				loots[1].bids = bids
 			end
 		end
+		if isP1 then                                                 -- AD-84 §2.2: the ledger fields
+			loots[1].p1c = p1.p1c == 1 and 1 or 0
+			loots[1].p1t = p1t
+		end
 		CommDKP:BidsSubmitted_Clear()
 		CommDKP.Sync:SendData("CommDKPLootDist", loots[1])
-		CommDKP:DKPTable_Set(winner, "dkp", CommDKP_round(cost, core.DB.modes.rounding), true)
+		if not isP1 then                                             -- AD-84 §8.5: never a DKP write (nor a PUG row)
+			CommDKP:DKPTable_Set(winner, "dkp", CommDKP_round(cost, core.DB.modes.rounding), true)
+		end
 		CommDKP:LootHistory_Reset();
 		CommDKP:LootHistory_Update(L["NOFILTER"])
 
@@ -172,6 +210,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec)
 			core.BidInProgress = false;
 			CommDKP:BroadcastStopBidTimer()
 			
+		if not isP1 then                                             -- AD-84 §8.6: no MinBids / SetPrice / Zero Sum
 			local _, _, _, _, itemID = CommDKP:ParseItemLink(loot)	-- AD-13.4: string itemKey, cold-cache safe
 		
 			local minBids = CommDKP:GetTable(CommDKP_MinBids, true)
@@ -231,19 +270,35 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec)
 				CommDKP:ZeroSumBank_Update()
 				CommDKP.Sync:SendData("CommDKPZSumBank", core.DB.modes.ZeroSumBank)
 			end
+		end
 			core.BiddingWindow:Hide()
 			CommDKP:ClearBidWindow()
 		end
 
 		-- moved this outside of above if to always display even if manual award
 		local tag = spec and (" " .. L.BIDACK_SPEC:format(L["MSOS_" .. spec])) or ""   -- AD-73 §10.3.4; "" when OFF = alpha.5
-		CommDKP:SendChat(L["CONGRATS"].." "..winner.." "..L["ON"].." "..loot.." @ "..-cost.." "..L["DKP"]..tag, "RAID_WARNING")
+		local line = L["CONGRATS"].." "..winner.." "..L["ON"].." "..loot.." @ "..-cost.." "..L["DKP"]..tag
+		if isP1 then                                                 -- AD-84 §8.7: no DKP in this line
+			local P1 = CommDKP.PlusOne
+			local sp = spec or "MS"
+			local ptag
+			if p1.p1c == 1 then ptag = L["PLUS1_TAG_AWARD"]:format(sp, p1Before, p1Before + 1)
+			elseif sp == "OS" and not CommDKP.RollRules.TrackOS(core.DB.modes) then ptag = L["PLUS1_TAG_OSFREE"]
+			else ptag = L["PLUS1_TAG_FREE"]:format(sp, p1Before) end
+			local function Build(item)
+				if p1Roll then return L["PLUS1_CONGRATS"]:format(P1.Chat(winner), item, p1Roll, ptag) end
+				return L["PLUS1_CONGRATS_NOROLL"]:format(P1.Chat(winner), item, ptag)
+			end
+			line = Build(loot)                                       -- the link is not escaped (P1.Chat is for the other parts)
+			if #(line:gsub("|", "||")) > P1.LIMIT and itemName then line = Build(itemName) end
+		end
+		CommDKP:SendChat(line, "RAID_WARNING")
 		if core.DB.modes.AnnounceAward then   -- D-38.15 (BR-38.86): never for a team award, whatever AnnounceAward holds
 			local PRM = CommDKP.PRM
 			local owner = (core.AwardConfirm and core.AwardConfirm.cdkpCtx) or PRM:GetExecContext()
 			if not (PRM:IsPRMContext(owner) or PRM:IsPRMContext(PRM:GetExecContext())
 				or (core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx))) then
-				CommDKP:SendGuildChat(L["CONGRATS"].." "..winner.." "..L["ON"].." "..loot.." @ "..-cost.." "..L["DKP"]..tag, PRM.GM_CTX)
+				CommDKP:SendGuildChat(line, PRM.GM_CTX)
 			end
 		end
 
@@ -387,8 +442,13 @@ end
 
 -- AD-73 §10.3.1: the spec row and the warning line each add 28 px to the Award card and the window (top-anchored,
 -- the same re-anchor as BidInterface SetAckGrow). Both off = the alpha.5 size (270).
-local function SetAwardGrow(f, spec, warn)
-	local px = (spec and 28 or 0) + (warn and 28 or 0)
+-- AD-84 §9.6 (Δ-81.7): + the Counts row (28) in `MS > OS +1`, + the Reassign `From` strip (28); rows stack spec, counts, from, warn.
+local function SetAwardGrow(f, spec, warn, counts, from)
+	local px = (spec and 28 or 0) + (warn and 28 or 0) + (counts and 28 or 0) + (from and 28 or 0)
+	if f.SpecWarn then
+		f.SpecWarn:ClearAllPoints()
+		f.SpecWarn:SetPoint("TOPLEFT", f.AwardCard.Body, "TOPLEFT", W.PAD, -(104 + (counts and 28 or 0) + (from and 28 or 0)))
+	end
 	local old = f.cdkpSpecGrowPx or 0
 	if old == px then return end
 	f.cdkpSpecGrowPx = px
@@ -565,6 +625,34 @@ local function AwardConfirm_Create()
 		warn:Hide()
 		f.SpecWarn = warn
 
+	----------------------------------
+	-- AD-84 §9.6: Counts row (-104) and the Reassign From strip (-132); hidden outside `MS > OS +1`
+	----------------------------------
+
+		f.CountRow = CreateFrame("Frame", nil, a)
+		f.CountRow:SetPoint("TOPLEFT", a, "TOPLEFT", W.PAD, -104)
+		f.CountRow:SetSize(346, 22)
+		f.CountRow.cdkpNoTint = true
+		f.CountBox = W.CreateCheckbox(f.CountRow, nil, L["PLUS1_COUNTS"], function()
+			f.cdkpCountEdited = true
+			if f.cdkpOnCountEdit then f.cdkpOnCountEdit() end
+		end)
+		f.CountBox:SetPoint("LEFT", f.CountRow, "LEFT", 0, 0)
+		f.CountPV = W.CreateText(f.CountRow, "caption", nil, "LEFT", "textMuted")
+		f.CountPV:SetPoint("LEFT", f.CountRow, "LEFT", 124, 0)
+		f.CountPV:SetWidth(222)
+		if f.CountPV.SetWordWrap then f.CountPV:SetWordWrap(false) end
+		f.CountRow:Hide()
+
+		f.FromRow = CreateFrame("Frame", nil, a)
+		f.FromRow:SetPoint("TOPLEFT", a, "TOPLEFT", W.PAD, -132)
+		f.FromRow:SetSize(346, 22)
+		f.FromRow.cdkpNoTint = true
+		f.FromText = W.CreateText(f.FromRow, "caption", nil, "LEFT", "textMuted")
+		f.FromText:SetAllPoints(f.FromRow)
+		if f.FromText.SetWordWrap then f.FromText:SetWordWrap(false) end
+		f.FromRow:Hide()
+
 	BindAwardContext(f, content)
 
 	return f;
@@ -584,10 +672,16 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	local PlayerList;
 	local mode = core.DB.modes.mode;
 	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)       -- AD-63 §5.2: hoisted
+	local RR = CommDKP.RollRules
+	local plus1 = RR.IsPlusOne(core.DB.modes)                   -- AD-84 I-84.6: latched below into af.cdkpPlus1
 
 	if player then
 		local prow = CommDKP:Index_FindRow(rows, "player", player) or CommDKP:Index_FindRowCI(rows, "player", player)
-		class = CommDKP:GetCColors(prow.class)                    -- missing row errors as legacy
+		if prow or not plus1 then
+			class = CommDKP:GetCColors(prow.class)                -- missing row errors as legacy (not in `MS > OS +1`)
+		else
+			class = { hex = "ffd8d0c0" }                          -- AD-84 §8.5: a PUG has no DKP row
+		end
 	end
 
 	-- AD-63 §5.2 (BR-54.3): the sorted roster name list is cached until the bucket changes (identity + Index_Stamp).
@@ -602,13 +696,45 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 		local pr = core.BidProbe; if pr then pr.awardListBuilds = (pr.awardListBuilds or 0) + 1 end
 	end
 	PlayerList = cache.list                                     -- read-only by contract (the menu only reads it)
+	if plus1 then                                               -- AD-84 §8.5: roster ∪ group ∪ this auction's bidders (CI de-dup), per open
+		local seen, list = {}, {}
+		local function Add(n)
+			if type(n) ~= "string" or n == "" or (issecretvalue and issecretvalue(n)) then return end
+			local k = n:lower()
+			if not seen[k] then seen[k] = true; list[#list + 1] = n end
+		end
+		for i = 1, #PlayerList do Add(PlayerList[i]) end
+		if IsInRaid and IsInRaid() then
+			for i = 1, (GetNumGroupMembers and GetNumGroupMembers() or 0) do Add((GetRaidRosterInfo(i))) end
+		elseif IsInGroup and IsInGroup() then
+			Add(CommDKP:GetPlayerName())
+			for i = 1, 4 do
+				local u = "party" .. i
+				if UnitExists and UnitExists(u) then Add(CommDKP:GetUnitFullName(u)) end
+			end
+		end
+		local bs = CommDKP:BidsSubmitted_Get()
+		for i = 1, #bs do Add(bs[i].player) end
+		table.sort(list, function(a, b) return a < b end)
+		PlayerList = list
+	end
 
 	PlaySound(850)
 	core.AwardConfirm = core.AwardConfirm or AwardConfirm_Create()
 	core.AwardConfirm:SetShown(true)	-- AD-11.6 ruling 3: a second click re-fills the dropdowns and keeps the window open
+	core.AwardConfirm.cdkpPlus1 = plus1                        -- AD-84 I-84.6: latched when the window opens
+	core.AwardConfirm.cdkpTrack = RR.TrackOS(core.DB.modes)
+	do                                                          -- AD-84 §9.6: this mode hides the DKP cost controls
+		local af0, off = core.AwardConfirm, plus1
+		af0.cost:SetShown(not off); af0.costHeader:SetShown(not off); af0.costFooter:SetShown(not off)
+		DD:UIDropDownMenu_SetWidth(af0.player, off and 200 or 150)
+		af0.TitleLabel:SetText((plus1 and reassign) and L["PLUS1_REASSIGN_TITLE"] or L["CONFAWARD"])
+	end
 
-	if mode == "Static Item Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
+	if not plus1 and (mode == "Static Item Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")) then
 		core.AwardConfirm.setPriceButton:SetShown(true);
+	elseif plus1 then
+		core.AwardConfirm.setPriceButton:SetShown(false);
 	end
 
 	--core.AwardConfirm.player:SetText("|c"..class.hex..player.."|r")
@@ -674,6 +800,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	-- AD-12.6: flat list for small rosters, range submenus (with a correct checkmark) above FLAT_MAX.
 	local FLAT_MAX = 25
 	local function PlayerColorHex(name)
+		if plus1 and not CommDKP:Index_FindRowCI(rows, "player", name) then return "ffd8d0c0" end   -- AD-84 §8.5: non-roster
 		if CommDKP.ClassHexFor then return CommDKP:ClassHexFor(name, rows) end   -- AD-63 §5.2: O(1) via the AD-55 CI index
 		return "ff444444"
 	end
@@ -745,17 +872,21 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	-- AD-73 §10.3: MS/OS selector, bid source, default and non-blocking warning.
 	local af, T = core.AwardConfirm, CommDKP.SpecTier
 	local function BidNum(v) return tonumber(v) or tonumber(tostring(v):match("^%-?[%d%.]+")) or 0 end
-	af.cdkpMsOs = T.Enabled(core.DB.modes)
+	af.cdkpMsOs = T.Enabled(core.DB.modes) or plus1             -- AD-84: MS/OS is forced on by the mode
 	af.cdkpSpecEdited = false
+	af.cdkpCountEdited = false
 	af.cdkpOnSpecEdit = nil
 	local src = { names = {}, topMS = nil }
 	af.cdkpBidSrc = src
-	local origSpec
+	local origSpec, oldRow
+	local P1 = CommDKP.PlusOne
+	local p1Key = plus1 and P1.TeamKey(af.cdkpCtx) or nil
 	if af.cdkpMsOs then
 		-- one O(B) pass. A reassign reads the loot row's STORED list, never Bids_Submitted (it may belong to another auction).
 		local list, nameKey, valKey
 		if reassign then
 			local row = CommDKP:Index_FindRow(CommDKP:GetTable(CommDKP_Loot, true), "index", reassign)
+			oldRow = row
 			if row then
 				origSpec = T.Norm(row.spec)
 				if row.bids then list, nameKey, valKey = row.bids, "bidder", "bid"
@@ -779,7 +910,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 						local kind = valKey or (e.bid ~= nil and "bid") or (e.roll ~= nil and "roll") or "dkp"
 						local shown = v
 						if kind == "roll" and not valKey then shown = tostring(e.roll) .. (e.range or "") end
-						src.topMS = { name = nm, value = shown, num = n, kind = kind }
+						src.topMS = { name = nm, value = shown, num = n, kind = kind, p1 = e.p1 }
 					end
 				end
 			end
@@ -795,14 +926,55 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 			local hex = ("|cff%02x%02x%02x"):format(wc[1] * 255, wc[2] * 255, wc[3] * 255)
 			local nmS, vS = W.StripEscapes(top.name), W.StripEscapes(tostring(top.value))
 			local body
-			if top.kind == "roll" then body = L["MSOS_WARN_BODY_ROLL"]:format(nmS, vS)
+			if plus1 then
+				local n = tonumber(top.p1) or P1.Count(p1Key, top.name, "MS")
+				body = L["PLUS1_WARN_BODY"]:format(nmS, n)
+			elseif top.kind == "roll" then body = L["MSOS_WARN_BODY_ROLL"]:format(nmS, vS)
 			elseif top.kind == "dkp" then body = L["MSOS_WARN_BODY_STATIC"]:format(nmS)
 			else body = L["MSOS_WARN_BODY"]:format(nmS, vS) end
 			af.SpecWarn.Text:SetText(hex .. L["MSOS_WARN"] .. "|r " .. body)
 		end
 		af.SpecWarn:SetShown(show and true or false)
-		SetAwardGrow(af, af.cdkpMsOs, show)
+		SetAwardGrow(af, af.cdkpMsOs, show, plus1, af.cdkpFrom)
 	end
+	-- AD-84 §9.6: Counts as +1 (default, disabled state, preview) and the Reassign From strip
+	local function RefreshCounts()
+		if not plus1 then af.CountRow:Hide(); af.FromRow:Hide(); af.cdkpFrom = false; return end
+		local sp = af.SpecSel:GetSpec() or "MS"
+		local osFree = sp == "OS" and not af.cdkpTrack
+		if osFree then
+			af.CountBox:SetChecked(false); af.CountBox:Disable()   -- O-81.4: no OS counter exists
+		else
+			af.CountBox:Enable()
+			if not af.cdkpCountEdited then
+				local on = true
+				if sp == "OS" then on = af.cdkpTrack and true or false end
+				if oldRow and oldRow.p1c ~= nil and sp == origSpec then on = oldRow.p1c == 1 end
+				af.CountBox:SetChecked(on)
+			end
+		end
+		local n = player and P1.Count(p1Key, player, sp) or 0
+		local pv = ""
+		if player then
+			if osFree then pv = L["PLUS1_PV_OSFREE"]
+			elseif af.CountBox:GetChecked() then pv = L["PLUS1_PV_COUNT"]:format(W.StripEscapes(player), sp, n, n + 1)
+			else pv = L["PLUS1_PV_FREE"]:format(sp, n) end
+		end
+		af.CountPV:SetText(pv)
+		af.CountRow:Show()
+		local from = false
+		if reassign and oldRow and oldRow.p1c == 1 and type(oldRow.player) == "string" then
+			local osp = origSpec or "MS"
+			local on = P1.Count(p1Key, oldRow.player, osp)
+			af.FromText:SetText(L["PLUS1_FROM"]:format(W.StripEscapes(oldRow.player), osp, on, on > 0 and on - 1 or 0))
+			from = true
+		end
+		af.cdkpFrom = from
+		af.FromRow:ClearAllPoints()
+		af.FromRow:SetPoint("TOPLEFT", af.AwardCard.Body, "TOPLEFT", W.PAD, -132)
+		af.FromRow:SetShown(from)
+	end
+	af.cdkpOnCountEdit = function() RefreshCounts() end
 	local function ApplySpecDefault()
 		local sp = player and src.names[player:lower()]
 		if sp then
@@ -814,16 +986,19 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	af.cdkpOnSpecEdit = function()
 		af.cdkpSpecEdited = true
 		af.SpecSrc:SetText(L["MSOS_SRC_EDITED"])
+		RefreshCounts()
 		RefreshSpecWarn()
 	end
 	af.SpecRow:SetShown(af.cdkpMsOs and true or false)
 	if af.cdkpMsOs then ApplySpecDefault() end
+	RefreshCounts()
 	RefreshSpecWarn()
 
 	function core.AwardConfirm.player:SetValue(newValue, arg2) 	---- PLAYER dropdown function
 		if player ~= newValue then player = newValue end
 		if af.cdkpMsOs then
 			if not af.cdkpSpecEdited then ApplySpecDefault() end
+			RefreshCounts()
 			RefreshSpecWarn()
 		end
 		DD:UIDropDownMenu_SetText(core.AwardConfirm.player, arg2)
@@ -861,12 +1036,20 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 			-- AD-40 §7.3: the award as clicked; the window stays editable while a confirmation is up
 			local winner, price, boss, zone = player, cost, curBoss, curZone
 			local spec = core.AwardConfirm.cdkpMsOs and core.AwardConfirm.SpecSel:GetSpec() or nil   -- AD-73: GateCommit snapshot
+			local p1                                                                                   -- AD-84 §8.6: snapshot
+			if core.AwardConfirm.cdkpPlus1 then
+				local counted = core.AwardConfirm.CountBox:GetChecked() and 1 or 0
+				if spec == "OS" and not core.AwardConfirm.cdkpTrack then counted = 0 end
+				p1 = { p1c = counted }
+				price = 0
+			end
 			CommDKP:GateCommit{
 				action = "loot.award",
 				owner = core.AwardConfirm,
-				describe = ("award %s to %s for %s DKP"):format(tostring(loot), tostring(winner), tostring(price)),
+				describe = p1 and ("award %s to %s"):format(tostring(loot), tostring(winner))
+					or ("award %s to %s for %s DKP"):format(tostring(loot), tostring(winner), tostring(price)),
 				commit = function()
-					AwardItem(winner, price, boss, zone, loot, reassign, spec)
+					AwardItem(winner, price, boss, zone, loot, reassign, spec, p1)
 					core.AwardConfirm:SetShown(false)
 				end,
 			}

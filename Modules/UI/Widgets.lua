@@ -338,6 +338,7 @@ local function PaintButton(self)
 	local tone = self.cdkpTone
 	if tone == "primary" and on then edge = P.trim
 	elseif tone == "caution" and on then edge = P.warning or edge
+	elseif tone == "danger" and on then edge = P.negative or edge   -- AD-84 §9.11: Reset +1s
 	elseif tone == "pill" then edge = (over or down) and P.trim or P.trimQuiet end   -- AD-19.2 (012c) (f)
 	CommDKP:SetPixelBorderColor(self.cdkpEdges, edge)
 	if self.cdkpWash then
@@ -346,6 +347,9 @@ local function PaintButton(self)
 	local fs = self.GetFontString and self:GetFontString()
 	if fs and fs.SetTextColor and tone == "caution" then
 		fs:SetTextColor(unpack(on and (P.warning or P.text) or P.textDisabled))
+	end
+	if fs and fs.SetTextColor and tone == "danger" then
+		fs:SetTextColor(unpack(on and (P.negative or P.text) or P.textDisabled))
 	end
 end
 W.PaintButton = PaintButton
@@ -358,7 +362,7 @@ local function RepaintForMode(proxy)
 end
 
 -- Idempotent re-skin. Keeps the Button object, global name, SetText/GetText, Enable/Disable and OnClick
--- (HookScript only, never SetScript). tone: nil | "primary" | "caution".
+-- (HookScript only, never SetScript). tone: nil | "primary" | "caution" | "danger".
 function W.StyleButton(b, tone)
 	if not b then return end
 	local P = Pal()
@@ -1618,6 +1622,102 @@ function W.PaintSpecChip(chip, spec)
 		chip.Text:SetText(SafeText(MsOsStr("MSOS_OS", "OS")))
 	end
 	chip:Show()
+end
+
+-------------------------------------
+-- CDKP-081 (AD-84 §9.11, U-81.1): +1 kit. No .tga; GameFont* only; borders via CreatePixelBorder.
+-------------------------------------
+-- PaintPlusOne: "+n" text, nil -> en dash.
+function W.PaintPlusOne(fs, n)
+	if not fs then return end
+	if type(n) == "number" then
+		fs:SetText("+" .. n)
+		local c = C("gold") or WHITE4
+		fs:SetTextColor(c[1], c[2], c[3], 1)
+	else
+		fs:SetText("\226\128\147")
+		local c = C("textMuted") or WHITE4
+		fs:SetTextColor(c[1], c[2], c[3], 1)
+	end
+end
+
+-- Count chip kinds. "Free" uses a solid 1 px textMuted border at 60% (Δ-81.13).
+local COUNT_LABEL = { ["MS+1"] = "MS +1", ["OS+1"] = "OS +1", OS = "OS", Free = "Free" }
+
+function W.CreateCountChip(parent, h)
+	local chip = CreateFrame("Frame", nil, parent)
+	chip:SetSize(40, h or 13)
+	chip:EnableMouse(false)
+	chip.cdkpNoTint = true
+	chip.Fill = chip:CreateTexture(nil, "BACKGROUND")
+	chip.Fill:SetAllPoints()
+	chip.Fill:SetColorTexture(0, 0, 0, 0)
+	chip.Edges = CommDKP:CreatePixelBorder(chip, OS_SLATE)
+	chip.Text = chip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	chip.Text:SetPoint("CENTER", chip, "CENTER", 0, 0)
+	if CommDKP.Theme and CommDKP.Theme.Register then
+		chip.cdkpThemeProxy = { chip = chip }
+		CommDKP.Theme:Register(chip.cdkpThemeProxy, function(proxy)
+			local c = proxy.chip
+			if c.cdkpCount then W.PaintCountChip(c, c.cdkpCount) end
+		end)
+	end
+	return chip
+end
+
+-- kind: nil | "MS+1" | "OS+1" | "OS" | "Free". Change-gated.
+function W.PaintCountChip(chip, kind)
+	if not chip then return end
+	local label = COUNT_LABEL[kind]
+	if not label then
+		chip.cdkpCount, chip.cdkpPaintKey = nil, nil
+		chip:Hide()
+		return
+	end
+	local prm = W.InPRMWindow(chip)
+	local accent = kind == "MS+1" and MsAccent(prm) or nil
+	local key = kind .. (prm and "|T|" or "|G|")
+	if accent then key = key .. ("%.3f,%.3f,%.3f"):format(accent[1], accent[2], accent[3]) end
+	chip.cdkpCount = kind
+	if chip.cdkpPaintKey == key then
+		if not chip:IsShown() then chip:Show() end
+		return
+	end
+	chip.cdkpPaintKey = key
+	local fr, fg, fb, fa, edge, text = 0, 0, 0, 0, OS_SLATE, OS_SLATE
+	if kind == "MS+1" then
+		fr, fg, fb, fa, edge, text = accent[1], accent[2], accent[3], 0.16, accent, accent
+	elseif kind == "OS+1" then
+		edge, text = OS_SLATE, OS_BRIGHT
+	elseif kind == "Free" then
+		local m = SpecTone("textMuted", prm)
+		edge, text = { m[1], m[2], m[3], 0.6 }, m
+	end
+	chip.Fill:SetColorTexture(fr, fg, fb, fa)
+	CommDKP:SetPixelBorderColor(chip.Edges, edge)
+	chip.Text:SetTextColor(text[1], text[2], text[3], text[4] or 1)
+	chip.Text:SetText(SafeText(label))
+	chip:SetWidth(math.max(28, (chip.Text:GetStringWidth() or 0) + 10))
+	chip:Show()
+end
+
+-- Team strip: one muted caption line over a 1 px rule. Returns the frame; strip.Text is the label.
+function W.CreateTeamStrip(parent, w, text)
+	local strip = CreateFrame("Frame", nil, parent)
+	strip:SetSize(w or 200, 16)
+	strip.Text = strip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	strip.Text:SetPoint("LEFT", strip, "LEFT", 2, 0)
+	strip.Text:SetJustifyH("LEFT")
+	local m = C("textMuted") or WHITE4
+	strip.Text:SetTextColor(m[1], m[2], m[3], 1)
+	strip.Text:SetText(SafeText(text or ""))
+	strip.Rule = strip:CreateTexture(nil, "ARTWORK")
+	strip.Rule:SetPoint("BOTTOMLEFT", strip, "BOTTOMLEFT", 0, 0)
+	strip.Rule:SetPoint("BOTTOMRIGHT", strip, "BOTTOMRIGHT", 0, 0)
+	strip.Rule:SetHeight(1)
+	local r = C("rule") or C("line") or WHITE4
+	strip.Rule:SetColorTexture(r[1], r[2], r[3], r[4] or 1)
+	return strip
 end
 
 local SEG_W, SEG_H, DOT = 52, 22, 6

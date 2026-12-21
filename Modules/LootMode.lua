@@ -81,6 +81,10 @@ function LM:Describe(dctx)
 			full = L("LOOTSTRIP_ROLLBASED") .. SEP .. r
 			compact = L("ROLL") .. SEP .. r
 			family = "roll"
+		elseif mode == "MS > OS +1" then
+			full = L("MODE_MSPLUS1")
+			compact = full
+			family = "plus1"
 		elseif RR.IsZeroSumRoll(m) then
 			full = L("ZEROSUMHEAD") .. SEP .. L("ROLL") .. SEP .. (m.RollMode or "Default")
 			compact = full
@@ -113,6 +117,17 @@ function LM:Describe(dctx)
 	out.desc = L("LOOTSTRIP_TT_DESC")
 
 	local f = out.facts
+	if family == "plus1" then
+		-- AD-84 §9.2: no cost / max-bid / sub-zero facts in this mode.
+		out.desc = nil
+		f[#f + 1] = L("LOOTSTRIP_TT_PLUS1_RULE")
+		f[#f + 1] = L("LOOTSTRIP_TT_PLUS1_ROLLS")
+		f[#f + 1] = L("LOOTSTRIP_TT_PLUS1_TRACK"):format(m.Plus1TrackOS == true and L("LOOTSTRIP_ON") or L("LOOTSTRIP_OFF"))
+		if type(dctx.teamName) == "string" and dctx.teamName ~= "" then
+			f[#f + 1] = L("LOOTSTRIP_TT_PLUS1_TEAM"):format(dctx.teamName)
+		end
+		return out
+	end
 	if family == "min" then
 		f[#f + 1] = L("LOOTSTRIP_TT_COST"):format(L(COST_TT[costKey(m)]))
 	elseif family == "static" then

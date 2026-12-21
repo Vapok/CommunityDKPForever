@@ -388,6 +388,19 @@ function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable
 	end
 	local probe = core.UIProbe; if probe then probe.sortPass = (probe.sortPass or 0) + 1 end
 	if CommDKP.Roster_InvalidateDisplay then CommDKP:Roster_InvalidateDisplay() end
+	-- CDKP-081 (AD-84 s9.3): "dkp" <-> "p1ms" only in MS > OS +1; "p1os" needs Track ON. Other modes are untouched.
+	local RRm = CommDKP.RollRules
+	if RRm and RRm.IsPlusOne(core.DB.modes) then
+		if id == "dkp" or (id == "p1os" and not RRm.TrackOS(core.DB.modes)) then id = "p1ms" end
+	elseif id == "p1ms" or id == "p1os" then
+		id = "dkp"
+	end
+	local p1id = (id == "p1ms" or id == "p1os")
+	if p1id and SortButtons[id] == nil and CommDKP.ApplyPlusOneHeader and CommDKP.PlusOne then   -- PR71: p1 header buttons are lazily built; create before the nil-button bail
+		local P1 = CommDKP.PlusOne; local k = P1.TeamKey()
+		local st = P1.State(k)
+		CommDKP:ApplyPlusOneHeader(true, RRm.TrackOS(core.DB.modes), k, st and st.holders and #st.holders or 0)
+	end
 	local button;                                 -- passing "reset" forces it to do initial sort (A to Z repeatedly instead of A to Z then Z to A toggled)
 
 	if id == "class" or id == "rank" or id == "role" or id == "spec" or id == "version" then
@@ -427,6 +440,11 @@ function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable
 	if id == "rank" and not teamRank then
 		key = {}
 		for _, r in ipairs(core.WorkingTable) do local _, idx = CommDKP:GetGuildRank(r.player); key[r] = idx or 20 end
+	elseif p1id then
+		local st = CommDKP.PlusOne.State(CommDKP.PlusOne.TeamKey())
+		local counts = (id == "p1os") and st.os or st.ms
+		key = {}
+		for _, r in ipairs(core.WorkingTable) do key[r] = counts[tostring(r.player):lower()] or 0 end
 	elseif id == "spec" or id == "role" then
 		local fb = core.L and core.L[id == "spec" and "NOSPECREPORTED" or "NOROLEDETECTED"]
 		key = {}
@@ -452,6 +470,13 @@ function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable
 			return false;
 		end
 
+		if p1id then                                   -- lowest first, then highest first; ties by name
+			if va ~= vb then
+				if button.Ascend then return va < vb end
+				return va > vb
+			end
+			return tostring(a.player):lower() < tostring(b.player):lower()
+		end
 		if button.Ascend then
 			if id == "dkp" then
 				return va > vb
@@ -874,6 +899,86 @@ function CommDKP:CreateMenu()
 		end
 	end
 	CommDKP:ApplyRollColumnHeader()
+
+	-- CDKP-081 84K (AD-84 s9.3, U-81.4): MS > OS +1 roster header. The DKP header is only hidden, never edited;
+	-- leaving the mode shows it again. Called by DKPTable_Update.
+	local function P1Call(fn, ...)
+		local ui = CommDKP.PlusOneUI                                  -- installed by chunk 84L
+		if ui and ui[fn] then return ui[fn](ui, ...) end
+	end
+	local function BuildP1Header()
+		local strip = CommDKP.DKPTable_Headers
+		for _, id in ipairs({ "p1ms", "p1os" }) do
+			local b = CreateFrame("Button", nil, strip)
+			b.Id = id
+			b:SetHeight(core.TableRowHeight)
+			b:SetScript("OnClick", function(self) CommDKP:SortDKPTable(self.Id, "Clear") end)
+			b.t = W.CreateText(b, "label", nil, "CENTER")
+			b.t:SetPoint("CENTER", b, "CENTER", 0, 0)
+			b:Hide()
+			SortButtons[id] = b
+		end
+		SortButtons.p1ms:SetPoint("LEFT", SortButtons.class, "RIGHT")
+		SortButtons.p1os:SetPoint("LEFT", SortButtons.p1ms, "RIGHT")
+		SortButtons.p1os.t:SetTextColor(0.788, 0.824, 0.875, 1)         -- OS slate #C9D2DF
+		local div = SortButtons.p1os:CreateTexture(nil, "ARTWORK")
+		div:SetPoint("TOPLEFT"); div:SetPoint("BOTTOMLEFT"); div:SetWidth(1)
+		div:SetColorTexture(0.3, 0.3, 0.3, 0.8)
+		SortButtons.p1os.Div = div
+	end
+	local function BuildP1Actions()
+		local card = CommDKP.UIConfig and CommDKP.UIConfig.RosterCard
+		local h = card and card.Header
+		if not h then return end
+		h.P1Chip = W.CreateText(h, "caption", nil, "LEFT", "textMuted")
+		h.P1Chip:SetPoint("LEFT", h, "LEFT", 110, 0)
+		h.P1Chip:SetWidth(150)
+		if h.P1Chip.SetWordWrap then h.P1Chip:SetWordWrap(false) end
+		h.P1Reset = W.CreateButton(h, L["PLUS1_RESET"], function() P1Call("OpenReset") end, { width = 66, tone = "danger" })
+		h.P1Reset:SetHeight(16)
+		W.StyleButton(h.P1Reset, "danger")
+		h.P1Reset:SetPoint("RIGHT", h, "RIGHT", -W.PAD, 0)
+		h.P1Post = W.CreateButton(h, L["PLUS1_POST"], function() P1Call("PostStandings") end, { width = 62 })
+		h.P1Post:SetHeight(16)
+		h.P1Post:SetPoint("RIGHT", h.P1Reset, "LEFT", -6, 0)
+		for _, b in ipairs({ h.P1Reset, h.P1Post }) do
+			b:SetScript("OnEnter", function(self)
+				if self:IsEnabled() then return end
+				GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+				GameTooltip:SetText(L["PLUS1_RESET_NONE"]:format(self.cdkpTeamName or ""))
+				GameTooltip:Show()
+			end)
+			b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		end
+	end
+	function CommDKP:ApplyPlusOneHeader(on, track, teamKey, holders)
+		if on and not SortButtons.p1ms then BuildP1Header() end
+		local dkpBtn, ms, os = SortButtons.dkp, SortButtons.p1ms, SortButtons.p1os
+		if ms then ms:SetShown(on); os:SetShown(on and track) end
+		if dkpBtn then dkpBtn:SetShown(not on) end
+		local card = CommDKP.UIConfig and CommDKP.UIConfig.RosterCard
+		local h = card and card.Header
+		if on then
+			local w = math.floor(core.TableWidth * 0.4) - 1
+			ms:SetWidth(track and math.floor(w / 2) or w)
+			os:SetWidth(math.floor(w / 2))
+			ms.t:SetText(track and L["PLUS1_COL_MS"] or L["PLUS1_COL"])
+			os.t:SetText(L["PLUS1_COL_OS"])
+			if h and not h.P1Chip then BuildP1Actions() end
+			if h and h.P1Chip then
+				local name = CommDKP.PlusOne.TeamName(teamKey)
+				h.P1Chip:SetText(name); h.P1Chip:Show()
+				local officer = core.IsOfficer == true
+				for _, b in ipairs({ h.P1Reset, h.P1Post }) do
+					b:SetShown(officer)
+					b.cdkpTeamName = name
+					b:SetEnabled((holders or 0) > 0)
+				end
+			end
+		elseif h and h.P1Chip then
+			h.P1Chip:Hide(); h.P1Reset:Hide(); h.P1Post:Hide()
+		end
+	end
 	----- Counter below DKP Table
 	-- AD-19.2 (012d) (a) / UX §13.2: every footer element sits on the footer's vertical midline (y = 0).
 	-- Slots: pip x 10 · search x 34-170 · counter centred at x 240 (174-306) · "Team:" label · dropdown x 350-500.

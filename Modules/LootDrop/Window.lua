@@ -420,6 +420,17 @@ end
 ------------------------------------------------
 -- Paint
 ------------------------------------------------
+-- AD-84 §9.9: count chip kind for an awarded row; nil outside MS > OS +1 or for rows without p1c.
+local function PlusOneKind(row)
+	local RR = CommDKP.RollRules
+	local c = row.winnerP1
+	if (c ~= 0 and c ~= 1) or not (RR and RR.IsPlusOne and core.DB and RR.IsPlusOne(core.DB.modes)) then return nil end
+	local os = row.winnerSpec == "OS"
+	if c == 1 then return os and "OS+1" or "MS+1" end
+	if os and not RR.TrackOS(core.DB.modes) then return "OS" end
+	return "Free"
+end
+
 local function StateLine(row, isOfficer)
 	local st = row.state
 	local muted = P("textMuted")
@@ -432,7 +443,9 @@ local function StateLine(row, isOfficer)
 		local name = CommDKP.Widgets.StripEscapes(row.winner or "?")
 		local rc = row.winnerClass and RAID_CLASS_COLORS and RAID_CLASS_COLORS[row.winnerClass]
 		local ncol = rc and { rc.r, rc.g, rc.b } or { 1, 1, 1 }
-		return Tint(muted, Str("LOOTWIN_WINNER") .. " ") .. Tint(ncol, name) .. Tint(muted, " " .. Str("LOOTWIN_COST"):format(tostring(row.cost or 0)))
+		local head = Tint(muted, Str("LOOTWIN_WINNER") .. " ") .. Tint(ncol, name)
+		if PlusOneKind(row) then return head end              -- AD-84 §9.9: no cost text in MS > OS +1 (the count chip follows)
+		return head .. Tint(muted, " " .. Str("LOOTWIN_COST"):format(tostring(row.cost or 0)))
 	end
 	if st == "DISENCHANTED" then return Tint(PURPLE, Str("LOOTWIN_DE")), PURPLE end
 	if st == "NOBIDS" then
@@ -527,18 +540,38 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	SetShown(rf.AckSep, shownAck); SetShown(rf.AckCheck, shownAck); SetShown(rf.Ack, shownAck)
 	-- AD-73 U-69.4: winner's recorded spec chip at the end of the cost text + 7 px (WINNER rows only, toggle ON)
 	local ST, W, chip = CommDKP.SpecTier, CommDKP.Widgets, rf.WinnerSpec
-	if st == "WINNER" and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) and not chip and W.CreateSpecChip then
+	local p1kind = st == "WINNER" and PlusOneKind(row) or nil
+	if st == "WINNER" and not p1kind and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) and not chip and W.CreateSpecChip then
 		chip = W.CreateSpecChip(rf, 22, 13)                       -- pooled with the row, created once on the first awarded paint
 		rf.WinnerSpec = chip
 	end
 	if chip then
-		if st == "WINNER" and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) then
+		if st == "WINNER" and not p1kind and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) then
 			chip:ClearAllPoints()
 			chip:SetPoint("TOPLEFT", rf, "TOPLEFT", TEXT_LEFT + ceil(rf.State:GetStringWidth() or 0) + 7, -24)
 			W.PaintSpecChip(chip, row.winnerSpec)
 			chip:Show()
 		else
 			W.PaintSpecChip(chip, nil)
+		end
+	end
+	-- AD-84 §9.9: count chip (MS+1 / OS+1 / OS / Free) at name end + 8; lazy-created (stubs may lack CreateCountChip); never truncated
+	local cc = rf.WinnerCount
+	if p1kind and not cc and W.CreateCountChip then
+		cc = W.CreateCountChip(rf, 13)
+		rf.WinnerCount = cc
+	end
+	if cc then
+		if p1kind then
+			W.PaintCountChip(cc, p1kind)
+			local cw = ceil(cc:GetWidth() or 40)
+			rf.State:SetWidth(max(40, budget - cw - 8))       -- the name line yields, the chip keeps its full width
+			local sw = min(ceil(rf.State:GetStringWidth() or 0), max(40, budget - cw - 8))
+			cc:ClearAllPoints()
+			cc:SetPoint("TOPLEFT", rf, "TOPLEFT", TEXT_LEFT + sw + 8, -24)
+			cc:Show()
+		else
+			W.PaintCountChip(cc, nil)
 		end
 	end
 	rf.Hit:SetWidth(min(260, budget + 30))

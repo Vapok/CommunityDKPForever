@@ -1121,10 +1121,16 @@ local function FoldAward(state, op)
 	state.history[#state.history + 1] = Entry(op)
 end
 
+local function ZeroPlusOne(x)          -- AD-84 D-84.7 (same rule as GuildSync Apply)
+	return x.cost == 0 and (x.p1c ~= nil or x.p1e ~= nil)
+end
+
 local function FoldLoot(state, op)
-	local b = Balance(state, op.x.player)
-	b.dkp = b.dkp + op.x.cost
-	b.ls = b.ls + op.x.cost
+	if not (ZeroPlusOne(op.x) and state.balances[op.x.player] == nil) then
+		local b = Balance(state, op.x.player)
+		b.dkp = b.dkp + op.x.cost
+		b.ls = b.ls + op.x.cost
+	end
 	state.loot[#state.loot + 1] = Entry(op)
 	if op.ok == "DEL_LOOT" and type(op.x.deletes) == "string" then
 		state.lootDeletes[#state.lootDeletes + 1] = { target = op.x.deletes, by = state.loot[#state.loot].index,
@@ -1722,9 +1728,13 @@ local function IdxAdd(idx, e)
 end
 
 -- The players whose balances the op touches (names as the fold keys them).
-local function TouchedPlayers(op)
+local function TouchedPlayers(op, bal)
 	local x = op.x
-	if LOOT_KIND[op.ok] then return { x.player } end
+	if LOOT_KIND[op.ok] then
+		-- AD-84 D-84.7: a zero-cost +1 op for a player with no balance creates no balance / rowOf entry
+		if bal and ZeroPlusOne(x) and bal[x.player] == nil then return {} end
+		return { x.player }
+	end
 	if PLAYERS_KIND[op.ok] then return PlayerList(x.players) end
 	return {}
 end
@@ -1760,7 +1770,7 @@ local function CanPatch(team, teamId, op)
 	if exp ~= nil and exp ~= op.h then return false, "pinned" end                          -- 9
 	if Ops:Classify(team, op) ~= "apply" then return false, "classify" end                 -- 10
 	if not FoldOrder(c.last, op) then return false, "order" end                            -- 11
-	for _, p in ipairs(TouchedPlayers(op)) do                                              -- 12
+	for _, p in ipairs(TouchedPlayers(op, c.bal)) do                                       -- 12
 		if not c.rowOf[p] then return false, "player" end
 	end
 	local mat = team.mat                                                                   -- 13
@@ -1830,7 +1840,7 @@ local function Patch(team, teamId, op)
 	FOLD[op.ok](s, op)                                                   -- the SAME fold function F uses
 	ApplyEntries(c, s, false)
 	ApplyEntries(c, s, true)
-	for _, p in ipairs(TouchedPlayers(op)) do                            -- balances onto existing rows (Commit assignment)
+	for _, p in ipairs(TouchedPlayers(op, c.bal)) do                     -- balances onto existing rows (Commit assignment)
 		local row, b = c.rowOf[p], c.bal[p]
 		row.dkp, row.lifetime_gained, row.lifetime_spent = FromHundredths(b.dkp), FromHundredths(b.lg), FromHundredths(b.ls)
 	end
@@ -2659,7 +2669,7 @@ end
 
 -- What DKP Modes fills in for a key a new team does not have (AD-44 §6.2): only comparisons see these.
 local MODE_DEFAULTS = { CostSelection = "Second Bidder", Inflation = 0, OnlineOnly = false, RollMode = "Default",
-	SameZoneOnly = false, AnnounceLoot = false, AnnounceQuality = "EPIC", EnableMsOs = true }
+	SameZoneOnly = false, AnnounceLoot = false, AnnounceQuality = "EPIC", EnableMsOs = true, Plus1TrackOS = false }
 
 local function Comparable(t, isModes)
 	local out = Recordable(t, isModes)

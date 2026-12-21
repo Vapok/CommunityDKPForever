@@ -887,6 +887,34 @@ function CommDKP:PurgeArchiveDKPRow(archive, r)   -- AD-56 §4.1: archive one DK
 	if not archive.DKPMeta or archive.DKPMeta < r.date then archive.DKPMeta = r.date end
 end
 
+-- AD-84 §2.6 / D-84.11: the largest 1-based position (bucket is newest-first) of any live +1 row at or after the
+-- latest Reset, or of that Reset row itself; 0 when the bucket has no +1 rows. Self-contained (Core loads before PlusOne).
+local function PlusOneKeepCount(rows)
+	local function keyOf(r)
+		local t = tonumber(r.p1t)
+		if t == nil or t ~= t or t == math.huge or t == -math.huge then t = tonumber(r.date) or 0 end
+		return t
+	end
+	local n, resetKey, resetIdx = #rows, nil, nil
+	for i = 1, n do
+		local r = rows[i]
+		if type(r) == "table" and r.p1e == "R" and r.deletes == nil and r.deletedby == nil then
+			local k = keyOf(r)
+			if resetKey == nil or k > resetKey or (k == resetKey and tostring(r.index) > tostring(resetIdx)) then
+				resetKey, resetIdx = k, r.index
+			end
+		end
+	end
+	for i = n, 1, -1 do
+		local r = rows[i]
+		if type(r) == "table" and r.deletes == nil and r.deletedby == nil and (r.p1c ~= nil or r.p1e ~= nil)
+			and (resetKey == nil or keyOf(r) >= resetKey) then
+			return i
+		end
+	end
+	return 0
+end
+
 function CommDKP:PurgeBucketStep(st, deadline)   -- AD-56 §4.1: returns true when the bucket is at or under its limit
 	local rows, limit = st.rows, st.limit
 	if #rows ~= st.n then   -- mutation guard: rows inserted/removed by someone else between slices
@@ -912,6 +940,8 @@ function CommDKP:PurgeBucketStep(st, deadline)   -- AD-56 §4.1: returns true wh
 		st.phase = "trim"
 	end
 	local before = st.removed
+	if st.kind == "loot" and st.keep == nil then st.keep = PlusOneKeepCount(rows) end   -- AD-84 §2.6 (once per unit, after sort)
+	local limit = st.keep and st.keep > limit and st.keep or limit
 	local archiveRow = st.kind == "loot" and CommDKP.PurgeArchiveLootRow or CommDKP.PurgeArchiveDKPRow
 	local archive = st.archive
 	local count = 0

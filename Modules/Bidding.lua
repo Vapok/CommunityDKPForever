@@ -911,11 +911,21 @@ end
 local function WindowMsOs()
   if core.BidInProgress then return core.AuctionMsOs and true or false end
   if core.AuctionMsOs then return true end
+  if CommDKP.RollRules.IsPlusOne(core.DB.modes) then return true end   -- AD-84 §9.4: #P always shows the Spec column
   return CommDKP.SpecTier.Enabled(core.DB.modes)
 end
 
+-- AD-84 §9.4: `#P` layout of the Bidding window. A running (or just ended) auction reads its latch, else the live mode.
+local function WindowP1()
+  if core.AuctionPlus1 then return true end
+  if core.BidInProgress then return false end
+  return CommDKP.RollRules.IsPlusOne(core.DB.modes) and true or false
+end
+
+local EN_DASH = "\226\128\147"
+
 -- AD-73 §10.2 (U-69.3): pooled row cell widths for the Spec column. Only reached from ApplyBidHeaders when the layout key changes.
-local function ApplyBidRowWidths(f, msos, style)
+local function ApplyBidRowWidths(f, msos, style, p1)
   local rows = f and f.bidTable and f.bidTable.Rows
   if not rows then return end
   local wide = (style == "static")
@@ -924,11 +934,21 @@ local function ApplyBidRowWidths(f, msos, style)
     local s1, s2 = r.Strings[1], r.Strings[2]
     s2:ClearAllPoints()
     r.Spec:ClearAllPoints()
-    if msos then
+    r.P1:ClearAllPoints()
+    r.Strings[3]:SetShown(not p1)
+    if p1 then                                                   -- AD-84 §9.4: Player 136 | Spec 34 | +1 52 | Roll 130
+      s1:SetWidth(112)
+      s2:SetWidth(130)
+      s2:SetPoint("LEFT", r, "LEFT", 222, 0)
+      r.Spec:SetPoint("CENTER", r, "LEFT", 153, 0)
+      r.P1:SetPoint("CENTER", r, "LEFT", 196, 0)
+    elseif msos then
+      s2:SetWidth(width/4)
       s1:SetWidth(wide and 219 or 131)
       s2:SetPoint("LEFT", r, "LEFT", 175, 0)
       r.Spec:SetPoint("RIGHT", wide and r.Strings[3] or s2, "LEFT", -6, 0)
     else
+      s2:SetWidth(width/4)
       s1:SetWidth((width/2)-10)                                  -- shipped geometry
       s2:SetPoint("LEFT", s1, "RIGHT", -9, 0)
     end
@@ -943,10 +963,15 @@ local function ApplyBidHeaders(f)
   local style = CommDKP.RollRules.BidStyle(core.DB.modes)
   local wide = (style == "static")
   local msos = WindowMsOs()
-  local key = style .. (msos and "|S" or "")
+  local p1 = WindowP1()
+  local key = style .. (msos and "|S" or "") .. (p1 and "|P" or "")
   if f.cdkpLayoutKey ~= key then                                 -- AD-73: recompute only when msos or the style changes
-    f.cdkpLayoutKey, f.cdkpLayoutMs = key, msos
-    if msos then
+    f.cdkpLayoutKey, f.cdkpLayoutMs, f.cdkpLayoutP1 = key, msos, p1
+    if p1 then                                                   -- AD-84 §9.4: "plus1" layout key
+      hb.player:SetSize(136, height)
+      hb.bid:SetSize(52, height)
+      hb.dkp:SetSize(130, height)
+    elseif msos then
       hb.player:SetSize(wide and 229 or 141, height)
       hb.bid:SetSize(wide and 0 or 88, height)
       hb.dkp:SetSize(88, height)
@@ -962,16 +987,23 @@ local function ApplyBidHeaders(f)
       f.BidHeaderSpec:SetPoint("CENTER", hb.player, "RIGHT", 17, 0)
       f.BidHeaderSpec:SetShown(msos)
     end
-    ApplyBidRowWidths(f, msos, style)
+    if f.BidsCard and f.BidsCard.SetNote then                    -- AD-84 §9.4 / U-81.14: active team caption
+      local a = core.AuctionPlus1
+      local tk = a and a.key or (p1 and CommDKP.PlusOne.TeamKey(core.AuctionCtx) or nil)
+      f.BidsCard:SetNote(p1 and tk and (L["PLUS1_TEAMSTRIP_TEAM"]):format(CommDKP.PlusOne.TeamName(tk)) or "")
+    end
+    ApplyBidRowWidths(f, msos, style, p1)
   end
   hb.bid:SetShown(not wide)
   if hb.bid.t then
     hb.bid.t:SetShown(not wide)
-    if style == "min" then hb.bid.t:SetText(L["BID"])
+    if p1 then hb.bid.t:SetText(L["PLUS1_COL"])
+    elseif style == "min" then hb.bid.t:SetText(L["BID"])
     elseif style == "roll" then hb.bid.t:SetText(L["PLAYERROLL"]) end
   end
   if hb.dkp.t then
-    if style == "min" then hb.dkp.t:SetText(L["TOTALDKP"])
+    if p1 then hb.dkp.t:SetText(L["ROLL"])
+    elseif style == "min" then hb.dkp.t:SetText(L["TOTALDKP"])
     elseif style == "roll" then hb.dkp.t:SetText(L["EXPECTEDROLL"])
     else hb.dkp.t:SetText(L["DKP"]) end
   end
@@ -1715,7 +1747,9 @@ local function BidRow_OnClick(self)
     end
       W.SetRowSelected(self, true)
 
-      if core.DB.modes.costvalue == "Percent" then
+      if core.AuctionPlus1 then
+        SelectedBidder = {player=player, bid=0}                -- AD-84 §8.5: no DKP row needed (PUG winners)
+      elseif core.DB.modes.costvalue == "Percent" then
         SelectedBidder = {player=player, dkp=tonumber(self.Strings[3]:GetText())}
       else
         SelectedBidder = {player=player, bid=tonumber(self.Strings[2]:GetText())}
@@ -1788,6 +1822,21 @@ local function BidWindowCreateRow(parent, id) -- Create 3 buttons for each row i
     f.TierRule:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
     f.TierRule:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
     f.TierRule:Hide()
+    -- AD-84 §9.4: `#P` cells, pooled with the row (never created per bid). Anchored by ApplyBidRowWidths.
+    f.BracketRule = f:CreateTexture(nil, "OVERLAY")
+    f.BracketRule:SetHeight(1)
+    f.BracketRule:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+    f.BracketRule:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
+    f.BracketRule:Hide()
+    f.TieWash = f:CreateTexture(nil, "BACKGROUND", nil, 2)
+    f.TieWash:SetAllPoints(f)
+    f.TieWash:Hide()
+    f.P1 = W.CreateText(f, "body", nil, "CENTER")
+    f.P1:SetWidth(52)
+    f.P1:Hide()
+    f.TieTag = W.CreateText(f, "caption", L["PLUS1_TIE"] or "TIE", "RIGHT")
+    f.TieTag:SetPoint("RIGHT", f, "RIGHT", -3, 0)
+    f.TieTag:Hide()
     f.cdkpTierTheme = { row = f }
     CommDKP.Theme:Register(f.cdkpTierTheme, function(proxy)       -- same repaint hook the other kit surfaces use
       local r = proxy.row
@@ -1795,6 +1844,13 @@ local function BidWindowCreateRow(parent, id) -- Create 3 buttons for each row i
       if W.InPRMWindow(r) then pr, pg, pb, pa = CommDKP.Theme:Color("prm") end
       if not pr then pr, pg, pb, pa = CommDKP.Theme:Color("trim") end
       if pr then r.TierRule:SetColorTexture(pr, pg, pb, 0.55) end
+      local lr, lg, lb = CommDKP.Theme:Color("line")
+      if lr then r.BracketRule:SetColorTexture(lr, lg, lb, 0.9) end
+      local g = core.Palette and core.Palette.gold
+      if g then
+        r.TieWash:SetColorTexture(g[1], g[2], g[3], 0.13)
+        r.TieTag:SetTextColor(g[1], g[2], g[3], g[4] or 1)
+      end
     end)
 
     f:SetScript("OnMouseDown", function(self, button)
@@ -1878,22 +1934,35 @@ function CommDKP:BidScrollFrame_Update()
     local T = CommDKP.SpecTier
     local msos = WindowMsOs()
     local bw = core.BiddingWindow
-    if bw.cdkpLayoutMs ~= msos then ApplyBidHeaders(bw) end      -- AD-73: relayout only on a change, never per paint
+    local p1 = WindowP1()                                        -- AD-84 §9.4
+    if bw.cdkpLayoutMs ~= msos or (bw.cdkpLayoutP1 or false) ~= p1 then ApplyBidHeaders(bw) end   -- AD-73: relayout only on a change, never per paint
+    local tieP1                                                  -- AD-84 §8.2: p1 of the top (rank, p1) bracket
     if isRoll then
       tieTop, tieN = R.TopTie(Bids_Submitted)
       -- AD-73 §8.2: only the top tier can glow (list is sorted tier-first)
       for _, e in ipairs(Bids_Submitted) do
         if e.roll ~= nil then tieRank = T.Rank(e); break end
       end
+      if p1 then
+        for _, e in ipairs(Bids_Submitted) do
+          local v = e.roll ~= nil and T.Rank(e) == tieRank and tonumber(e.p1)
+          if v and (tieP1 == nil or v < tieP1) then tieP1 = v end
+        end
+      end
       if tieN and tieN >= 2 then
-        local key = tieTop..":"..tieN
+        local key = tieTop..":"..tieN..(p1 and (":"..tieRank..":"..tostring(tieP1)) or "")
         if key ~= lastTie then
           lastTie = key
           local names = {}
           for _, e in ipairs(Bids_Submitted) do
-            if e.roll ~= nil and T.Rank(e) == tieRank and R.RollValue(e.roll) == tieTop then names[#names + 1] = e.player end
+            if e.roll ~= nil and T.Rank(e) == tieRank and R.RollValue(e.roll) == tieTop
+               and (tieP1 == nil or tonumber(e.p1) == tieP1) then names[#names + 1] = e.player end
           end
-          CommDKP:Print((L["ROLLTIE"]):format(tieTop, table.concat(names, ", ")))
+          if core.AuctionPlus1 then
+            CommDKP:Print((L["PLUS1_ROLLTIE"]):format(tieTop, tieRank == 1 and "MS" or "OS", tieP1 or 0, table.concat(names, ", ")))
+          else
+            CommDKP:Print((L["ROLLTIE"]):format(tieTop, table.concat(names, ", ")))
+          end
         end
       else
         lastTie = nil
@@ -1926,7 +1995,7 @@ function CommDKP:BidScrollFrame_Update()
             row:Show()
             row.index = index
             row.player = entry.player
-            row.Strings[1]:SetText(entry.player.." "..muted.."("..rank..")|r")
+            row.Strings[1]:SetText(entry.player..((p1 and rank == "") and "" or (" "..muted.."("..rank..")|r")))
             row.Strings[1]:SetTextColor(c.r, c.g, c.b, 1)
             row.Strings[1].rowCounter:SetText(index)
             row.Strings[2]:SetTextColor(1, 1, 1, 1)
@@ -1938,7 +2007,26 @@ function CommDKP:BidScrollFrame_Update()
               W.PaintSpecChip(row.Spec, nil)
               row.TierRule:Hide()
             end
-            if isRoll then
+            if p1 then                                                 -- AD-84 §9.4: badge, bracket rule, TIE (pooled cells)
+              local prev = index > 1 and Bids_Submitted[index - 1] or nil
+              local pv = tonumber(entry.p1)
+              row.P1:SetText(entry.p1x and EN_DASH or (pv and ("+"..pv) or ""))
+              if pv and pv > 0 then row.P1:SetTextColor(1, 1, 1, 1) else row.P1:SetTextColor(MutedRGBA()) end
+              row.P1:Show()
+              row.BracketRule:SetShown((prev and T.Rank(prev) == T.Rank(entry) and tonumber(prev.p1) ~= pv) and true or false)
+              row.Strings[2]:SetText(tostring(entry.roll or "")..(entry.range or ""))
+              local isTie = tieN and tieN >= 2 and entry.roll ~= nil and T.Rank(entry) == tieRank
+                and tonumber(entry.p1) == tieP1 and R.RollValue(entry.roll) == tieTop
+              row.TieWash:SetShown(isTie and true or false)
+              row.TieTag:SetShown(isTie and true or false)
+              row.cdkpP1 = true
+            elseif row.cdkpP1 then                                     -- leaving `#P`: clear the pooled cells once
+              row.cdkpP1 = nil
+              row.P1:Hide(); row.BracketRule:Hide(); row.TieWash:Hide(); row.TieTag:Hide()
+            end
+            if p1 then
+              -- painted above (no roll-range column, no DKP lookup)
+            elseif isRoll then
               local minRoll, maxRoll = R.Range(core.DB.modes.rolls, playerDKP)   -- D-39.D
               row.Strings[2]:SetText(tostring(entry.roll or "")..(entry.range or ""))
               row.Strings[3]:SetText(minRoll.."-"..maxRoll)
@@ -2530,7 +2618,7 @@ function CommDKP:CreateBidWindow()
           return;
         end
 
-        CommDKP:AwardConfirm(SelectedBidder["player"], tonumber(f.cost:GetText()), f.boss:GetText(), f.boss.cdkpZone or core.DB.bossargs.CurrentRaidZone, CurrItemForBid)   -- BR-12.10.3
+        CommDKP:AwardConfirm(SelectedBidder["player"], core.AuctionPlus1 and 0 or tonumber(f.cost:GetText()), f.boss:GetText(), f.boss.cdkpZone or core.DB.bossargs.CurrentRaidZone, CurrItemForBid)   -- BR-12.10.3
       else
         local selected = L["PLAYERVALIDATE"];
 

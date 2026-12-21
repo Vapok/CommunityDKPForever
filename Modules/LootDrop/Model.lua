@@ -239,7 +239,7 @@ function Model.OnBidEnd(s, now)
 	return row
 end
 
-function Model.OnAward(s, itemKey, winner, cost, class, scope, spec)
+function Model.OnAward(s, itemKey, winner, cost, class, scope, spec, p1c)
 	itemKey = itemKey ~= nil and tostring(itemKey) or nil
 	if not itemKey then return nil end
 	local row = FindRow(s, itemKey, { ACTIVE = true }, scope) or FindRow(s, itemKey, { NOBIDS = true }, scope) or FindRow(s, itemKey, { WAITING = true }, scope)
@@ -249,6 +249,7 @@ function Model.OnAward(s, itemKey, winner, cost, class, scope, spec)
 	row.cost = math.abs(tonumber(cost) or 0)
 	local ST = CommDKP.SpecTier
 	row.winnerSpec = ST and ST.Norm(spec) or nil          -- AD-73 10.6: session-only display field
+	row.winnerP1 = (p1c == 0 or p1c == 1) and p1c or nil  -- AD-84 §9.9: session-only; nil outside MS > OS +1 / legacy rows
 	return Resolve(s, row, STATES.WINNER)
 end
 

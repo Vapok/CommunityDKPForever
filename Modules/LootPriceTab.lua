@@ -112,6 +112,7 @@ function CommDKP:RefreshPriceTable(resetScroll)
 	core.PriceTable = CommDKP:FormatPriceTable()
 	CommDKP:SortPriceTable()
 	CommDKP:PriceTable_Redraw(resetScroll)
+	if CommDKP.PriceTab_UpdateNote then CommDKP:PriceTab_UpdateNote() end
 end
 
 function CommDKP:ProcessDisenchant(loot)
@@ -288,6 +289,19 @@ function CommDKP:PriceListSort(id, reset)        -- passing a non-"Clear" reset 
 	CommDKP:PriceTable_Redraw(true)			-- C-25.4: top of list, bar/rail follow
 end
 
+-- AD-84 §9.10 / Δ-81.10: one caption line while MS > OS +1 is on. Prices stay untouched; tab stays visible.
+function CommDKP:PriceTab_UpdateNote()
+	local tab = CommDKP.ConfigTab7
+	local d = tab and tab.description
+	if not d then return end
+	local on = CommDKP.RollRules and core.DB and CommDKP.RollRules.IsPlusOne(core.DB.modes)
+	local txt = (on and (L["PLUS1_PRICES_UNUSED"] or "")) or L["PRICEDESC"]
+	if d.cdkpNoteText ~= txt then
+		d.cdkpNoteText = txt
+		d:SetText(txt)
+	end
+end
+
 function CommDKP:PriceTab_Create()
 
 	local numOfRows = core.PriceNumRows;
@@ -367,4 +381,9 @@ function CommDKP:PriceTab_Create()
 	core.PriceSortButtons = PriceSortButtons;
 
 	CommDKP:RefreshPriceTable(true)	-- AD-25 (S9)
+	CommDKP:PriceTab_UpdateNote()
+	if not CommDKP.ConfigTab7.cdkpNoteHook and CommDKP.ConfigTab7.HookScript then
+		CommDKP.ConfigTab7.cdkpNoteHook = true
+		CommDKP.ConfigTab7:HookScript("OnShow", function() CommDKP:PriceTab_UpdateNote() end)
+	end
 end

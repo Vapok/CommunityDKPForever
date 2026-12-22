@@ -73,6 +73,7 @@ CommDKP.Sync.PRM_SEND_MAP = {
   CommDKPCommand = { live = "CMD" },   CommDKPBidShare = { live = "BIDSHARE" },
   CommDKPBossLoot = { live = "BOSSLOOT" }, CommDKPBCastMsg = { live = "MSG" }, CommDKPBidder = { live = "BID" },
   CommDKPZSumBank = { live = "ZSUMBANK" },
+  CommDKPLCouncil = { live = "LC" },   -- AD-86 §9: Loot Council session state
 }
 -- Not in the map (dropped in PRM, §2.8 "Disabled"; AllTabs/Merge/PreBroad retired by AD-58): CDKPWhitelist,
 -- CommDKPTeams, CommDKPCurTeam. CommDKPRaidTime too (AD-42 §1.6): a Community Team timer goes out as LIVE RTIMER
@@ -91,6 +92,7 @@ function CommDKP.Sync:OnEnable()
   CommDKP.Sync:RegisterComm("CommDKPBidShare", CommDKP.Sync:OnCommReceived())      -- broadcast accepted bids
   CommDKP.Sync:RegisterComm("CommDKPBidder", CommDKP.Sync:OnCommReceived())      -- Submit bids
   CommDKP.Sync:RegisterComm("CommDKPBidAck", CommDKP.Sync:OnCommReceived())      -- AD-54: accepted-bid ack (WHISPER, auctioneer -> bidder)
+  CommDKP.Sync:RegisterComm("CommDKPLCouncil", CommDKP.Sync:OnCommReceived())      -- AD-86 §9: Loot Council session state
   if CommDKP.PRM and CommDKP.PRM.Wire then CommDKP.PRM.Wire:RegisterPrefixes() end   -- AD-38 §4.2
   if CommDKP.GuildSync and CommDKP.GuildSync.Engine then CommDKP.GuildSync.Engine:RegisterPrefix() end   -- CDKP-041 §14.1
 end
@@ -182,7 +184,10 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
           elseif prefix == "CommDKPBidAck" then
             if CommDKP.BidAck then CommDKP.BidAck:OnLegacy(_objReceived, sender, distribution) end   -- AD-54
             return;
-          end 
+          elseif prefix == "CommDKPLCouncil" then   -- AD-86 §9: officer-gated by ValidateSender above
+            if CommDKP.LootCouncil and CommDKP.LootCouncil.OnState then CommDKP.LootCouncil:OnState(_objReceived.Data, sender) end
+            return;
+          end
         end
       end
     else -- success == false
@@ -224,7 +229,7 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
   end
 
   -- D-38.15 (BR-38.89): a team auction's traffic never takes the legacy path (whose solo fallback is GUILD).
-  if PRM and (((prefix == "CommDKPCommand" or prefix == "CommDKPBidShare") and core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx))
+  if PRM and (((prefix == "CommDKPCommand" or prefix == "CommDKPBidShare" or prefix == "CommDKPLCouncil") and core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx))
       or (prefix == "CommDKPBidder" and core.BidInterface and PRM:IsPRMContext(core.BidInterface.cdkpCtx))
       or (prefix == "CommDKPBidAck" and core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx))) then   -- AD-54
     PRM:Trace("SendData %s refused: team auction outside team routing", tostring(prefix))
@@ -309,6 +314,11 @@ function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
         return;
       end
   
+      if prefix == "CommDKPLCouncil" then   -- AD-86 §9
+        CommDKP:CommandSend(prefix, _compressedObj, "RAID");
+        return;
+      end
+
       if prefix == "CommDKPRaidTime" then
         CommDKP:RaidTimeSend(prefix, _compressedObj, "RAID");
         return;
@@ -465,6 +475,8 @@ end
 
 -- AD-14.2: single bid-processing path for both network and local loopback.
 local function ProcessBidderData(data, sender)
+  -- AD-86 §5.3.4: an open Loot Council session consumes every frame
+  if CommDKP.LootCouncil and CommDKP.LootCouncil.OnBidder and CommDKP.LootCouncil:OnBidder(data, sender) then return end
   if not (core.BidInProgress and core.IsOfficer) then return end
   if data == nil or data == "pass" then return end  -- TODO: surface passes to the auctioneer at some point.
   CommDKP_CHAT_MSG_WHISPER(data, sender);
@@ -537,6 +549,13 @@ function CommDKP:CommandReceived(commObject, sender)
         end
       end)
     elseif command == "BidInfo" then
+      if arg7 == "C" then   -- AD-86 §5.3.2: Loot Council; the Bid window is never created or toggled
+        if core.BidInterface then
+          core.BidInterface.cdkpCtx = CommDKP.PRM and CommDKP.PRM:GetExecContext() or nil   -- keeps the D-38.15 refusal consistent
+        end
+        if CommDKP.LootCouncil and CommDKP.LootCouncil.OnBidInfo then CommDKP.LootCouncil:OnBidInfo(arg1, arg3, sender) end
+        return
+      end
       if not core.BidInterface then
         core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()  -- initiates bid window if it hasn't been created
       end

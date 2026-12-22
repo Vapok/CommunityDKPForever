@@ -225,6 +225,8 @@ function Model.OnBidStart(s, itemKey, now, deBase)
 	target.opened = nil
 	target.closedAt = nil
 	target.ack = nil
+	local RR = CommDKP.RollRules
+	target.lc = (RR and RR.IsLootCouncil and core.DB and RR.IsLootCouncil(core.DB.modes)) or nil   -- AD-86 §5.8
 	Bump(s)
 	return target
 end
@@ -239,7 +241,7 @@ function Model.OnBidEnd(s, now)
 	return row
 end
 
-function Model.OnAward(s, itemKey, winner, cost, class, scope, spec, p1c)
+function Model.OnAward(s, itemKey, winner, cost, class, scope, spec, p1c, lcr)
 	itemKey = itemKey ~= nil and tostring(itemKey) or nil
 	if not itemKey then return nil end
 	local row = FindRow(s, itemKey, { ACTIVE = true }, scope) or FindRow(s, itemKey, { NOBIDS = true }, scope) or FindRow(s, itemKey, { WAITING = true }, scope)
@@ -250,6 +252,7 @@ function Model.OnAward(s, itemKey, winner, cost, class, scope, spec, p1c)
 	local ST = CommDKP.SpecTier
 	row.winnerSpec = ST and ST.Norm(spec) or nil          -- AD-73 10.6: session-only display field
 	row.winnerP1 = (p1c == 0 or p1c == 1) and p1c or nil  -- AD-84 §9.9: session-only; nil outside MS > OS +1 / legacy rows
+	row.winnerLCR = lcr                                   -- AD-86 §5.8: session-only; nil outside Loot Council
 	return Resolve(s, row, STATES.WINNER)
 end
 
@@ -278,9 +281,11 @@ function Model.MarkOpened(s, row, deBase)
 end
 
 function Model.Tick(s, now)
+	local LC = CommDKP.LootCouncil
 	for row in EachRow(s) do
 		if row.state == STATES.ACTIVE and row.phase == "closed" and type(row.closedAt) == "number"
-			and now - row.closedAt >= LD.CLOSED_GRACE_SECONDS then
+			and now - row.closedAt >= LD.CLOSED_GRACE_SECONDS
+			and not (row.lc and LC and LC:IsLive(row.itemKey)) then   -- AD-86 §5.8: the council is still voting
 			row.state = STATES.NOBIDS
 			row.phase = nil
 			row.closedAt = nil
@@ -298,7 +303,8 @@ function Model.OnSkip(s, sectionKey, rowIdx, itemKey)
 	for _, sec in ipairs(s.sections) do
 		if sec.key == sectionKey and not sec.retired then
 			local row = sec.rows[rowIdx]
-			if row and row.itemKey == itemKey and WAIT_OR_NOBIDS[row.state] then
+			-- AD-86 Ruling 1: an ACTIVE Loot Council row is skippable. No IsLive test: a SKIP op can arrive before X.
+			if row and row.itemKey == itemKey and (WAIT_OR_NOBIDS[row.state] or (row.state == STATES.ACTIVE and row.lc)) then
 				return Resolve(s, row, STATES.SKIPPED)
 			end
 			return nil

@@ -152,7 +152,7 @@ local function ReconcileGroup(s, key, scope)
 				local link = e.loot
 				if type(link) == "string" and not IsSecret(link) then
 					local ik = link:match("|Hitem:(%d+)")
-					if ik and Model.OnAward(s, ik, e.player, e.cost, ClassOf(e.player), scope, e.spec, e.p1c) then changed = true end
+					if ik and Model.OnAward(s, ik, e.player, e.cost, ClassOf(e.player), scope, e.spec, e.p1c, e.lcr) then changed = true end
 				end
 			elseif type(e) == "table" and e.index ~= nil then
 				L.seen[e.index] = true

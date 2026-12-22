@@ -422,11 +422,11 @@ function CommDKP:DKPModes_Misc()
 		if f.ApplyPlusOneLayout then f.ApplyPlusOneLayout() end
 	end
 
-	-- AD-85 §6 (Δ4, 85H): MS > OS +1 hides the DKP-only controls and re-packs the pane (694 -> 550). View-only: no
-	-- saved or staged value is written; the DKP anchors and 694 are restored exactly outside +1.
+	-- AD-85 §6 (Δ4, 85H) / AD-86 §2.2: non-DKP modes hide the DKP-only controls and re-pack the pane (694 -> 550).
+	-- View-only: no saved or staged value is written; the DKP anchors and 694 are restored exactly in DKP modes.
 	local function IsP1()
 		local RR = CommDKP.RollRules
-		return (RR and RR.IsPlusOne and RR.IsPlusOne(S:View("modes") or core.DB.modes)) and true or false
+		return (RR and RR.IsNonDKP and RR.IsNonDKP(S:View("modes") or core.DB.modes)) and true or false
 	end
 	function f.ApplyPlusOneLayout(on)
 		if on == nil then on = IsP1() end

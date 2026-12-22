@@ -156,7 +156,7 @@ function CommDKP:ApplyOptionsContext()
   if not modes then return end
   local edit = CommDKP:CanManage("settings.edit") and true or false
   local RR = CommDKP.RollRules
-  local p1 = (RR and RR.IsPlusOne and RR.IsPlusOne(modes)) and true or false   -- AD-85 §6: view-only, no DB write, no send
+  local p1 = (RR and RR.IsNonDKP and RR.IsNonDKP(modes)) and true or false   -- AD-85 §6 / AD-86 §2.2: view-only, no DB write, no send
   local showMax = edit and not p1 and IsMaxBidMode(modes) and true or false
   local percent = modes.costvalue == "Percent"
   local minBoxes, maxBoxes = tab4.DefaultMinBids.SlotBox, tab4.DefaultMaxBids.SlotBox
@@ -185,7 +185,7 @@ function CommDKP:ApplyOptionsContext()
     tab4.DecreaseDisenchantCheckbox }) do
     control:SetShown(edit)
   end
-  -- AD-85 §6 (85E, G1-Q1 = A): MS > OS +1 hides Min/Max bids, Broadcasts, Decrease DE, Wipe Tables and the award values;
+  -- AD-85 §6 (85E, G1-Q1 = A) / AD-86 §2.2: non-DKP modes hide Min/Max bids, Broadcasts, Decrease DE, Wipe Tables and the award values;
   -- the Bid Timer stays in a slim 71 px AwardCard. DKP mode restores everything (same call, p1 = false).
   tab4.DefaultMinBids:SetShown(edit and not p1)
   tab4.BroadcastMinBids:SetShown(edit and not p1)

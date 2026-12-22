@@ -200,9 +200,9 @@ local function ApplyLootCost(ctx, b, team, d)
 	end
 end
 
--- AD-84 D-84.7: a zero-cost +1 row never touches (or creates) a DKP row
-local function ZeroPlusOne(d)
-	return (tonumber(d.cost) or 0) == 0 and (d.p1c ~= nil or d.p1e ~= nil)
+-- AD-84 D-84.7 / AD-86 D-86.10: a zero-cost +1 or Loot Council row never touches (or creates) a DKP row
+local function ZeroNonDKP(d)
+	return (tonumber(d.cost) or 0) == 0 and (d.p1c ~= nil or d.p1e ~= nil or d.lcr ~= nil)
 end
 
 function P.LOOT(self, ctx, x, op)
@@ -211,7 +211,7 @@ function P.LOOT(self, ctx, x, op)
 	local b = P.Buckets(ctx, team)
 	local dirty = Dirty(ctx)
 	if CommDKP:Index_FindByIndex(b.loot, d.index) then return end
-	if not ZeroPlusOne(d) then ApplyLootCost(ctx, b, team, d) end
+	if not ZeroNonDKP(d) then ApplyLootCost(ctx, b, team, d) end
 	local pos = CommDKP:History_InsertPos(b.loot, d.date)   -- AD-61: live ops land at 1, catch-up ops sorted
 	tinsert(b.loot, pos, d)
 	CommDKP:Index_NoteInsert(b.loot, d, pos)
@@ -237,7 +237,7 @@ function P.DEL_LOOT(self, ctx, x, op)
 	if CommDKP:Index_FindByIndex(b.loot, d.index) then return end
 	local t = CommDKP:Index_FindByIndex(b.loot, d.deletes)
 	if t then t.deletedby = d.index end
-	if not ZeroPlusOne(d) then ApplyLootCost(ctx, b, team, d) end
+	if not ZeroNonDKP(d) then ApplyLootCost(ctx, b, team, d) end
 	local pos = SortedPos(b.loot, d.date)
 	tinsert(b.loot, pos, d)
 	CommDKP:Index_NoteInsert(b.loot, d, pos)

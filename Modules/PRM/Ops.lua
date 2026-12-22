@@ -1121,12 +1121,12 @@ local function FoldAward(state, op)
 	state.history[#state.history + 1] = Entry(op)
 end
 
-local function ZeroPlusOne(x)          -- AD-84 D-84.7 (same rule as the guild-journal apply path)
-	return x.cost == 0 and (x.p1c ~= nil or x.p1e ~= nil)
+local function ZeroNonDKP(x)           -- AD-84 D-84.7 / AD-86 D-86.10 (same rule as the guild-journal apply path)
+	return x.cost == 0 and (x.p1c ~= nil or x.p1e ~= nil or x.lcr ~= nil)
 end
 
 local function FoldLoot(state, op)
-	if not (ZeroPlusOne(op.x) and state.balances[op.x.player] == nil) then
+	if not (ZeroNonDKP(op.x) and state.balances[op.x.player] == nil) then
 		local b = Balance(state, op.x.player)
 		b.dkp = b.dkp + op.x.cost
 		b.ls = b.ls + op.x.cost
@@ -1731,8 +1731,8 @@ end
 local function TouchedPlayers(op, bal)
 	local x = op.x
 	if LOOT_KIND[op.ok] then
-		-- AD-84 D-84.7: a zero-cost +1 op for a player with no balance creates no balance / rowOf entry
-		if bal and ZeroPlusOne(x) and bal[x.player] == nil then return {} end
+		-- AD-84 D-84.7 / AD-86: a zero-cost +1 / LC op for a player with no balance creates no balance / rowOf entry
+		if bal and ZeroNonDKP(x) and bal[x.player] == nil then return {} end
 		return { x.player }
 	end
 	if PLAYERS_KIND[op.ok] then return PlayerList(x.players) end
@@ -2669,7 +2669,8 @@ end
 
 -- What DKP Modes fills in for a key a new team does not have (AD-44 §6.2): only comparisons see these.
 local MODE_DEFAULTS = { CostSelection = "Second Bidder", Inflation = 0, OnlineOnly = false, RollMode = "Default",
-	SameZoneOnly = false, AnnounceLoot = false, AnnounceQuality = "EPIC", EnableMsOs = true, Plus1TrackOS = false }
+	SameZoneOnly = false, AnnounceLoot = false, AnnounceQuality = "EPIC", EnableMsOs = true, Plus1TrackOS = false,
+	LCTiebreak = false, LCTiebreakMethod = "auto" }
 
 local function Comparable(t, isModes)
 	local out = Recordable(t, isModes)

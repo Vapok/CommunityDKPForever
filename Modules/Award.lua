@@ -35,8 +35,11 @@ local function SetItemPrice(cost, loot)
 end
 
 -- AD-84 §8.6: `p1` is nil outside `MS > OS +1`; then `{ p1c = 1|0 }` (counted / free).
+-- AD-86 §6.1: Loot Council passes `{ lcr = reason }`. Returns true once the loot row is written.
 local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
-	local isP1 = type(p1) == "table"
+	local isLC = type(p1) == "table" and p1.lcr ~= nil
+	local isP1 = type(p1) == "table" and not isLC
+	local zero = isP1 or isLC                -- zero-cost: no DKP / MinBids / Zero Sum write
 	local cost = cost;
 	local winner = player;
 	local curTime = time();
@@ -94,8 +97,8 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
 			cost = 0                                                 -- no percent / PlayerRow math
 		end
 
-		if isP1 then
-			-- zero cost: nothing to compute
+		if zero then
+			cost = 0                             -- nothing to compute
 		elseif core.DB.modes.costvalue == "Percent" then
 			local wrow = PlayerRow(winner)
 
@@ -125,7 +128,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
 				local deleted = CopyTable(old)
 				local rrow = PlayerRow(deleted.player)
 				local newIndex = curOfficer.."-"..curTime-2
-				if isP1 and deleted.cost == 0 then deleted.cost = 0 else deleted.cost = deleted.cost * -1 end   -- AD-84: never "-0"
+				if zero and deleted.cost == 0 then deleted.cost = 0 else deleted.cost = deleted.cost * -1 end   -- AD-84: never "-0"
 				deleted.deletes = reassign
 				deleted.index = newIndex
 				deleted.date = curTime-2
@@ -134,7 +137,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
 					deleted.bids = nil;
 				end
 				old.deletedby = newIndex
-				if rrow and not (isP1 and deleted.cost == 0) then   -- AD-84 §8.5: a PUG has no row; a zero-cost +1 row refunds nothing
+				if rrow and not (zero and deleted.cost == 0) then   -- AD-84 §8.5: a PUG has no row; a zero-cost row refunds nothing
 					rrow.dkp = rrow.dkp + deleted.cost
 					rrow.lifetime_spent = rrow.lifetime_spent + deleted.cost
 				end
@@ -196,9 +199,10 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
 			loots[1].p1c = p1.p1c == 1 and 1 or 0
 			loots[1].p1t = p1t
 		end
+		if isLC then loots[1].lcr = p1.lcr end                       -- AD-86 §6.1
 		CommDKP:BidsSubmitted_Clear()
 		CommDKP.Sync:SendData("CommDKPLootDist", loots[1])
-		if not isP1 then                                             -- AD-84 §8.5: never a DKP write (nor a PUG row)
+		if not zero then                                            -- AD-84 §8.5: never a DKP write (nor a PUG row)
 			CommDKP:DKPTable_Set(winner, "dkp", CommDKP_round(cost, core.DB.modes.rounding), true)
 		end
 		CommDKP:LootHistory_Reset();
@@ -210,7 +214,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
 			core.BidInProgress = false;
 			CommDKP:BroadcastStopBidTimer()
 			
-		if not isP1 then                                             -- AD-84 §8.6: no MinBids / SetPrice / Zero Sum
+		if not zero then                                             -- AD-84 §8.6: no MinBids / SetPrice / Zero Sum
 			local _, _, _, _, itemID = CommDKP:ParseItemLink(loot)	-- AD-13.4: string itemKey, cold-cache safe
 		
 			local minBids = CommDKP:GetTable(CommDKP_MinBids, true)
@@ -291,6 +295,12 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
 			end
 			line = Build(loot)                                       -- the link is not escaped (P1.Chat is for the other parts)
 			if #(line:gsub("|", "||")) > P1.LIMIT and itemName then line = Build(itemName) end
+		elseif isLC then                                             -- AD-86 §6.1: winner, item, reason
+			local P1 = CommDKP.PlusOne
+			local reason = L["LC_REASON_" .. p1.lcr:upper()] or p1.lcr
+			local fmt = L.LC_CONGRATS or "%s wins %s (%s)."
+			line = fmt:format(P1.Chat(winner), loot, reason)
+			if #(line:gsub("|", "||")) > P1.LIMIT and itemName then line = fmt:format(P1.Chat(winner), itemName, reason) end
 		end
 		CommDKP:SendChat(line, "RAID_WARNING")
 		if core.DB.modes.AnnounceAward then   -- D-38.15 (BR-38.86): never for a team award, whatever AnnounceAward holds
@@ -338,7 +348,15 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
 			end
 		end
 
+		return true
 	end
+end
+
+-- AD-86 §6.1: the zero-cost Loot Council award. `lcr` = BiS | Major | Minor | OS | Bank | DE.
+function CommDKP:AwardItemNonDKP(player, boss, zone, loot, lcr)
+	local ok = AwardItem(player, 0, boss, zone, loot, nil, nil, { lcr = lcr })
+	if ok and lcr == "DE" then CommDKP:CountDisenchant(loot) end   -- G1-Q3 = A
+	return ok
 end
 
 -- AD-19.2 (012b): ONE boss-menu builder for Award Confirm + the officer Bidding window (BR-12.10.1).

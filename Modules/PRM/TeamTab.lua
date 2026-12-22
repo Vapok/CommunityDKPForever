@@ -237,6 +237,11 @@ end
 ------------------------------------------------
 -- Officers card (AD-41 §7.1, §7.2)
 ------------------------------------------------
+-- AD-85 §6 (85I)
+local function IsPlus1()
+	local RR = CommDKP.RollRules
+	return (RR and RR.IsPlusOne and core.DB and RR.IsPlusOne(core.DB.modes)) and true or false
+end
 local function RoleWord(role)
 	if role == "CREATOR" then return L["CTEAM_ROLE_LEADER"] or "Leader" end
 	if role == "MASTER_LOOTER" then return L["CTEAM_ROLE_ML"] or "Master Looter" end
@@ -497,7 +502,8 @@ local function BuildGrant(card)
 			info.text, info.checked = RoleWord(role), grant.role == role
 			info.tooltipTitle = RoleWord(role)
 			info.tooltipText = role == "CO_LEADER"
-				and (L["CTEAM_TIP_COLEADER"] or "Roster, DKP, awards.\nNot: settings, officers, transfer.")
+				and (IsPlus1() and (L["CTEAM_TIP_COLEADER_P1"] or "Roster and awards.\nNot: settings, officers, transfer.")
+				or L["CTEAM_TIP_COLEADER"] or "Roster, DKP, awards.\nNot: settings, officers, transfer.")
 				or (L["CTEAM_TIP_ML"] or "Awards, bidding, timer, item prices only.")
 			info.tooltipOnButton = true
 			info.func = function() SetGrantRole(grant, role) end
@@ -655,7 +661,7 @@ local function BuildSettingsCard(pane)
 		if not GameTooltip then return end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText(L["DKPMODES"] or "Looting Modes", 1, 0.82, 0, 1, true)
-		GameTooltip:AddLine(L["CTEAM_DKPRULES_TT"]
+		GameTooltip:AddLine((IsPlus1() and L["CTEAM_DKPRULES_TT_P1"]) or L["CTEAM_DKPRULES_TT"]
 			or "Open Looting Modes for this team: how loot is priced, bid and awarded. Award values and bid defaults are on the Options tab.",
 			1, 1, 1, true)
 		GameTooltip:Show()
@@ -663,6 +669,17 @@ local function BuildSettingsCard(pane)
 	card.DkpRules:HookScript("OnLeave", HideTip)
 	return card
 end
+
+-- AD-85 §6 (85I): MS > OS +1 hides the DKP-only "Allow !dkp" checkbox (card height unchanged, no restack).
+local function ApplyPlusOneTeam(on)
+	if on == nil then on = IsPlus1() end
+	local pane = CommDKP.TeamPane
+	local st = pane and pane.Settings
+	if st and st.AllowDkp then st.AllowDkp:SetShown(not on) end
+end
+CommDKP.PlusOneView = CommDKP.PlusOneView or { appliers = {} }
+if not CommDKP.PlusOneView.Register then function CommDKP.PlusOneView:Register(name, fn) self.appliers[name] = fn end end
+CommDKP.PlusOneView:Register("team", ApplyPlusOneTeam)
 
 ------------------------------------------------
 -- Quarantine band (AD-41 §8.6, prm_08 G)
@@ -884,6 +901,7 @@ local function FillPane(pane, teamId, team, ctx)
 		local settings = pane.Settings
 		settings.teamId = teamId
 		settings.AllowDkp:SetChecked(not (team.db and team.db.prm and team.db.prm.allowDkpOthers == false))
+		settings.AllowDkp:SetShown(not IsPlus1())
 		cards[#cards + 1] = settings
 	else
 		pane.Settings:Hide()

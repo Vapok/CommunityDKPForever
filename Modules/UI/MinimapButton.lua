@@ -24,6 +24,11 @@ local PUSH_X, PUSH_Y = 1, -1            -- BR-083.5: 1 px down-right
 
 local function HasTexture(path) return not GetFileIDFromPath or GetFileIDFromPath(path) ~= nil end
 local function Loc(key, fallback) return (L and L[key]) or fallback end
+-- AD-85 §6 (85I): MS > OS +1 drops "DKP" from the open/toggle labels
+local function P1()
+  local RR = CommDKP.RollRules
+  return (RR and RR.IsPlusOne and core.DB and RR.IsPlusOne(core.DB.modes)) and true or false
+end
 
 local function GetAngle() local d = core.DB and core.DB.defaults; return (d and tonumber(d.minimapPos)) or MINIMAP_DEFAULT_ANGLE end
 local function SaveAngle(a) if core.DB and core.DB.defaults then core.DB.defaults.minimapPos = a % 360 end end  -- local only, never synced
@@ -104,7 +109,7 @@ local function MenuInit(dd, level)
 	add({ text = Loc("MINIMAPTT1", "CommunityDKP Forever"), isTitle = true })
 	for _, row in ipairs(CommDKP:BuildMinimapMenuModel()) do
 		if row.id == "open" then
-			add({ text = Loc("MENU_OPEN", "Open DKP Window"), func = act("open") })
+			add({ text = (P1() and Loc("MENU_OPEN_P1", "Open Window") or Loc("MENU_OPEN", "Open DKP Window")), func = act("open") })
 		elseif row.id == "options" then
 			add({ text = Loc("MENU_OPTIONS", "General Options"), func = act("options") })
 		elseif row.id == "modes" then
@@ -232,7 +237,7 @@ function CommDKP:CreateMinimapButton()   -- idempotent; layers / sizes / texture
 		if self.isDragging then return end
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText(Loc("MINIMAPTT1", "CommunityDKP Forever"), 1, 0.82, 0)
-		GameTooltip:AddLine(Loc("MINIMAP_HINT_LEFT", "Left-click: Toggle DKP Window"), 1, 1, 1)
+		GameTooltip:AddLine((P1() and Loc("MINIMAP_HINT_LEFT_P1", "Left-click: Toggle Window") or Loc("MINIMAP_HINT_LEFT", "Left-click: Toggle DKP Window")), 1, 1, 1)
 		GameTooltip:AddLine(Loc("MINIMAP_HINT_RIGHT", "Right-click: Quick Menu"), 1, 1, 1)
 		GameTooltip:AddLine(Loc("MINIMAPTT3", "Drag: move"), 1, 1, 1)
 		if Waiting() > 0 then

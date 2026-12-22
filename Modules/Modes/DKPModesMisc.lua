@@ -419,5 +419,46 @@ function CommDKP:DKPModes_Misc()
 		DD:UIDropDownMenu_SetText(lac.Quality, QualityText(m.AnnounceQuality or "EPIC", true))
 		lac.PaintAnnounce()
 		lac.PaintRail()
+		if f.ApplyPlusOneLayout then f.ApplyPlusOneLayout() end
 	end
+
+	-- AD-85 §6 (Δ4, 85H): MS > OS +1 hides the DKP-only controls and re-packs the pane (694 -> 550). View-only: no
+	-- saved or staged value is written; the DKP anchors and 694 are restored exactly outside +1.
+	local function IsP1()
+		local RR = CommDKP.RollRules
+		return (RR and RR.IsPlusOne and RR.IsPlusOne(S:View("modes") or core.DB.modes)) and true or false
+	end
+	function f.ApplyPlusOneLayout(on)
+		if on == nil then on = IsP1() end
+		on = on and true or false
+		local ac, an, mc = f.AutoAwardContainer, f.AnnounceBidContainer, f.MiscContainer
+		ac:SetShown(not on)
+		f.DKPAwardContainer:SetShown(not on)
+		an.DeclineLowerBids:SetShown(not on)
+		mc.Standby:SetShown(not on)
+		an:ClearAllPoints()
+		if on then
+			an:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+			PlaceCheck(mc.BroadcastBids, mc, 1, 1)
+			PlaceCheck(mc.StoreBids, mc, 2, 1)
+			PlaceCheck(mc.AnnounceAward, mc, 1, 2)
+			f.LootAnnounceCard:ClearAllPoints()
+			f.LootAnnounceCard:SetPoint("TOPLEFT", mc, "BOTTOMLEFT", 0, -8)
+			f:SetHeight(550)
+		else
+			an:SetPoint("TOPLEFT", ac, "BOTTOMLEFT", 0, -8)
+			PlaceCheck(mc.BroadcastBids, mc, 1, 2)
+			PlaceCheck(mc.StoreBids, mc, 2, 2)
+			PlaceCheck(mc.AnnounceAward, mc, 2, 1)
+			f.LootAnnounceCard:ClearAllPoints()
+			f.LootAnnounceCard:SetPoint("TOPLEFT", f.DKPAwardContainer, "BOTTOMLEFT", 0, -8)
+			f:SetHeight(328 + 8 + 268 + 90)
+		end
+		mc.AnnounceAward:SetShown(not ViewingTeam())
+	end
+	S:OnUIChange(function() f.ApplyPlusOneLayout() end)
+	if CommDKP.PlusOneView and CommDKP.PlusOneView.Register then
+		CommDKP.PlusOneView:Register("modesmisc", function(on) f.ApplyPlusOneLayout(on) end)
+	end
+	f.ApplyPlusOneLayout()
 end

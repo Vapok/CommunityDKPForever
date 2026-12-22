@@ -1951,6 +1951,22 @@ function CommDKP:ManageEntries()
 	CommDKP.ConfigTab3.LayoutWhitelistCard = LayoutWhitelistCard
 	CommDKP.ConfigTab3.ApplyRosterTools = ApplyRosterTools        -- AD-43 §4.1
 
+	-- AD-85 §6 (Δ9, 85H): MS > OS +1 hides the DKP-only Reset Previous DKP and Purge List buttons (no restack; card heights unchanged).
+	local function ApplyPlusOneManage(on)
+		local tab = CommDKP.ConfigTab3
+		if on == nil then
+			local RR = CommDKP.RollRules
+			on = RR and RR.IsPlusOne and RR.IsPlusOne(core.DB.modes)
+		end
+		on = on and true or false
+		if tab.reset_previous_dkp then tab.reset_previous_dkp:SetShown(not on) end
+		if tab.CleanList then tab.CleanList:SetShown(not on) end
+	end
+	if CommDKP.PlusOneView and CommDKP.PlusOneView.Register then
+		CommDKP.PlusOneView:Register("manage", ApplyPlusOneManage)
+	end
+	ApplyPlusOneManage()
+
 	-- only show whitelist and/or team management if player is a guild master
 	ApplyLeaderVisibility()
 	if not leaderHookInstalled then

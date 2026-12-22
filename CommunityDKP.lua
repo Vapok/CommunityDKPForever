@@ -654,8 +654,10 @@ function CommDKP:UpdateGuildUIState(force)
 	if not f or not f.SideTabs then return end             -- UI not built yet; CreateMenu calls us at the end
 	-- 1) officer tabs: shown ONLY when resolved true (nil -> hidden; fixes the tri-state leak)
 	local t2, t3, t8 = f.SideTabs[2], f.SideTabs[3], f.SideTabs[8]
+	local RRu = CommDKP.RollRules
+	local p1 = (RRu and RRu.IsPlusOne and RRu.IsPlusOne(core.DB.modes)) and true or false   -- AD-85 §3: DKP History (6) has no meaning in MS > OS +1
 	for _, i in ipairs({ 1, 4, 5, 6, 7 }) do               -- AD-40 §2.3: always visible; re-shown after the empty state
-		if f.SideTabs[i] then f.SideTabs[i]:SetShown(true) end
+		if f.SideTabs[i] then f.SideTabs[i]:SetShown(i ~= 6 or not p1) end
 	end
 	-- AD-40 §3.7 / §9A C6: end/cancel reachable during the 2 s loss confirmation and the /gquit wait
 	local GS = CommDKP.PRM and CommDKP.PRM.GuildState
@@ -686,7 +688,7 @@ function CommDKP:UpdateGuildUIState(force)
 	local hidden = a and f.SideTabs[a] and not f.SideTabs[a]:IsShown() and not f.cdkpEmpty
 	if hidden then
 		local wasExpanded = core.ShowState
-		CommDKP:SelectSideTab((a == 3 and prmMember) and 8 or 1, true)
+		CommDKP:SelectSideTab((a == 3 and prmMember) and 8 or (a == 6 and p1) and 5 or 1, true)
 		if not wasExpanded then CommDKP:SetWorkspaceShown(false) end
 	end
 	-- 3) Roster header notice (BR-13.2.1-13.2.3); NOTINGUILDNOTICE, never NOTINGUILD (bucket sentinel, AD-20.1.3 #5)
@@ -716,6 +718,64 @@ function CommDKP:QueueGuildStateRefresh()
 		if gen ~= core.GuildRefreshGen then return end
 		CommDKP:UpdateGuildUIState(true)
 	end)
+end
+
+-- AD-85 §3 (CDKP-083 85D): shared MS > OS +1 re-apply hub. VIEW-ONLY: no team switch, no saved-data write, no send.
+-- Lazy registry so files that load before this one (Bidding, MinimapButton) may register appliers: fn(on).
+CommDKP.PlusOneView = CommDKP.PlusOneView or { appliers = {} }
+function CommDKP.PlusOneView:Register(name, fn) self.appliers[name] = fn end
+
+-- Sets the rail tab title (tooltip + pane header read tab.cdkpTitle); same pattern as TeamTab:ApplyLabel.
+function CommDKP:SetSideTabTitle(id, text)
+	local f = CommDKP.UIConfig
+	local tab = f and f.SideTabs and f.SideTabs[id]
+	if not tab or not text or tab.cdkpTitle == text then return end
+	tab.cdkpTitle = text
+	local fs = tab.Text or tab.Label
+	if fs and fs.SetText then fs:SetText(text) end
+	if f.activeTab == id and f.TabMenu and f.TabMenu.HeaderText then f.TabMenu.HeaderText:SetText(text) end
+	if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(tab) then
+		local onEnter = tab:GetScript("OnEnter")
+		if onEnter then onEnter(tab) end
+	end
+end
+
+local p1HubBusy = false
+function CommDKP:ApplyPlusOneUI(force)
+	local f = CommDKP.UIConfig
+	if not f or not f.SideTabs then return end
+	if core.UISuppressed then                                    -- scoped work outside the viewed context owes a redraw only
+		if CommDKP.PRM and CommDKP.PRM.MarkDirty then CommDKP.PRM:MarkDirty("ApplyPlusOneUI") end
+		return
+	end
+	if p1HubBusy then return end
+	p1HubBusy = true
+	local ok, err = pcall(function()
+		local RR = CommDKP.RollRules
+		local on = (RR and RR.IsPlusOne and RR.IsPlusOne(core.DB.modes)) and true or false
+		CommDKP:SetSideTabTitle(2, on and L["ADJUSTPLUS1"] or L["ADJUSTDKP"])
+		CommDKP:SetSideTabTitle(7, on and L["DISENCHANTS_TAB"] or L["PRICETAB"])
+		if force or f.cdkpP1View ~= on then
+			f.cdkpP1View = on
+			CommDKP:UpdateGuildUIState()
+			for _, fn in pairs(CommDKP.PlusOneView.appliers) do pcall(fn, on) end
+			CommDKP:FilterDKPTable(core.currentSort, "reset")
+		end
+	end)
+	p1HubBusy = false
+	if not ok then geterrorhandler()(err) end
+end
+
+local p1HooksInstalled = false
+local function InstallPlusOneHooks()                          -- Options.lua / Core.lua are loaded by the time CreateMenu runs
+	if p1HooksInstalled then return end
+	p1HooksInstalled = true
+	if CommDKP.RefreshOptionsUI then   -- save / discard / GuildSync flush / PRM flush all end in RefreshOptionsUI
+		hooksecurefunc(CommDKP, "RefreshOptionsUI", function() CommDKP:ApplyPlusOneUI() end)
+	end
+	if CommDKP.SetCurrentTeam then
+		hooksecurefunc(CommDKP, "SetCurrentTeam", function() CommDKP:ApplyPlusOneUI() end)
+	end
 end
 
 function CommDKP:CreateMenu()
@@ -902,10 +962,6 @@ function CommDKP:CreateMenu()
 
 	-- CDKP-081 84K (AD-84 s9.3, U-81.4): MS > OS +1 roster header. The DKP header is only hidden, never edited;
 	-- leaving the mode shows it again. Called by DKPTable_Update.
-	local function P1Call(fn, ...)
-		local ui = CommDKP.PlusOneUI                                  -- installed by chunk 84L
-		if ui and ui[fn] then return ui[fn](ui, ...) end
-	end
 	local function BuildP1Header()
 		local strip = CommDKP.DKPTable_Headers
 		for _, id in ipairs({ "p1ms", "p1os" }) do
@@ -934,22 +990,6 @@ function CommDKP:CreateMenu()
 		h.P1Chip:SetPoint("LEFT", h, "LEFT", 110, 0)
 		h.P1Chip:SetWidth(150)
 		if h.P1Chip.SetWordWrap then h.P1Chip:SetWordWrap(false) end
-		h.P1Reset = W.CreateButton(h, L["PLUS1_RESET"], function() P1Call("OpenReset") end, { width = 66, tone = "danger" })
-		h.P1Reset:SetHeight(16)
-		W.StyleButton(h.P1Reset, "danger")
-		h.P1Reset:SetPoint("RIGHT", h, "RIGHT", -W.PAD, 0)
-		h.P1Post = W.CreateButton(h, L["PLUS1_POST"], function() P1Call("PostStandings") end, { width = 62 })
-		h.P1Post:SetHeight(16)
-		h.P1Post:SetPoint("RIGHT", h.P1Reset, "LEFT", -6, 0)
-		for _, b in ipairs({ h.P1Reset, h.P1Post }) do
-			b:SetScript("OnEnter", function(self)
-				if self:IsEnabled() then return end
-				GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-				GameTooltip:SetText(L["PLUS1_RESET_NONE"]:format(self.cdkpTeamName or ""))
-				GameTooltip:Show()
-			end)
-			b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-		end
 	end
 	function CommDKP:ApplyPlusOneHeader(on, track, teamKey, holders)
 		if on and not SortButtons.p1ms then BuildP1Header() end
@@ -976,7 +1016,7 @@ function CommDKP:CreateMenu()
 				end
 			end
 		elseif h and h.P1Chip then
-			h.P1Chip:Hide(); h.P1Reset:Hide(); h.P1Post:Hide()
+			h.P1Chip:Hide()
 		end
 	end
 	----- Counter below DKP Table
@@ -1152,6 +1192,8 @@ function CommDKP:CreateMenu()
 	CommDKP:FilterDKPTable(core.currentSort)   -- initial sort and populates data values in DKPTable.Rows{} CommDKP:FilterDKPTable() -> CommDKP:SortDKPTable() -> CommDKP:DKPTable_Update()
 	CommDKP:UpdateGuildUIState()               -- AD-20.2.2: RosterCard + side-tabs exist now
 	CommDKP:SetModeChrome(false)               -- AD-40 §2.3: Guild build path (dy = 0)
+	InstallPlusOneHooks()
+	CommDKP:ApplyPlusOneUI(true)               -- AD-85 §3: initial title / rail state for the current mode
 	if CommDKP.LootStrip and CommDKP.LootStrip.AttachGuild then CommDKP.LootStrip:AttachGuild(f) end   -- AD-47 §5.5 (1)
 	core.Initialized = true
 	return CommDKP.UIConfig;

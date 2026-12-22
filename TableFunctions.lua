@@ -504,6 +504,16 @@ function CommDKP:ShowPlayerHistoryTooltip(owner, player)
 		AddRosterTooltipLines(player, profileEntry)                                    -- AD-43 §5.3 (Community Team only)
 	end
 
+	-- AD-85 §4 (CDKP-083 85D): MS > OS +1 has no DKP; no history, Lifetime or "No DKP Entries" lines (Δ19). View-only.
+	if CommDKP.RollRules and CommDKP.RollRules.IsPlusOne(core.DB.modes) then
+		if not (CommDKP.PRM and CommDKP.PRM.routing and profileEntry and profileEntry.player == player) and profileEntry then
+			local className = API_CLASSES and API_CLASSES[profileEntry.class] or profileEntry.class or _G.UNKNOWN or "Unknown"
+			GameTooltip:AddLine(className.." - "..(profileEntry.role or L["NOROLEDETECTED"]), 1.0, 1.0, 1.0, true)   -- Guild: <Class> - <Role>
+		end
+		GameTooltip:Show()
+		return
+	end
+
 	local rounding = core.DB.modes.rounding
 	local rec = CommDKP:PlayerHistoryTipLines(player, hist, loot, maxCount, rounding)
 
@@ -785,6 +795,35 @@ local function ApplyPRMMenu(menu, rowIndex)
 	}
 	for i, item in ipairs(InviteItems(teamId, targets)) do table.insert(section, i + 1, item) end   -- below the title
 	for i, item in ipairs(section) do table.insert(menu, first + i - 1, item) end
+end
+
+-- AD-85 §4 (CDKP-083 85D): MS > OS +1 has no DKP lists/tools. Drops the DKP-only items and three DKP views, then closes
+-- up empty titles and double / leading / trailing spacers. View-only (menu table only). Copy Profile stays (roster op).
+local P1_DROP = { "RESETPREVIOUS", "VALIDATETABLES", "MANAGESTANDBY", "MANAGECORELIST" }
+local P1_DROP_VIEWS = { "VIEWSTANDBY", "VIEWRAIDSTANDBY", "VIEWCORERAID" }
+local function ListHas(keys, text)
+	for _, k in ipairs(keys) do if L[k] == text then return true end end
+	return false
+end
+local function IsSpacer(item) return item and item.text == " " and item.disabled == true end
+local function ApplyPlusOneMenu(menu)
+	for i = #menu, 1, -1 do
+		local item = menu[i]
+		if ListHas(P1_DROP, item.text) then
+			table.remove(menu, i)
+		elseif item.menuList and item.text == L["TABLEVIEWS"] then
+			for j = #item.menuList, 1, -1 do
+				if ListHas(P1_DROP_VIEWS, item.menuList[j].text) then table.remove(item.menuList, j) end
+			end
+		end
+	end
+	for i = #menu, 1, -1 do                                  -- a title with nothing under it (next is end / spacer / title)
+		local item, nxt = menu[i], menu[i + 1]
+		if item.isTitle and i > 1 and (nxt == nil or IsSpacer(nxt) or nxt.isTitle) then table.remove(menu, i) end
+	end
+	for i = #menu, 1, -1 do                                  -- double, trailing and leading spacers
+		if IsSpacer(menu[i]) and (i == #menu or i == 1 or IsSpacer(menu[i - 1])) then table.remove(menu, i) end
+	end
 end
 
 local function RightClickMenu(self)
@@ -1103,6 +1142,7 @@ local function RightClickMenu(self)
 	end
 
 	if CommDKP.PRM and CommDKP.PRM.routing then ApplyPRMMenu(menu, self.index) end
+	if CommDKP.RollRules.IsPlusOne(core.DB.modes) then ApplyPlusOneMenu(menu) end
 
 	-- CDKP-081 84K: officers get `Adjust +1s...` first, only in MS > OS +1 (the other entries are unchanged)
 	if core.IsOfficer and CommDKP.RollRules.IsPlusOne(core.DB.modes) and core.WorkingTable[self.index] then

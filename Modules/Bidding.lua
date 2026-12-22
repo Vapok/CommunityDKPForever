@@ -788,6 +788,10 @@ local function WhisperTeamDKP(PRM, name, cmd)
 end
 
 function CommDKP:WhisperAvailableDKP(name, cmd)
+  if CommDKP.RollRules and CommDKP.RollRules.IsPlusOne(core.DB.modes) then   -- AD-85 §6/§9 (85H): no DKP in MS > OS +1
+    CommDKP:SendChat(L["PLUS1_BLOCKED"], "WHISPER", nil, name)
+    return
+  end
   local PRM = CommDKP.PRM
   if PRM and PRM:IsPRMContext(PRM:GetExecContext()) then return WhisperTeamDKP(PRM, name, cmd) end
   local cmd = cmd or name;
@@ -1029,6 +1033,20 @@ local function ApplyBidControls(f)
     f.CustomMinBid:SetParent(ft); f.CustomMinBid:SetPoint("LEFT", f.cost, "RIGHT", 10, 0)
   end
   f.cost.perc:SetShown(core.DB.modes.costvalue == "Percent")
+  -- AD-85 §6 (Δ5/Δ8, 85H): MS > OS +1 has no cost; hide the cost row and custom min/max boxes (DKP re-shows by the rules above)
+  if WindowP1() then
+    f.cost:Hide(); f.costHeader:Hide(); f.cost.perc:Hide()
+    f.CustomMinBid:Hide(); f.CustomMaxBid:Hide()
+  else
+    f.cost:Show(); f.costHeader:Show()
+  end
+end
+
+-- AD-85 §3: lazy registry (this file loads before CommunityDKP.lua, which defines the same table/method identically)
+CommDKP.PlusOneView = CommDKP.PlusOneView or { appliers = {} }
+if not CommDKP.PlusOneView.Register then function CommDKP.PlusOneView:Register(name, fn) self.appliers[name] = fn end end
+if CommDKP.PlusOneView and CommDKP.PlusOneView.Register then
+  CommDKP.PlusOneView:Register("bidding", function() if core.BiddingWindow then ApplyBidControls(core.BiddingWindow) end end)
 end
 
 function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
@@ -1189,6 +1207,7 @@ function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
       UpdateBidWindow()
     end
 
+    ApplyBidControls(core.BiddingWindow)          -- AD-85 85H: the loot branch above may re-show the custom boxes
     CommDKP:BidScrollFrame_Update()
   else
     CommDKP:Print(L["NOPERMISSION"])

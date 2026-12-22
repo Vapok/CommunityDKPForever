@@ -278,6 +278,7 @@ local FLUSH_ORDER = {
 	{ "QueueRosterRedraw", function() CommDKP:QueueRosterRedraw() end },
 	{ "ZeroSumBank_Update", function() CommDKP:ZeroSumBank_Update() end },
 	{ "RefreshOptionsUI", function() CommDKP:RefreshOptionsUI() end },
+	{ "ApplyPlusOneUI", function() CommDKP:ApplyPlusOneUI() end },
 }
 
 -- A UI error is reported but never interrupts the caller.
@@ -294,6 +295,7 @@ function PRM:FlushDirty()
 	local dirty = self._dirty
 	self._dirty = {}
 	-- AD-62 (62C): FilterDKPTable already redraws the table and the roster, so the duplicates are dropped
+	if dirty.RefreshOptionsUI then dirty.ApplyPlusOneUI = true end   -- CDKP-083: the +1 hub follows every options refresh
 	if dirty.FilterDKPTable then dirty.DKPTable_Update, dirty.QueueRosterRedraw = nil, nil end
 	for _, entry in ipairs(FLUSH_ORDER) do
 		if dirty[entry[1]] and CommDKP[entry[1]] then Protected(entry[2]) end

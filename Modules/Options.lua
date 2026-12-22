@@ -155,7 +155,9 @@ function CommDKP:ApplyOptionsContext()
   local modes = core.DB and core.DB.modes
   if not modes then return end
   local edit = CommDKP:CanManage("settings.edit") and true or false
-  local showMax = edit and IsMaxBidMode(modes) and true or false
+  local RR = CommDKP.RollRules
+  local p1 = (RR and RR.IsPlusOne and RR.IsPlusOne(modes)) and true or false   -- AD-85 §6: view-only, no DB write, no send
+  local showMax = edit and not p1 and IsMaxBidMode(modes) and true or false
   local percent = modes.costvalue == "Percent"
   local minBoxes, maxBoxes = tab4.DefaultMinBids.SlotBox, tab4.DefaultMaxBids.SlotBox
 
@@ -183,6 +185,25 @@ function CommDKP:ApplyOptionsContext()
     tab4.DecreaseDisenchantCheckbox }) do
     control:SetShown(edit)
   end
+  -- AD-85 §6 (85E, G1-Q1 = A): MS > OS +1 hides Min/Max bids, Broadcasts, Decrease DE, Wipe Tables and the award values;
+  -- the Bid Timer stays in a slim 71 px AwardCard. DKP mode restores everything (same call, p1 = false).
+  tab4.DefaultMinBids:SetShown(edit and not p1)
+  tab4.BroadcastMinBids:SetShown(edit and not p1)
+  tab4.DecreaseDisenchantCheckbox:SetShown(edit and not p1)
+  if tab4.WipeTables then tab4.WipeTables:SetShown(not p1) end
+  for i = 1, 6 do tab4.default[i]:SetShown(not p1) end
+  for _, k in ipairs({ "OnTimeHeader", "BossKillHeader", "CompleteHeader", "NewBossHeader", "UnexcusedHeader", "DecayHeader" }) do
+    if tab4[k] then tab4[k]:SetShown(not p1) end
+  end
+  if tab4.AwardCard and tab4.bidTimer then
+    tab4.bidTimer:ClearAllPoints()
+    tab4.bidTimer:SetPoint("TOPLEFT", tab4.AwardCard.Body, "TOPLEFT", 190, p1 and -10 or -106)
+    if tab4.AwardCard.Header and tab4.AwardCard.Header.Title then
+      tab4.AwardCard.Header.Title:SetText(p1 and L["BIDTIMER"] or L["DEFAULTDKPAWARDVALUES"])
+    end
+    if tab4.cdkpSetCardH then tab4.cdkpSetCardH("award", p1 and 71 or 186) end
+  end
+  if tab4.SaveButton then tab4.SaveButton:SetText(p1 and L["STAGE_SAVE"] or L["STAGE_SAVE_DKP"]) end
   if tab4.ModesButton then                      -- CDKP-045 (AD-49 §3.3): always visible; disabled + tooltip for non-officers
     tab4.ModesButton:SetEnabled(edit and true or false)
     W.PaintButton(tab4.ModesButton)
@@ -208,6 +229,12 @@ function CommDKP:ApplyOptionsContext()
   end
 end
 
+-- AD-85 §3 (85E): the shared hub re-runs the Options view when the mode flips; the hub itself guards re-entry.
+if CommDKP.PlusOneView and CommDKP.PlusOneView.Register then
+  CommDKP.PlusOneView:Register("Options", function() if CommDKP.ApplyOptionsContext then CommDKP:ApplyOptionsContext() end end)
+end
+
+local p1OptBusy = false
 function CommDKP:RefreshOptionsUI()
   if CommDKP.ApplyOptionsContext then CommDKP:ApplyOptionsContext() end   -- AD-44 §3.2: visibility first, then values
   -- AD-36.1.3 (BR-28.3, C-28.3): the Pricing tab follows received MinBid / MaxBid values even if Tab 4 was never built.
@@ -249,6 +276,11 @@ function CommDKP:RefreshOptionsUI()
     for i = 1, 17 do
       put(tab4.DefaultMaxBids.SlotBox[i], maxView[SLOTS[i]])
     end
+  end
+  if CommDKP.ApplyPlusOneUI and not p1OptBusy then   -- 85D also hooks RefreshOptionsUI; the hub is idempotent + re-entry guarded
+    p1OptBusy = true
+    CommDKP:ApplyPlusOneUI()
+    p1OptBusy = false
   end
 end
 
@@ -1937,6 +1969,14 @@ function CommDKP:Options()
   if accentCard then Theme:Register(accentCard, PaintAccentRow) end   -- paints now; relayout needs the footer
   BindTabContext(tab4, ShiftStack)
   tab4.cdkpRestack = Restack
+  function tab4.cdkpSetCardH(key, h)               -- AD-85 §6: the slim Bid Timer card resizes its stack slot, Restack closes the gap
+    for _, slot in ipairs(stack) do
+      if slot.key == key then
+        if slot.h ~= h then slot.h = h; slot.card:SetHeight(h) end
+        return
+      end
+    end
+  end
   CommDKP:ApplyOptionsContext()
   -- AD-47 §3.9: the main-window OnHide guard lives in CreateMenu (CommunityDKP.lua); no hook is installed here.
 end

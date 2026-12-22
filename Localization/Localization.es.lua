@@ -381,7 +381,7 @@ if GetLocale() == "esES" or GetLocale() == "esMX" then
     LOOTHISTUPDATEPROG = "Actualización del historial de botines en progreso",
     MAINGUISIZE = "Tamaño de la GUI principal",
     MANAGE = "Gestionar",
-    MANAGEDKPROSTER = "Manage DKP Roster", --TODO
+    MANAGEDKPROSTER = "Manage Team Roster", --TODO
     MANAGECORELIST = "Administrar la lista Core Raider",
     MANAGEDKP = "Administrar listados de DKP",
     MANAGELISTS = "Administrar listas",

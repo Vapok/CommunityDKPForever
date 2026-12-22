@@ -181,7 +181,17 @@ local function BindPopoutContext(f)
 	if Raid and Raid.listeners then Raid.listeners[function() SyncPopoutContext(f) end] = true end
 end
 
+-- AD-85 §5 (CDKP-083 85F): MS > OS +1 view flag. View-only; never reads or writes saved data beyond core.DB.modes.
+local function IsP1()
+	local RR = CommDKP.RollRules
+	return (RR and RR.IsPlusOne and core.DB and core.DB.modes and RR.IsPlusOne(core.DB.modes)) and true or false
+end
+
 local function RaidTimerPopout_Create()
+	if IsP1() then                                   -- no-op in +1; the build-time call still creates the frame, hidden
+		if CommDKP.RaidTimerPopout then CommDKP.RaidTimerPopout:Hide() end
+		if CommDKP.RaidTimerPopout then return end
+	end
 	if not CommDKP.RaidTimerPopout then
 
 		-- UX §12.4.10 / AD-16.4: "plaque" HUD readout (190 x 74; floater, no Esc, no [X]). Created hidden.
@@ -222,6 +232,7 @@ local function RaidTimerPopout_Create()
 			if src then f.Bonus:SetText(W.SafeText(src:GetText())) end
 		end)
 		BindPopoutContext(f)
+		if IsP1() then f:Hide() end
 	else
 		CommDKP.RaidTimerPopout:Show()
 	end
@@ -665,6 +676,7 @@ function CommDKP:AdjustDKPTab_Create()
 			GameTooltip:Hide();
 		end)
 		CommDKP.ConfigTab2.RaidTimerContainer.PopOut:SetScript("OnClick", function(self)
+			if IsP1() then CommDKP:Print(L["PLUS1_BLOCKED"]); return end      -- AD-85 §5: blocked in MS > OS +1
 			if self:GetText() == ">" then
 				self:SetText("<");
 				RaidTimerPopout_Create()
@@ -1032,6 +1044,7 @@ function CommDKP:AdjustDKPTab_Create()
 		local hc = d and d.GetStringHeight and d:GetStringHeight() or 0
 		if not hc or hc < 1 then hc = 96 end                 -- fonts not laid out yet: assume 8 caption lines
 		local cardH = math.max(MANUAL_MIN_H, math.ceil(hc) + 204)   -- 28 chrome + 10 + hc + 10 + 114 + 8 clearance + 34 button
+		if IsP1() then CommDKP.ConfigTab2:SetHeight(PANE_H); return end   -- AD-85 §5: only the Adjust +1 card shows
 		manualCard:SetHeight(cardH)
 		decayCard:ClearAllPoints()
 		decayCard:SetPoint("TOPLEFT", CommDKP.ConfigTab2, "TOPLEFT", 0, -(cardH + W.GUT))
@@ -1040,5 +1053,67 @@ function CommDKP:AdjustDKPTab_Create()
 	CommDKP.ConfigTab2.LayoutManualCard = LayoutManualCard
 	LayoutManualCard()
 	CommDKP.ConfigTab2:HookScript("OnShow", LayoutManualCard)
+
+	-- AD-85 §5 (CDKP-083 85F, U-83.5): the Adjust +1 card. View-only; the buttons call the existing PlusOneUI handlers.
+	local p1Card = W.CreateCard(CommDKP.ConfigTab2, L["ADJUSTPLUS1"], 400, 124)
+	p1Card:SetPoint("TOPLEFT", CommDKP.ConfigTab2, "TOPLEFT", 0, 0)
+	p1Card:Hide()
+	CommDKP.ConfigTab2.PlusOneCard = p1Card
+	p1Card.Strip = W.CreateTeamStrip(p1Card, 376, "")
+	p1Card.Strip:SetPoint("TOPLEFT", p1Card, "TOPLEFT", 12, -32)
+	p1Card.Post = W.CreateButton(p1Card, L["PLUS1_POST"] or "Post +1s", function()
+		if CommDKP.PlusOneUI then CommDKP.PlusOneUI:PostStandings() end
+	end, { width = 96 })
+	p1Card.Post:SetSize(96, 24); p1Card.Post:SetPoint("TOPLEFT", p1Card, "TOPLEFT", 12, -62)
+	p1Card.Reset = W.CreateButton(p1Card, L["PLUS1_RESET"] or "Reset +1s", function()
+		if CommDKP.PlusOneUI then CommDKP.PlusOneUI:OpenReset() end
+	end, { width = 100, tone = "danger" })
+	p1Card.Reset:SetSize(100, 24); p1Card.Reset:SetPoint("TOPLEFT", p1Card, "TOPLEFT", 116, -62)
+	p1Card.Note = W.CreateText(p1Card, "caption", L["PLUS1_PANE_NOTE"], "LEFT", "textMuted")
+	p1Card.Note:SetPoint("TOPLEFT", p1Card, "TOPLEFT", 12, -94)
+	p1Card.Note:SetWidth(376)
+	for _, b in ipairs({ p1Card.Post, p1Card.Reset }) do
+		b:HookScript("OnEnter", function(self)
+			if self:IsEnabled() then return end
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText((L["PLUS1_RESET_NONE"] or "No +1s to reset for %s."):format(self.cdkpTeamName or ""), 1, 1, 1, 1, true)
+			GameTooltip:Show()
+		end)
+		b:HookScript("OnLeave", function() GameTooltip:Hide() end)
+	end
+
+	-- Called by ApplyPlusOneHeader(on, teamKey, holders) and the OnShow/applier paths. No DB write, no send.
+	function CommDKP:PlusOnePane_Update(on, teamKey, holders)
+		local P1 = CommDKP.PlusOne
+		if on == nil then on = IsP1() end
+		if not (on and P1) then return end
+		if not teamKey then teamKey = P1.TeamKey() end
+		if holders == nil then
+			local st = P1.State(teamKey)
+			holders = st and st.holders and #st.holders or 0
+		end
+		local name = P1.TeamName(teamKey)
+		local officer = CommDKP:CanManage("loot.award") and true or false
+		local fmt = teamKey and tostring(teamKey):sub(1, 2) == "t:" and "PLUS1_TEAMSTRIP_TEAM" or "PLUS1_TEAMSTRIP_GUILD"
+		p1Card.Strip.Text:SetText(officer and (L[fmt] or "%s"):format(W.SafeText and W.SafeText(name) or name) or L["PLUS1_PANE_RAIDER"])
+		p1Card.Note:SetShown(officer)
+		for _, b in ipairs({ p1Card.Post, p1Card.Reset }) do
+			b:SetShown(officer)
+			b.cdkpTeamName = name
+			b:SetEnabled(holders > 0)
+		end
+	end
+
+	if CommDKP.PlusOneView and CommDKP.PlusOneView.Register then CommDKP.PlusOneView:Register("Adjust", function(on)
+		on = on and true or false
+		p1Card:SetShown(on)
+		manualCard:SetShown(not on)
+		decayCard:SetShown(not on)
+		if CommDKP.ConfigTab2.RaidTimerContainer then CommDKP.ConfigTab2.RaidTimerContainer:SetShown(not on) end
+		if on and CommDKP.RaidTimerPopout then CommDKP.RaidTimerPopout:Hide() end
+		LayoutManualCard()
+		if on then CommDKP:PlusOnePane_Update(true) end
+	end) end
+	CommDKP.ConfigTab2:HookScript("OnShow", function() if IsP1() then CommDKP:PlusOnePane_Update(true) end end)
 	BindTabBand(CommDKP.ConfigTab2)
 end

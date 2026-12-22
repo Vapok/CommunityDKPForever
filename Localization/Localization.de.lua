@@ -389,7 +389,7 @@ if GetLocale() == "deDE" then
     LOOTHISTUPDATEPROG = "Aktualisierung der Beute-Historie läuft",
     MAINGUISIZE = "Haupt-GUI-Größe",
     MANAGE = "Verwalten",
-    MANAGEDKPROSTER = "Manage DKP Roster", --TODO
+    MANAGEDKPROSTER = "Manage Team Roster", --TODO
     MANAGECORELIST = "Stamm-Raider-Liste verwalten",
     MANAGEDKP = "DKP-Einträge verwalten",
     MANAGELISTS = "Listen verwalten",

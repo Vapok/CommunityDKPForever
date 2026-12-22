@@ -18,6 +18,16 @@ local lastSecretNotice = 0
 --------------------------------------
 -- Slash Command
 --------------------------------------
+-- AD-85 §6/§9 (85I, G1-Q2 = A): MS > OS +1 blocks DKP-only slash commands and !standby.
+local function IsP1()
+  local RR = CommDKP.RollRules
+  return (RR and RR.IsPlusOne and core.DB and RR.IsPlusOne(core.DB.modes)) and true or false
+end
+local function BlockedP1()
+  if IsP1() then CommDKP:Print(L["PLUS1_BLOCKED"] or "Not used in MS > OS +1."); return true end
+  return false
+end
+
 CommDKP.Commands = {
   ["config"] = function()
     if not CommDKP:GetMainWindow() then
@@ -68,6 +78,7 @@ CommDKP.Commands = {
     end 
   end,
   ["repairtables"] = function(...)       -- test new features
+    if BlockedP1() then return end
     local cmd = ...
     if core.IsOfficer then
       if cmd == "true" then
@@ -78,6 +89,7 @@ CommDKP.Commands = {
     end
   end,
   ["award"] = function (name, ...)
+    if BlockedP1() then return end
     if core.IsOfficer and core.Initialized then
       CommDKP:StatusVerify_Update()
       
@@ -112,6 +124,7 @@ CommDKP.Commands = {
     RequestRaidInfo()
   end,
   ["timer"] = function(time, ...)
+    if BlockedP1() then return end
     if time == nil then
       CommDKP:BroadcastTimer(1, "...")
     else
@@ -120,6 +133,7 @@ CommDKP.Commands = {
     end
   end,
   ["export"] = function(time, ...)
+    if BlockedP1() then return end
     CommDKP:ToggleExportWindow()
   end,
   ["modes"] = function()
@@ -175,18 +189,19 @@ CommDKP.Commands = {
   ["help"] = function()
     CommDKP:Print(" ");
     CommDKP:Print(L["SLASHCOMMANDLIST"]..":")
-    CommDKP:Print("|cff00cc66/dkp|r - "..L["DKPLAUNCH"]);
+    local p1 = IsP1()
+    CommDKP:Print("|cff00cc66/dkp|r - "..((p1 and L["MENU_OPEN_P1"]) or L["DKPLAUNCH"]));
     CommDKP:Print("|cff00cc66/dkp ?|r - "..L["HELPINFO"]);
     CommDKP:Print("|cff00cc66/dkp settings|r - "..L["SETTINGSHELP"]);
     CommDKP:Print("|cff00cc66/dkp reset|r - "..L["DKPRESETPOS"]);
     CommDKP:Print("|cff00cc66/dkp lockouts|r - "..L["DKPLOCKOUT"]);
-    CommDKP:Print("|cff00cc66/dkp timer|r - "..L["CREATERAIDTIMER"]);
+    if not p1 then CommDKP:Print("|cff00cc66/dkp timer|r - "..L["CREATERAIDTIMER"]); end
     CommDKP:Print("|cff00cc66/dkp bid|r - "..L["OPENBIDWINDOWHELP"]);
     CommDKP:Print("|cff00cc66/dkp bid [itemlink]|r - "..L["OPENAUCWINHELP"]);
-    CommDKP:Print("|cff00cc66/dkp award [item link]|r - "..L["DKPAWARDHELP"]);
+    if not p1 then CommDKP:Print("|cff00cc66/dkp award [item link]|r - "..L["DKPAWARDHELP"]); end
     CommDKP:Print("|cff00cc66/dkp lootmodes|r - "..L["DKPMODESHELP"]);
     CommDKP:Print("|cff00cc66/dkp loot|r - "..L["LOOTDROPSHELP"]);
-    CommDKP:Print("|cff00cc66/dkp export|r - "..L["DKPEXPORTHELP"]);
+    if not p1 then CommDKP:Print("|cff00cc66/dkp export|r - "..L["DKPEXPORTHELP"]); end
     CommDKP:Print(" ");
     CommDKP:Print(L["WHISPERCMDSHELP"]);
     CommDKP:Print("|cff00cc66!bid (or !bid <"..L["VALUE"]..">)|r - "..L["BIDHELP"]);
@@ -503,7 +518,11 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		if core.IsOfficer then
 
 			arg1 = strlower(arg1)
-			if core.StandbyActive and string.find(arg1, "!standby") == 1 and CommDKP.PRM and CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetExecContext()) then
+			local p1 = IsP1()
+			if string.find(arg1, "!standby") == 1 and p1 then
+				local who = ...
+				if who then CommDKP:SendChat(L["PLUS1_BLOCKED"] or "Not used in MS > OS +1.", "WHISPER", nil, who) end   -- AD-85 §9 (SendChat: PRM-004)
+			elseif core.StandbyActive and string.find(arg1, "!standby") == 1 and CommDKP.PRM and CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetExecContext()) then
 				CommDKP_Standby_Handler(arg1, ...)		-- AD-43 §7A.1 K-1: a team opt-in is heard during an auction
 			elseif (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "！dkp") == 1) then
 				CommDKP_CHAT_MSG_WHISPER(arg1, ...)
@@ -532,6 +551,7 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 	elseif event == "CHAT_MSG_RAID" or event == "CHAT_MSG_RAID_LEADER" then
 		CommDKP:CheckOfficer()
 		arg1 = strlower(arg1)
+		if string.find(arg1, "!standby") == 1 and IsP1() then return end   -- AD-85 §9: ignored silently in +1
 		if (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "!standby") == 1 or string.find(arg1, "！dkp") == 1) and core.IsOfficer == true then
 			CommDKP_CHAT_MSG_WHISPER(arg1, ...)
 		end
@@ -588,6 +608,7 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		CommDKP:CheckOfficer()
 		if core.IsOfficer then
 			arg1 = strlower(arg1)
+			if string.find(arg1, "!standby") == 1 and IsP1() then return end   -- AD-85 §9: ignored silently in +1
 			if (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "！dkp") == 1) and core.DB.modes.channels.guild then
 				CommDKP_CHAT_MSG_WHISPER(arg1, ...)
 			elseif string.find(arg1, "!standby") == 1 and core.StandbyActive then

@@ -2950,10 +2950,11 @@ local function ProcessKill(src, id, name)
 			bkLastAward = now
 			if isNew then CommDKP:Print("Discovered new WoW Forever raid encounter: "..zone.." - "..bossName.." (ID: "..idTxt..")") end
 			CommDKP:ApplyBossContext(zone, bossName)
-			if core.DB.modes.StandbyOptIn and core.RaidInProgress then
+			local p1 = CommDKP.RollRules and CommDKP.RollRules.IsPlusOne(core.DB.modes)   -- AD-85 Δ7: no hidden DKP in +1
+			if core.DB.modes.StandbyOptIn and core.RaidInProgress and not p1 then
 				CommDKP_Standby_Announce(name or bossName)
 			end
-			if core.DB.modes.AutoAward and core.RaidInProgress then
+			if core.DB.modes.AutoAward and core.RaidInProgress and not p1 then
 				if not core.DB.modes.StandbyOptIn and core.DB.DKPBonus.IncStandby then
 					CommDKP:AutoAward(3, core.DB.DKPBonus.BossKillBonus, core.DB.bossargs.CurrentRaidZone..": "..core.DB.bossargs.LastKilledBoss)
 				else

@@ -649,7 +649,7 @@ local function PaintVoting(s)
 	local view = {
 		ctx = ctx, counts = counts, voters = voters, mine = mine, tied = tied,
 		slots = LC.EQUIP_SLOTS[equipLoc or ""] or {},
-		council = LC:IsOwner() or LC:IsCouncil(nil, ctx),
+		council = LC:IsOwner() or LC:IsCouncil(nil, ctx, s.team),
 	}
 
 	PaintItem(win, win.Icon, win.ItemName, s)

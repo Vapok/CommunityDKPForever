@@ -15,7 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Officers promote members to the council in Team Information or from the roster right-click menu.
   - Players without the addon can whisper `!lc` with their pick and a short note.
   - An optional tiebreak roll is available, either `Auto roll` or `Players /roll`. It's off by default.
-  - The item owner can Roll, Re-roll or Clear a vote.
+  - The item owner can Roll, Re-roll or Clear a tiebreak.
   - Each candidate's loot count for the last 30 days shows, so the council can see who has had loot lately.
   - Loot History shows the award reason. The Disenchants tab counts disenchant awards, and the Roster's DKP column hides.
 - **MS > OS +1 looting mode.** Main Spec always beats Off Spec. Among Main Spec rollers, the lowest +1 wins, then the highest roll. Each Main Spec win adds a +1.
@@ -32,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - **WoW Calendar raid markers.** Teams with a schedule show on the WoW Calendar. Click a marker for the Raid Detail panel. Nothing is added to the server's calendar.
   - **12-hour or 24-hour times.** Pick one under WoW Calendar in Options.
 - **Account-wide Change Log hide.** Ticking **Don't show again** hides the Change Log on every character on your account. It still shows once for each new version.
+- **Reopen closed loot windows.** The minimap menu lists the Bid or Roll Window, Auction Window, Loot Response and Council Voting, so you can bring back a window you closed. `/dkp bid` and the timer bar Bid button open the right window for your looting mode, including for officers after End Bidding. In Loot Council or MS > OS +1, with nothing to bid on, you'll see "Nothing to bid on."
 
 ### Changed
 

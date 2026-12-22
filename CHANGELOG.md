@@ -32,7 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - **WoW Calendar raid markers.** Teams with a schedule show on the WoW Calendar. Click a marker for the Raid Detail panel. Nothing is added to the server's calendar.
   - **12-hour or 24-hour times.** Pick one under WoW Calendar in Options.
 - **Account-wide Change Log hide.** Ticking **Don't show again** hides the Change Log on every character on your account. It still shows once for each new version.
-- **Reopen closed loot windows.** The minimap menu lists the Bid or Roll Window, Auction Window, Loot Response and Council Voting, so you can bring back a window you closed. `/dkp bid` and the timer bar Bid button open the right window for your looting mode, including for officers after End Bidding. In Loot Council or MS > OS +1, with nothing to bid on, you'll see "Nothing to bid on."
+- **Reopen closed loot windows.** The minimap menu lists the Bid or Roll Window, Auction Window, Loot Response and Council Voting, so you can bring back a window you closed. `/dkp bid` and the timer bar Bid button open the right window for your looting mode, including for officers after End Bidding. In Loot Council or MS > OS +1, with nothing to bid on, you'll see "Nothing to bid on." Officers in Zero Sum mode also get **Zero Sum Bank** in that menu, which opens the bank on its own, even when nothing is up for bid or the bank is at 0.
 
 ### Changed
 

@@ -801,10 +801,12 @@ function LC:OnState(data, from)
 	end
 	local v = self.view
 	if not v or v.cid ~= d.c then
-		-- joined late: a council client asks the owner once for this cid
-		if d.k ~= "X" and not (self.unknown and self.unknown.cid == d.c) and self:IsCouncil(Me()) then
-			self.unknown = { cid = d.c, ctx = ExecContext() }
-			self.lastSync = nil
+		-- joined late: a council client asks the owner for this cid; later frames retry (RequestSync throttles)
+		if d.k ~= "X" and self:IsCouncil(Me()) then
+			if not (self.unknown and self.unknown.cid == d.c) then
+				self.unknown = { cid = d.c, ctx = ExecContext() }
+				self.lastSync = nil
+			end
 			self:RequestSync()
 		end
 		return false

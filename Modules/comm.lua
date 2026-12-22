@@ -152,6 +152,11 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
       -- OFFICER LEVEL DATA
       ---
       if CommDKP:ValidateSender(sender) then    -- validates sender as an officer. fail-safe to prevent addon alterations to manipulate DKP table
+        if prefix == "CommDKPLCouncil" then   -- AD-86 §9: officer-gated; touches no indexed tables (OnState drops self)
+          if CommDKP.LootCouncil and CommDKP.LootCouncil.OnState then CommDKP.LootCouncil:OnState(_objReceived.Data, sender) end
+          return;
+        end
+
         CommDKP:Index_Touch(nil)   -- AD-55 §3.4.4: officer data below may bulk-mutate indexed tables
 
         if (prefix == "CommDKPBCastMsg") and not CommDKP:IsSelf(sender) then
@@ -183,9 +188,6 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
             return;
           elseif prefix == "CommDKPBidAck" then
             if CommDKP.BidAck then CommDKP.BidAck:OnLegacy(_objReceived, sender, distribution) end   -- AD-54
-            return;
-          elseif prefix == "CommDKPLCouncil" then   -- AD-86 §9: officer-gated by ValidateSender above
-            if CommDKP.LootCouncil and CommDKP.LootCouncil.OnState then CommDKP.LootCouncil:OnState(_objReceived.Data, sender) end
             return;
           end
         end

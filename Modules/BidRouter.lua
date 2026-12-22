@@ -1,0 +1,120 @@
+--[[
+	Bid router (AD-87, CDKP-085 chunk 87B): the only copy of the mode and role routing that reopens a loot window,
+	shared by /dkp bid, the timer bar Bid button and the minimap menu. View-only: no frames, events, sends or
+	SavedVariables writes of its own. Every other module is looked up at call time.
+	Load order: after Modules/LootCouncil/VotingUI.lua, before Modules/exportDKP.lua.
+--]]
+
+local _, core = ...
+local CommDKP = core.CommDKP
+local L = core.L
+
+local ipairs = ipairs
+
+local BR = {}
+CommDKP.BidRouter = BR
+
+-- AD-87 §2.1: predicates
+
+local function TimerRunning()                      -- bar shown AND ticking (Tracker is the single source)
+	local T = CommDKP.LootDrop and CommDKP.LootDrop.Tracker
+	return (T and T.Remaining and T.Remaining() ~= nil) and true or false
+end
+
+function BR.CouncilLive()
+	local LC = CommDKP.LootCouncil
+	if not LC then return false end
+	if LC.session then return true end             -- I own it
+	local ra = LC.raider
+	if not ra or ra.phase == "ended" or ra.timedOut then return false end
+	local timer = TimerRunning()
+	if ra.cid == nil and not timer then return false end          -- BidInfo without its S frame: live only while the bar runs
+	local BA = CommDKP.BidAck
+	if BA and BA.auction and (timer or core.BidInProgress) then return false end   -- D-87.5
+	return true
+end
+
+local function CanVote()
+	local LC = CommDKP.LootCouncil
+	if not BR.CouncilLive() then return false end
+	if LC.session then return true end
+	local v = LC.view
+	return (v and v.phase ~= "ended" and not v.timedOut and LC:IsCouncil(nil, v.ctx, v.team)) and true or false
+end
+
+local function AuctionLoaded()                     -- never in Loot Council mode (BR-85.1)
+	return not CommDKP.RollRules.IsLootCouncil(core.DB.modes)
+		and CommDKP.HasLoadedBidItem ~= nil and CommDKP:HasLoadedBidItem()
+end
+
+-- AD-87 §2.2: routing
+
+-- "council" | "response" | "auction" | "bid" | "idle" | nil (nothing to bid on)
+local function Resolve(fromTimer)
+	if BR.CouncilLive() then
+		if fromTimer then return "response" end                   -- AC-85.7, owner included
+		local LC = CommDKP.LootCouncil
+		if LC.session then return "council" end
+		return (LC.raider.phase == "closed" and CanVote()) and "council" or "response"
+	end
+	if fromTimer then return "bid" end
+	local timer = TimerRunning()
+	if AuctionLoaded() and (core.BidInProgress or not timer) then return "auction" end
+	if timer then return "bid" end
+	if CommDKP.RollRules.IsNonDKP(core.DB.modes) then return nil end
+	return "idle"
+end
+
+-- AD-87 §2.3: actions and menu rows
+
+local function OpenBid()
+	local bi = core.BidInterface
+	if not (bi and bi:IsShown()) then
+		local done = false
+		local function go() CommDKP:BidInterface_Toggle(); done = true end
+		local PRM, ctx = CommDKP.PRM, bi and bi.cdkpCtx
+		if TimerRunning() and PRM and ctx then PRM:WithContext(ctx, go) else go() end   -- paint with the auction's own modes (§2.4)
+		if not done then go() end                                 -- the team is gone: fall back to the viewed context
+		bi = core.BidInterface
+	end
+	if bi and bi:IsShown() then CommDKP:FocusWindow(bi) end
+end
+
+local ACTIONS = {
+	council  = function() CommDKP.LootCouncil:ShowVoting() end,
+	response = function() CommDKP.LootCouncil:ShowResponse() end,
+	auction  = function() CommDKP:ShowLoadedBidWindow() end,
+	bid      = OpenBid,
+	idle     = function()                                         -- moved from init.lua
+		if core.IsOfficer and core.BidAuctioneer then CommDKP:ToggleBidWindow() else OpenBid() end
+	end,
+}
+
+local function Go(id)
+	if id then ACTIONS[id]() else CommDKP:PrintAlways(L.BID_NOTHING or "Nothing to bid on.") end
+end
+
+function BR:Open() Go(Resolve(false)) end
+function BR:OpenFromTimer() Go(Resolve(true)) end
+
+-- Fixed order, only useful rows. Pure: no frames, prints, sends or writes (the minimap menu model calls it).
+function BR:Rows()
+	local rows = {}
+	local live = BR.CouncilLive()
+	if TimerRunning() and not live then
+		local bi = core.BidInterface
+		local p1 = (bi and bi.cdkpPlus1) or core.AuctionPlus1          -- the auction's marker, not the viewed mode
+		rows[#rows + 1] = { id = "bid", text = p1 and (L.MENU_ROLL or "Roll Window") or (L.MENU_BID or "Bid Window") }
+	end
+	if AuctionLoaded() then rows[#rows + 1] = { id = "auction", text = L.MENU_AUCTION or "Auction Window" } end
+	if live then rows[#rows + 1] = { id = "response", text = L.LC_RESP_TITLE or "Loot Response" } end
+	if CanVote() then rows[#rows + 1] = { id = "council", text = L.LC_VOTE_TITLE or "Council Voting" } end
+	return rows
+end
+
+function BR:RunRow(id)                                            -- re-checked: the menu may be stale
+	for _, row in ipairs(self:Rows()) do
+		if row.id == id then return Go(id) end
+	end
+	Go(nil)
+end

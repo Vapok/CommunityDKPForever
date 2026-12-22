@@ -638,6 +638,8 @@ local function ApplyRaiderHeaders(f)
 end
 
 function CommDKP:BidInterface_Toggle()
+  local BR = CommDKP.BidRouter                   -- AD-87 BR-85.5: never for a live council item
+  if BR and BR.CouncilLive() then return CommDKP.LootCouncil:ShowResponse() end
   if CommDKP.BidScrollFrame_Flush then CommDKP:BidScrollFrame_Flush() end   -- AD-63 §4.4 (I-63.5)
   core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()
   local f = core.BidInterface;

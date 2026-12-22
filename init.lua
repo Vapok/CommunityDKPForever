@@ -60,18 +60,16 @@ CommDKP.Commands = {
       CommDKP:CheckOfficer()
       CommDKP:StatusVerify_Update()
 
-      -- AD-12.4: officers get the Bidding window only; raiders get their Submit Bid window.
-      if core.IsOfficer then
-        if item == "" then                       -- `... == nil` tested only the first vararg; test the joined string
-          if core.BidAuctioneer then CommDKP:ToggleBidWindow() else CommDKP:BidInterface_Toggle() end
-        else
-          local itemName, itemLink, itemIcon = CommDKP:ParseItemLink(item)
-          if not itemLink then CommDKP:Print(L["AWARDWARNING"]) return end
-          CommDKP:Print("Opening Bid Window for: " .. itemLink)
-          CommDKP:ToggleBidWindow(itemLink, itemIcon, itemName)
-        end
+      -- `... == nil` tested only the first vararg; test the joined string
+      if item == "" and CommDKP.BidRouter then
+        CommDKP.BidRouter:Open()                 -- AD-87: one router for slash, timer bar and minimap
+      elseif item ~= "" and core.IsOfficer then
+        local itemName, itemLink, itemIcon = CommDKP:ParseItemLink(item)
+        if not itemLink then CommDKP:Print(L["AWARDWARNING"]) return end
+        CommDKP:Print("Opening Bid Window for: " .. itemLink)
+        CommDKP:ToggleBidWindow(itemLink, itemIcon, itemName)
       else
-        CommDKP:BidInterface_Toggle()           -- raiders: open their Submit Bid window
+        CommDKP:BidInterface_Toggle()            -- raider with an item (and H41 fallback without router)
       end
     else
       CommDKP:Print("CommunityDKP has not completed initialization.")

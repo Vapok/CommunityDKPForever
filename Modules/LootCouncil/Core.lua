@@ -367,7 +367,8 @@ function LC:CanPromote(ctx)
 	return CommDKP:CanManage("lc.edit", nil, Ctx(ctx)) and true or false
 end
 
-function LC:IsPromoted(name, ctx)
+-- team: Guild team index of the session; nil = the local one. Ignored in a team context.
+function LC:IsPromoted(name, ctx, team)
 	if not IsPlayerArg(name) then return false end
 	ctx = Ctx(ctx)
 	if IsTeamCtx(ctx) then
@@ -376,14 +377,14 @@ function LC:IsPromoted(name, ctx)
 		return (TI and team and TI.IsPromoted(team, name)) and true or false
 	end
 	local TI = CommDKP.GuildSync and CommDKP.GuildSync.TeamInfo
-	local idx = TI and GuildIdx()
+	local idx = TI and (team or GuildIdx())
 	return (idx and TI.IsPromoted(idx, name)) and true or false
 end
 
-function LC:IsCouncil(who, ctx)
+function LC:IsCouncil(who, ctx, team)
 	ctx = Ctx(ctx)
 	who = who or CommDKP:GetPlayerName()
-	return self:IsAuto(who, ctx) or self:IsPromoted(who, ctx)
+	return self:IsAuto(who, ctx) or self:IsPromoted(who, ctx, team)
 end
 
 local function ReportFailure(why)

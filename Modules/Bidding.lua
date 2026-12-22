@@ -1223,6 +1223,27 @@ function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
   end
 end
 
+-- AD-87 D-87.2: loaded = not awarded, disenchanted or cleared yet (all three run ClearBidWindow).
+function CommDKP:HasLoadedBidItem()
+  local bw = core.BiddingWindow
+  return (core.IsOfficer == true and bw and bw.minBid and type(CurrItemForBid) == "string" and CurrItemForBid ~= "") and true or false
+end
+
+-- AD-87 D-87.3: re-show only. Item, bids, selection and typed cost stay as they are.
+function CommDKP:ShowLoadedBidWindow()
+  if not CommDKP:HasLoadedBidItem() then return false end
+  local bw = core.BiddingWindow
+  if not bw:IsShown() then
+    ApplyBidHeaders(bw)
+    ApplyBidControls(bw)
+    local bank = core.ZeroSumBank
+    if core.DB.modes.mode == "Zero Sum" and bank and not bank:IsShown() then bank:Show() end   -- never created here
+    bw:Show()                                    -- OnShow -> BidScrollFrame_Flush paints only what is owed
+  end
+  CommDKP:FocusWindow(bw)
+  return true
+end
+
 local function StartBidding()
   local perc;
   mode = core.DB.modes.mode;
@@ -1755,8 +1776,7 @@ function CommDKP:CreateTimer()
   f.OpenBid:SetText(L["BID"]);
   W.StyleButton(f.OpenBid)                               -- AD-16.1 (a): kit button only, no re-layout
   f.OpenBid:SetScript("OnClick", function()
-    f.OpenBid:Hide()
-    CommDKP:BidInterface_Toggle()
+    if CommDKP.BidRouter then CommDKP.BidRouter:OpenFromTimer() else CommDKP:BidInterface_Toggle() end
   end)
   f.OpenBid:Show()
 
@@ -2689,6 +2709,8 @@ function CommDKP:CreateBidWindow()
       local bw = core.BiddingWindow
       if bw and bw.minBid and bw:IsShown() and not core.BidInProgress then   -- bw.minBid: officer-built frames only
         ApplyBidControls(bw); ApplyBidHeaders(bw); CommDKP:BidScrollFrame_Update()
+      elseif bw and bw.minBid and not core.BidInProgress then
+        paint.dirty = true                         -- AD-87: hidden; repaint on the next show
       end
     end)
   end

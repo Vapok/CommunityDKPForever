@@ -110,6 +110,7 @@ Modules/LootCouncil/Core.lua
 Modules/LootCouncil/Session.lua
 Modules/LootCouncil/ResponseUI.lua
 Modules/LootCouncil/VotingUI.lua
+Modules/BidRouter.lua
 Modules/exportDKP.lua
 Modules/Repair.lua
 Modules/RaidTimer.lua

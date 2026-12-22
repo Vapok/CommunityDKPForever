@@ -10,7 +10,7 @@ Community Teams give you a second way to run DKP for any group you put together 
 
 ## Features at a Glance
 
-### Five DKP modes
+### Six looting modes
 
 Pick one in **Looting Modes** (`/dkp modes` or `/dkp lootmodes`):
 
@@ -21,6 +21,7 @@ Pick one in **Looting Modes** (`/dkp modes` or `/dkp lootmodes`):
 | **Roll-Based Bidding** | Players `/random` within a range based on their DKP. Highest roll wins. |
 | **Zero-Sum DKP** | DKP spent on an item goes into a bank and is paid back out to the group, so the total DKP stays the same. |
 | **MS > OS +1** | Main Spec always beats Off Spec. Among Main Spec rollers, the lowest +1 count wins, then the highest roll. |
+| **Loot Council** | Raiders pick BiS, Major, Minor, Off Spec or Pass. The council votes, and the Master Looter awards the item. No DKP is spent. |
 
 Zero-Sum DKP also has a **Roll** bid method. Players roll against their DKP balance, and the highest roll wins. Only the winner pays the item's flat DKP value into the Zero Sum bank. Losing rolls cost nothing. It works in Guild Mode and in Community Teams.
 
@@ -29,6 +30,10 @@ Zero-Sum DKP also has a **Roll** bid method. Players roll against their DKP bala
 **Track separate OS +1** is off by default. Turn it on in Looting Modes to count Off Spec wins as an OS +1 too. While it's off, Off Spec wins are free.
 
 **Under MS > OS +1, the DKP tools step back.** Adjust DKP becomes **Adjust +1** (with Post +1s and Reset +1s), Pricing becomes **Disenchants** (no DKP column), DKP History hides, and the DKP award and cost cards in Options hide. DKP chat commands and boss kill awards pause. Your DKP stays put, and switching back brings everything back.
+
+**Loot Council** is for gear-based loot. Raiders pick BiS, Major, Minor, Off Spec or Pass, and the council votes. Your equipped items for that slot go with your pick, so the council can compare them. Officers promote council members in Team Information or from the roster right-click menu. Players without the addon can whisper `!lc` with their pick and a short note. An optional tiebreak roll is off by default. No DKP is spent, your DKP stays put, and the Roster's DKP column hides while Loot Council is on.
+
+**Main Spec / Off Spec bidding** works in every looting mode. Bidders choose MS or OS with each bid, and MS always outranks OS. By whisper, `!bid os 50` works too. Turn it off under Looting Modes if you don't want it.
 
 ### Loot Drops window
 

@@ -116,6 +116,7 @@ local ORDER_LIST = {
 	"modes.BroadcastBids", "modes.StoreBids", "modes.OnlineOnly", "modes.SameZoneOnly",
 	"modes.AnnounceLoot", "modes.AnnounceQuality",   -- CDKP-044 (AD-48 §6.2): after SameZoneOnly, T42 order unchanged
 	"modes.Plus1TrackOS",                            -- CDKP-081 (AD-84 §2.1): appended, existing order unchanged
+	"modes.LCTiebreak", "modes.LCTiebreakMethod",    -- CDKP-084 (AD-86 §2.4)
 }
 for _, k in ipairs(S.DKP_BONUS) do ORDER_LIST[#ORDER_LIST + 1] = "DKPBonus." .. k end
 for _, s in ipairs(S.SLOTS) do ORDER_LIST[#ORDER_LIST + 1] = "MinBidBySlot." .. s end
@@ -149,6 +150,7 @@ local LABEL_KEY = {
 	["modes.OnlineOnly"] = "ONLINEONLY", ["modes.SameZoneOnly"] = "INZONEONLY",
 	["modes.AnnounceLoot"] = "MODES_ANNOUNCE_CHECK", ["modes.AnnounceQuality"] = "MODES_QUALITY_LABEL",
 	["modes.Plus1TrackOS"] = "MODES_PLUS1_TRACK",
+	["modes.LCTiebreak"] = "LC_TIEBREAK", ["modes.LCTiebreakMethod"] = "LC_TB_METHOD",
 	["DKPBonus.OnTimeBonus"] = "ONTIMEBONUS", ["DKPBonus.BossKillBonus"] = "BOSSKILLBONUS",
 	["DKPBonus.CompletionBonus"] = "RAIDCOMPLETIONBONUS", ["DKPBonus.NewBossKillBonus"] = "NEWBOSSKILLBONUS",
 	["DKPBonus.UnexcusedAbsence"] = "UNEXCUSEDABSENCE", ["DKPBonus.DecayPercentage"] = "DECAYPERCENTAGE",
@@ -173,9 +175,10 @@ function P.Label(path)
 	return path:match("([^%.]+)$") or path
 end
 
-local MODE_KEY = { "MINBIDVALUESHEAD", "STATICITEMVALUESHEAD", "ROLLBIDDINGHEAD", "ZEROSUMHEAD", "MODE_MSPLUS1" }
+local MODE_KEY = { "MINBIDVALUESHEAD", "STATICITEMVALUESHEAD", "ROLLBIDDINGHEAD", "ZEROSUMHEAD", "MODE_MSPLUS1",
+	"MODE_LOOTCOUNCIL" }
 local MODE_NAME = { ["Minimum Bid Values"] = 1, ["Static Item Values"] = 2, ["Roll Based Bidding"] = 3, ["Zero Sum"] = 4,
-	["MS > OS +1"] = 5 }
+	["MS > OS +1"] = 5, ["Loot Council"] = 6 }
 local COSTSEL_KEY = { ["First Bidder"] = "FIRSTBIDDER", ["Second Bidder"] = "SECONDBIDDER",
 	["Second Bidder or Min"] = "SECONDBIDDERORMIN" }
 local MAXBEH_KEY = { ["Max DKP"] = "MAXBIDBEHAVIORMAXDKP", ["Max Item Value"] = "MAXBIDBEHAVIORMAXITEMVALUE",
@@ -198,6 +201,8 @@ function P.Format(path, v)
 		key = ZSTYPE_KEY[v]
 	elseif path == "modes.AnnounceQuality" then
 		key = "MODES_QUALITY_" .. tostring(v)
+	elseif path == "modes.LCTiebreakMethod" then
+		key = (v == "player") and "LC_TB_PLAYER" or "LC_TB_AUTO"
 	end
 	if key and L[key] then return tostring(L[key]) end
 	return tostring(v)
@@ -664,9 +669,9 @@ function S:Validate(surface)
 	if surface == "looting" then
 		local wm = self.session.work.modes
 		local rolls = wm and wm.rolls
-		-- CDKP-081 (AD-84 §2.1): MS > OS +1 never reads the roll range (hidden, values kept): skip its check.
-		local plus1 = CommDKP.RollRules and CommDKP.RollRules.IsPlusOne(wm)
-		if not plus1 and rolls and CommDKP.RollsInvalid and CommDKP.RollsInvalid(rolls) then
+		-- AD-84 §2.1 / AD-86: non-DKP modes never read the roll range (hidden, values kept): skip its check.
+		local nonDKP = CommDKP.RollRules and CommDKP.RollRules.IsNonDKP(wm)
+		if not nonDKP and rolls and CommDKP.RollsInvalid and CommDKP.RollsInvalid(rolls) then
 			StaticPopupDialogs["NOTIFY_ROLLS"] = {
 				text = "|CFFFF0000" .. (L.WARNING or "Warning") .. "|r: " .. (L.INVALIDROLLRANGE or ""),
 				button1 = L.OK or "OK", timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,

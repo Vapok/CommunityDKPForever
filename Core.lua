@@ -24,6 +24,12 @@ local CommDKPApi = core.CommDKPApi;
 -- AD-9.2.1: public wrapper so every module strips realms the same nil-safe way (NAME-001).
 function CommDKP:StripRealm(name) return StripRealm(name) end
 
+-- AD-86 §2.5: chat text for a DKP command refused by a non-DKP mode.
+function CommDKP:NonDKPBlockedText()
+	if CommDKP.RollRules.IsLootCouncil(core.DB.modes) then return L.LC_BLOCKED or "Not used in Loot Council." end
+	return L.PLUS1_BLOCKED or "Not used in MS > OS +1."
+end
+
 -- AD-10.3: Forever characters are "First Last"; UnitName returns first, last. Roster/table names are the full name.
 local function Trim(s) return type(s) == "string" and (s:gsub("^%s+", ""):gsub("%s+$", "")) or nil end
 
@@ -2950,7 +2956,7 @@ local function ProcessKill(src, id, name)
 			bkLastAward = now
 			if isNew then CommDKP:Print("Discovered new WoW Forever raid encounter: "..zone.." - "..bossName.." (ID: "..idTxt..")") end
 			CommDKP:ApplyBossContext(zone, bossName)
-			local p1 = CommDKP.RollRules and CommDKP.RollRules.IsPlusOne(core.DB.modes)   -- AD-85 Δ7: no hidden DKP in +1
+			local p1 = CommDKP.RollRules and CommDKP.RollRules.IsNonDKP(core.DB.modes)   -- AD-85 Δ7 / AD-86: no hidden DKP in non-DKP modes
 			if core.DB.modes.StandbyOptIn and core.RaidInProgress and not p1 then
 				CommDKP_Standby_Announce(name or bossName)
 			end

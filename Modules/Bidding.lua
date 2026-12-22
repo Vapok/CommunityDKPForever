@@ -246,6 +246,9 @@ local function RollPattern()
   return rollPat
 end
 
+-- AD-86 §2.2: the same pattern for the Loot Council Player `/roll` capture (Session.lua).
+function CommDKP:GetRollPattern() return RollPattern() end
+
 -- AD-84 §8.3: `#P` roll capture. Group members only, no roster check (PUGs), 1-100 = MS / 1-99 = OS, a `!bid`
 -- declaration beats the range. Logic only: the paint is requested, never done here (AD-63).
 local function Plus1_OnRoll(name, roll, low, high)
@@ -788,8 +791,8 @@ local function WhisperTeamDKP(PRM, name, cmd)
 end
 
 function CommDKP:WhisperAvailableDKP(name, cmd)
-  if CommDKP.RollRules and CommDKP.RollRules.IsPlusOne(core.DB.modes) then   -- AD-85 §6/§9 (85H): no DKP in MS > OS +1
-    CommDKP:SendChat(L["PLUS1_BLOCKED"], "WHISPER", nil, name)
+  if CommDKP.RollRules and CommDKP.RollRules.IsNonDKP(core.DB.modes) then   -- AD-85 §6/§9 (85H) / AD-86: no DKP
+    CommDKP:SendChat(CommDKP:NonDKPBlockedText(), "WHISPER", nil, name)
     return
   end
   local PRM = CommDKP.PRM
@@ -1050,6 +1053,12 @@ if CommDKP.PlusOneView and CommDKP.PlusOneView.Register then
 end
 
 function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
+  -- AD-86 §2.2 (Δ84.16): Loot Council never opens the Bidding window.
+  local RR = CommDKP.RollRules
+  if RR and RR.IsLootCouncil and RR.IsLootCouncil(core.DB.modes) and CommDKP.LootCouncil then
+    return CommDKP.LootCouncil:Start(loot, lootIcon, itemName)
+  end
+
   local minBid, maxBid, itemID;
 
   mode = core.DB.modes.mode;

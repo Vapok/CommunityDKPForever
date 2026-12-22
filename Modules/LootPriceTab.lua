@@ -45,10 +45,10 @@ local function CreateRow(parent, id) -- Create 3 buttons for each row in the lis
 	return f
 end
 
--- AD-85 §7: MS > OS +1 view. Pure view: core.PriceTable / CommDKP_MinBids are never modified.
+-- AD-85 §7: MS > OS +1 view, both non-DKP modes since AD-86 §2.2. Pure view: core.PriceTable / CommDKP_MinBids are never modified.
 local function IsP1()
-	return CommDKP.RollRules and CommDKP.RollRules.IsPlusOne and core.DB and core.DB.modes
-		and CommDKP.RollRules.IsPlusOne(core.DB.modes) and true or false
+	return CommDKP.RollRules and CommDKP.RollRules.IsNonDKP and core.DB and core.DB.modes
+		and CommDKP.RollRules.IsNonDKP(core.DB.modes) and true or false
 end
 
 local PV = { src = nil, p1 = nil, rows = nil }		-- session-only view cache (rebuilt by PriceView_Build)
@@ -212,6 +212,33 @@ function CommDKP:ProcessDisenchant(loot)
 	CommDKP.Sync:SendData("CommDKPSetPrice", entry)
 	core.BiddingWindow:Hide()
 	CommDKP:ClearBidWindow()
+end
+
+-- AD-86 §6.1 (G1-Q3 = A): count a `Disenchant` award. ProcessDisenchant needs the Bidding window, so this reuses only
+-- its store and send. Δ13: a stored minbid / lastbid is never overwritten.
+function CommDKP:CountDisenchant(loot)
+	local itemName, itemLink, itemIcon, _, itemKey = CommDKP:ParseItemLink(loot)
+	if not itemKey then return false end
+	itemLink = itemLink or loot
+	itemName = itemName or itemLink
+	local minBids = CommDKP:GetTable(CommDKP_MinBids, true)
+	local e = minBids[itemKey]
+	if not e then
+		e = { item = itemName, minbid = CommDKP:GetMinBid(itemLink), link = itemLink, icon = itemIcon,
+			disenchants = 1, lastbid = 0, itemID = itemKey }
+		minBids[itemKey] = e
+	else
+		if e.minbid == nil then e.minbid = CommDKP:GetMinBid(itemLink) end
+		if e.lastbid == nil then e.lastbid = 0 end
+		e.disenchants = (tonumber(e.disenchants) or 0) + 1
+		e.item   = e.item   or itemName
+		e.link   = e.link   or itemLink
+		e.icon   = e.icon   or itemIcon
+		e.itemID = e.itemID or itemKey
+	end
+	CommDKP:RefreshPriceTable()
+	CommDKP.Sync:SendData("CommDKPSetPrice", e)
+	return true
 end
 
 function CommDKP:PriceTable_Update(scrollOffset)

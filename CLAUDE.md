@@ -10,9 +10,9 @@ Addon-specific domain rules and architecture invariants for **CommunityDKP Forev
 - **In-Game Self-Test**: `/dkp test` (or `/commdkp test`; there is no `/cdkp`). Guild-Leader-only, not listed in `/dkp help` (`Modules/SelfTest.lua`).
 - **Icon Texture**: `Interface\AddOns\CommunityDKPForever\Media\Textures\cdkp-medallion`
 
-## Branch & Version Policy (effective 2026-12-10)
-- **`v1` (`release/v1.2.5`, currently `v1.2.5`)**: **Feature-locked.** Bug fixes only, to keep `v1` working. Reject or route any new feature request to `v2`.
-- **`v2` (`main`, currently `v2.0.0`)**: Active development line for all new features (`CDKP-###`). Evaluate every `v1` bug fix for forward-port to `main`.
+## Branch & Version Policy (effective 2026-12-10; v1 EOL 2026-12-22)
+- **`v1` (`release/v1.2.5`, final `v1.2.5`)**: **EOL / retired (2026-12-22).** No further bug fixes, features, or backports. `v1.2.5` is the final 1.x release.
+- **`v2` (`main`, currently `v2.0.0`)**: **Single active release line.** All future updates (bug fixes, features, or otherwise) target `v2.x` (`main`) only. Do not create or target any `release/v1.*` branch.
 
 ## Tickets & Specs Locations
 - **Open work**: new tickets go in `../Harness/projects/CommunityDKPForever/tickets/backlog.md` (ticket index: `../Harness/projects/CommunityDKPForever/tickets/INDEX.md`).

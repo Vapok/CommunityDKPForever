@@ -1121,7 +1121,7 @@ local function FoldAward(state, op)
 	state.history[#state.history + 1] = Entry(op)
 end
 
-local function ZeroPlusOne(x)          -- AD-84 D-84.7 (same rule as GuildSync Apply)
+local function ZeroPlusOne(x)          -- AD-84 D-84.7 (same rule as the guild-journal apply path)
 	return x.cost == 0 and (x.p1c ~= nil or x.p1e ~= nil)
 end
 

@@ -632,7 +632,6 @@ local function AwardConfirm_Create()
 		f.CountRow = CreateFrame("Frame", nil, a)
 		f.CountRow:SetPoint("TOPLEFT", a, "TOPLEFT", W.PAD, -104)
 		f.CountRow:SetSize(346, 22)
-		f.CountRow.cdkpNoTint = true
 		f.CountBox = W.CreateCheckbox(f.CountRow, nil, L["PLUS1_COUNTS"], function()
 			f.cdkpCountEdited = true
 			if f.cdkpOnCountEdit then f.cdkpOnCountEdit() end
@@ -723,7 +722,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	core.AwardConfirm = core.AwardConfirm or AwardConfirm_Create()
 	core.AwardConfirm:SetShown(true)	-- AD-11.6 ruling 3: a second click re-fills the dropdowns and keeps the window open
 	core.AwardConfirm.cdkpPlus1 = plus1                        -- AD-84 I-84.6: latched when the window opens
-	core.AwardConfirm.cdkpTrack = RR.TrackOS(core.DB.modes)
+	core.AwardConfirm.cdkpPlus1Track = RR.TrackOS(core.DB.modes)
 	do                                                          -- AD-84 §9.6: this mode hides the DKP cost controls
 		local af0, off = core.AwardConfirm, plus1
 		af0.cost:SetShown(not off); af0.costHeader:SetShown(not off); af0.costFooter:SetShown(not off)
@@ -941,14 +940,14 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	local function RefreshCounts()
 		if not plus1 then af.CountRow:Hide(); af.FromRow:Hide(); af.cdkpFrom = false; return end
 		local sp = af.SpecSel:GetSpec() or "MS"
-		local osFree = sp == "OS" and not af.cdkpTrack
+		local osFree = sp == "OS" and not af.cdkpPlus1Track
 		if osFree then
 			af.CountBox:SetChecked(false); af.CountBox:Disable()   -- O-81.4: no OS counter exists
 		else
 			af.CountBox:Enable()
 			if not af.cdkpCountEdited then
 				local on = true
-				if sp == "OS" then on = af.cdkpTrack and true or false end
+				if sp == "OS" then on = af.cdkpPlus1Track and true or false end
 				if oldRow and oldRow.p1c ~= nil and sp == origSpec then on = oldRow.p1c == 1 end
 				af.CountBox:SetChecked(on)
 			end
@@ -1039,7 +1038,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 			local p1                                                                                   -- AD-84 §8.6: snapshot
 			if core.AwardConfirm.cdkpPlus1 then
 				local counted = core.AwardConfirm.CountBox:GetChecked() and 1 or 0
-				if spec == "OS" and not core.AwardConfirm.cdkpTrack then counted = 0 end
+				if spec == "OS" and not core.AwardConfirm.cdkpPlus1Track then counted = 0 end
 				p1 = { p1c = counted }
 				price = 0
 			end

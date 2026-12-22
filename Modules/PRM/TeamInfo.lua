@@ -582,7 +582,9 @@ function TeamInfo:SetCouncil(teamId, name, on, done)
 		local team = PRM:ResolveTeam(teamId)
 		if not (team and team.mat and team.mat.DKPTable) then return done(false, "notready") end
 		local canon = PRM.Store.CanonicalName(name)
-		if not (canon and PRM.Roster:Row(teamId, canon)) then return done(false, "roster") end
+		local rec = canon and (TeamInfo.Get(team).lc or EMPTY)[canon]
+		-- AD-86 §15.2 (DEF-84.4): promotion needs a roster row; an existing record can be demoted without one
+		if not (canon and (PRM.Roster:Row(teamId, canon) or (not on and rec))) then return done(false, "roster") end
 		local full = CouncilFull(team, canon, on)
 		if full then return done(false, full) end
 		local _, why, ops = PRM.Ops:Append(teamId, "LCMEMBER", { n = canon, on = on })

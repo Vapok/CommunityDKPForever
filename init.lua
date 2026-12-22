@@ -517,10 +517,11 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		CommDKP:CheckOfficer()
 		if core.IsOfficer then
 
+			local raw = arg1                                  -- AD-86 §15: whisper notes keep their capitals
 			arg1 = strlower(arg1)
 			local p1 = IsP1()
 			local LC = CommDKP.LootCouncil
-			if LC and LC.OnWhisper and LC:OnWhisper(arg1, ...) then
+			if LC and LC.OnWhisper and LC:OnWhisper(raw, ...) then
 				-- AD-86 §5.6: consumed (!lc / !bid while a Loot Council session is open)
 			elseif string.find(arg1, "!standby") == 1 and p1 then
 				local who = ...
@@ -555,6 +556,7 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		CommDKP:CheckOfficer()
 		arg1 = strlower(arg1)
 		if string.find(arg1, "!standby") == 1 and IsP1() then return end   -- AD-85 §9: ignored silently in non-DKP modes
+		if CommDKP.LootCouncil and CommDKP.LootCouncil.session and string.find(arg1, "!bid") == 1 then return end   -- AD-86 §15
 		if (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "!standby") == 1 or string.find(arg1, "！dkp") == 1) and core.IsOfficer == true then
 			CommDKP_CHAT_MSG_WHISPER(arg1, ...)
 		end
@@ -612,6 +614,7 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		if core.IsOfficer then
 			arg1 = strlower(arg1)
 			if string.find(arg1, "!standby") == 1 and IsP1() then return end   -- AD-85 §9: ignored silently in non-DKP modes
+			if CommDKP.LootCouncil and CommDKP.LootCouncil.session and string.find(arg1, "!bid") == 1 then return end   -- AD-86 §15
 			if (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "！dkp") == 1) and core.DB.modes.channels.guild then
 				CommDKP_CHAT_MSG_WHISPER(arg1, ...)
 			elseif string.find(arg1, "!standby") == 1 and core.StandbyActive then

@@ -146,7 +146,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
 			end
 		end
 
-		if core.DB.modes.StoreBids and not reassign then
+		if core.DB.modes.StoreBids and not reassign and not isLC then   -- AD-86 §15: LC never stores another auction's bids
 			local Bids_Submitted = CommDKP:BidsSubmitted_Get();
 			local newIndex = curOfficer.."-"..curTime
 
@@ -419,8 +419,13 @@ local function PaintConfirmLine(f, ctx)
 	local team = PRM:ResolveTeam(ctx.teamId)
 	local name = team and team.meta and team.meta.name
 	name = name and W.StripEscapes(name) or L["PRMTEAMFALLBACK"] or "Community Team"
-	f.ConfirmLine:SetText((L["AWARD_CONFIRMLINE"] or "Award %s to %s for %s DKP in %s (Community Team)?")
-		:format(tostring(award.loot), tostring(award.player or "…"), tostring(award.cost), name))
+	if award.noDKP then            -- AD-86 §15: Loot Council (reassign only) names no DKP
+		f.ConfirmLine:SetText(("%s: %s -> %s%s?"):format(L["PLUS1_REASSIGN_TITLE"] or "Reassign", tostring(award.loot),
+			tostring(award.player or "…"), (L["CONFIRM_TEAMSUFFIX"] or " in %s (Community Team)"):format(name)))
+	else
+		f.ConfirmLine:SetText((L["AWARD_CONFIRMLINE"] or "Award %s to %s for %s DKP in %s (Community Team)?")
+			:format(tostring(award.loot), tostring(award.player or "…"), tostring(award.cost), name))
+	end
 	f.ConfirmLine:Show()
 	W.GrowWindow(f, "confirm", 36, 0)
 end
@@ -446,9 +451,9 @@ local function BindAwardContext(f, content)
 	W.BindWindowTeam(f, function(self) return self.cdkpCtx end, { onPaint = PaintAwardStrips })
 
 	-- a fill captures the team it acts on; the repaint covers a re-fill of an open window, which fires no OnShow
-	function f:FillTeam(loot, player, cost)
+	function f:FillTeam(loot, player, cost, noDKP)
 		self.cdkpCtx = CommDKP.PRM:GetActiveContext()
-		self.cdkpAward = { loot = loot, player = player, cost = cost }
+		self.cdkpAward = { loot = loot, player = player, cost = cost, noDKP = noDKP }
 		W.RepaintWindowTeam(self)
 	end
 	function f:ReviseAward(key, value)
@@ -681,6 +686,14 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 		CommDKP:Print((L.GUILDLEFTREFUSED or "You are no longer in a guild. Guild DKP was not changed: %s."):format("award " .. tostring(loot)))
 		return
 	end
+	-- AD-86 §15 (DEF-84.1): Loot Council opens this window only to reassign a Loot Council row
+	local RR = CommDKP.RollRules
+	local lc = RR.IsLootCouncil(core.DB.modes)
+	local old = lc and reassign and CommDKP:Index_FindRow(CommDKP:GetTable(CommDKP_Loot, true), "index", reassign) or nil
+	if lc and not (old and old.lcr ~= nil) then
+		CommDKP:Print(CommDKP:NonDKPBlockedText())
+		return
+	end
 	if core.AwardConfirm then CommDKP:CancelGate(core.AwardConfirm) end   -- C15: a re-fill voids an open confirmation
 
 	local _, itemLink, itemIcon = CommDKP:ParseItemLink(loot)	-- AD-12.3
@@ -689,12 +702,12 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	local PlayerList;
 	local mode = core.DB.modes.mode;
 	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)       -- AD-63 §5.2: hoisted
-	local RR = CommDKP.RollRules
 	local plus1 = RR.IsPlusOne(core.DB.modes)                   -- AD-84 I-84.6: latched below into af.cdkpPlus1
+	local nonDKP = plus1 or lc                                  -- AD-86 §15: the shared zero-cost layout
 
 	if player then
 		local prow = CommDKP:Index_FindRow(rows, "player", player) or CommDKP:Index_FindRowCI(rows, "player", player)
-		if prow or not plus1 then
+		if prow or not nonDKP then
 			class = CommDKP:GetCColors(prow.class)                -- missing row errors as legacy (not in `MS > OS +1`)
 		else
 			class = { hex = "ffd8d0c0" }                          -- AD-84 §8.5: a PUG has no DKP row
@@ -713,7 +726,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 		local pr = core.BidProbe; if pr then pr.awardListBuilds = (pr.awardListBuilds or 0) + 1 end
 	end
 	PlayerList = cache.list                                     -- read-only by contract (the menu only reads it)
-	if plus1 then                                               -- AD-84 §8.5: roster ∪ group ∪ this auction's bidders (CI de-dup), per open
+	if nonDKP then                                              -- AD-84 §8.5: roster ∪ group ∪ this auction's bidders (CI de-dup), per open
 		local seen, list = {}, {}
 		local function Add(n)
 			if type(n) ~= "string" or n == "" or (issecretvalue and issecretvalue(n)) then return end
@@ -741,16 +754,17 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	core.AwardConfirm:SetShown(true)	-- AD-11.6 ruling 3: a second click re-fills the dropdowns and keeps the window open
 	core.AwardConfirm.cdkpPlus1 = plus1                        -- AD-84 I-84.6: latched when the window opens
 	core.AwardConfirm.cdkpPlus1Track = RR.TrackOS(core.DB.modes)
+	core.AwardConfirm.cdkpLCR = lc and old.lcr or nil          -- AD-86 §15: latched, reset on every open
 	do                                                          -- AD-84 §9.6: this mode hides the DKP cost controls
-		local af0, off = core.AwardConfirm, plus1
+		local af0, off = core.AwardConfirm, nonDKP
 		af0.cost:SetShown(not off); af0.costHeader:SetShown(not off); af0.costFooter:SetShown(not off)
 		DD:UIDropDownMenu_SetWidth(af0.player, off and 200 or 150)
-		af0.TitleLabel:SetText((plus1 and reassign) and L["PLUS1_REASSIGN_TITLE"] or L["CONFAWARD"])
+		af0.TitleLabel:SetText((nonDKP and reassign) and L["PLUS1_REASSIGN_TITLE"] or L["CONFAWARD"])
 	end
 
-	if not plus1 and (mode == "Static Item Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")) then
+	if not nonDKP and (mode == "Static Item Values" or mode == "Roll Based Bidding" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")) then
 		core.AwardConfirm.setPriceButton:SetShown(true);
-	elseif plus1 then
+	elseif nonDKP then
 		core.AwardConfirm.setPriceButton:SetShown(false);
 	end
 
@@ -762,7 +776,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 		cost = self:GetNumber();
 		if core.AwardConfirm.ReviseAward then core.AwardConfirm:ReviseAward("cost", cost) end
 	end)
-	if core.AwardConfirm.FillTeam then core.AwardConfirm:FillTeam(loot, player, cost) end   -- AD-42 §6.5
+	if core.AwardConfirm.FillTeam then core.AwardConfirm:FillTeam(loot, player, cost, lc) end   -- AD-42 §6.5
 	core.AwardConfirm.costFooter:SetText("DKP")
 	--core.AwardConfirm.boss:SetText(boss.." in "..zone)
 
@@ -817,7 +831,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	-- AD-12.6: flat list for small rosters, range submenus (with a correct checkmark) above FLAT_MAX.
 	local FLAT_MAX = 25
 	local function PlayerColorHex(name)
-		if plus1 and not CommDKP:Index_FindRowCI(rows, "player", name) then return "ffd8d0c0" end   -- AD-84 §8.5: non-roster
+		if nonDKP and not CommDKP:Index_FindRowCI(rows, "player", name) then return "ffd8d0c0" end   -- AD-84 §8.5: non-roster
 		if CommDKP.ClassHexFor then return CommDKP:ClassHexFor(name, rows) end   -- AD-63 §5.2: O(1) via the AD-55 CI index
 		return "ff444444"
 	end
@@ -889,7 +903,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	-- AD-73 §10.3: MS/OS selector, bid source, default and non-blocking warning.
 	local af, T = core.AwardConfirm, CommDKP.SpecTier
 	local function BidNum(v) return tonumber(v) or tonumber(tostring(v):match("^%-?[%d%.]+")) or 0 end
-	af.cdkpMsOs = T.Enabled(core.DB.modes) or plus1             -- AD-84: MS/OS is forced on by the mode
+	af.cdkpMsOs = not lc and (T.Enabled(core.DB.modes) or plus1)   -- AD-84: forced on in `+1`; AD-86: off in LC
 	af.cdkpSpecEdited = false
 	af.cdkpCountEdited = false
 	af.cdkpOnSpecEdit = nil
@@ -1060,6 +1074,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 				p1 = { p1c = counted }
 				price = 0
 			end
+			if core.AwardConfirm.cdkpLCR then p1 = { lcr = core.AwardConfirm.cdkpLCR }; price = 0 end   -- AD-86 §15
 			CommDKP:GateCommit{
 				action = "loot.award",
 				owner = core.AwardConfirm,

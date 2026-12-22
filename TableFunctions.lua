@@ -505,7 +505,7 @@ function CommDKP:ShowPlayerHistoryTooltip(owner, player)
 	end
 
 	-- AD-85 §4 (CDKP-083 85D): MS > OS +1 has no DKP; no history, Lifetime or "No DKP Entries" lines (Δ19). View-only.
-	if CommDKP.RollRules and CommDKP.RollRules.IsPlusOne(core.DB.modes) then
+	if CommDKP.RollRules and CommDKP.RollRules.IsNonDKP(core.DB.modes) then
 		if not (CommDKP.PRM and CommDKP.PRM.routing and profileEntry and profileEntry.player == player) and profileEntry then
 			local className = API_CLASSES and API_CLASSES[profileEntry.class] or profileEntry.class or _G.UNKNOWN or "Unknown"
 			GameTooltip:AddLine(className.." - "..(profileEntry.role or L["NOROLEDETECTED"]), 1.0, 1.0, 1.0, true)   -- Guild: <Class> - <Role>
@@ -797,7 +797,7 @@ local function ApplyPRMMenu(menu, rowIndex)
 	for i, item in ipairs(section) do table.insert(menu, first + i - 1, item) end
 end
 
--- AD-85 §4 (CDKP-083 85D): MS > OS +1 has no DKP lists/tools. Drops the DKP-only items and three DKP views, then closes
+-- AD-85 §4 (CDKP-083 85D) / AD-86: non-DKP modes have no DKP lists/tools. Drops the DKP-only items and three DKP views, then closes
 -- up empty titles and double / leading / trailing spacers. View-only (menu table only). Copy Profile stays (roster op).
 local P1_DROP = { "RESETPREVIOUS", "VALIDATETABLES", "MANAGESTANDBY", "MANAGECORELIST" }
 local P1_DROP_VIEWS = { "VIEWSTANDBY", "VIEWRAIDSTANDBY", "VIEWCORERAID" }
@@ -806,6 +806,11 @@ local function ListHas(keys, text)
 	return false
 end
 local function IsSpacer(item) return item and item.text == " " and item.disabled == true end
+local function CollapseSpacers(menu)
+	for i = #menu, 1, -1 do                                  -- double, trailing and leading spacers
+		if IsSpacer(menu[i]) and (i == #menu or i == 1 or IsSpacer(menu[i - 1])) then table.remove(menu, i) end
+	end
+end
 local function ApplyPlusOneMenu(menu)
 	for i = #menu, 1, -1 do
 		local item = menu[i]
@@ -821,9 +826,24 @@ local function ApplyPlusOneMenu(menu)
 		local item, nxt = menu[i], menu[i + 1]
 		if item.isTitle and i > 1 and (nxt == nil or IsSpacer(nxt) or nxt.isTitle) then table.remove(menu, i) end
 	end
-	for i = #menu, 1, -1 do                                  -- double, trailing and leading spacers
-		if IsSpacer(menu[i]) and (i == #menu or i == 1 or IsSpacer(menu[i - 1])) then table.remove(menu, i) end
-	end
+	CollapseSpacers(menu)
+end
+
+-- AD-86 §3.5: one Add / Remove entry for promoted members, Loot Council only. LootCouncil (86M+) supplies CanPromote,
+-- IsAuto, IsPromoted and SetPromoted; without it nothing is added. Auto members (officers) get no entry.
+local function ApplyLootCouncilMenu(menu, rec)
+	local LC = CommDKP.LootCouncil
+	if not (rec and #core.SelectedData < 2 and LC and LC.CanPromote and LC.IsPromoted and LC.SetPromoted) then return end
+	local name = rec.player
+	if not LC:CanPromote() or (LC.IsAuto and LC:IsAuto(name)) then return end
+	local on = not LC:IsPromoted(name)
+	tinsert(menu, { text = " ", notCheckable = true, disabled = true })
+	tinsert(menu, { text = on and (L["LC_MENU_ADD"] or "Add to Loot Council") or (L["LC_MENU_REMOVE"] or "Remove from Loot Council"),
+		notCheckable = true, func = function()
+			LibDD:CloseDropDownMenus()
+			LC:SetPromoted(name, on)
+		end })
+	CollapseSpacers(menu)
 end
 
 local function RightClickMenu(self)
@@ -1142,7 +1162,9 @@ local function RightClickMenu(self)
 	end
 
 	if CommDKP.PRM and CommDKP.PRM.routing then ApplyPRMMenu(menu, self.index) end
-	if CommDKP.RollRules.IsPlusOne(core.DB.modes) then ApplyPlusOneMenu(menu) end
+	local RR = CommDKP.RollRules
+	if (RR.IsNonDKP or RR.IsPlusOne)(core.DB.modes) then ApplyPlusOneMenu(menu) end
+	if RR.IsLootCouncil and RR.IsLootCouncil(core.DB.modes) then ApplyLootCouncilMenu(menu, core.WorkingTable[self.index]) end
 
 	-- CDKP-081 84K: officers get `Adjust +1s...` first, only in MS > OS +1 (the other entries are unchanged)
 	if core.IsOfficer and CommDKP.RollRules.IsPlusOne(core.DB.modes) and core.WorkingTable[self.index] then
@@ -1444,6 +1466,16 @@ local function P1Pugs(teamKey, state, track)
 	return list
 end
 
+-- AD-86 §2.6: Loot Council hides the DKP cells. Idempotent; only touches rows it hid. Display only.
+local function LCCells(row, hide)
+	if not hide and not row.cdkpLCHidden then return end
+	row.cdkpLCHidden = hide or nil
+	local c3 = row.DKPInfo[3]
+	c3:SetShown(not hide); c3.adjusted:SetShown(not hide); c3.adjustedArrow:SetShown(not hide)
+	if hide and c3.rollrange then c3.rollrange:Hide() end
+end
+
+local lastLC           -- AD-86 §2.6: last Loot Council state applied to the roster header
 local lastRollHeader   -- CDKP-039 45G: last IsRollCapture state applied to the roster header
 local lastP1           -- CDKP-081 84K: last MS > OS +1 state applied to the roster header
 function CommDKP:DKPTable_Update()
@@ -1471,6 +1503,11 @@ function CommDKP:DKPTable_Update()
 		CommDKP:ApplyPlusOneHeader(false)
 	end
 	lastP1 = p1
+
+	-- AD-86 §2.6: after the +1 block, so +1 <-> Loot Council swaps end in the right state
+	local lc = CommDKP.RollRules.IsLootCouncil(core.DB.modes)
+	if (lc or lastLC) and CommDKP.ApplyLootCouncilHeader then CommDKP:ApplyLootCouncilHeader(lc) end
+	lastLC = lc
 
 	-- AD-62 (62B) §5.1: repair block removed (CommDKP:RepairRosterRecords runs in the sort pass); limited-view rebuild removed (D-62.11).
 	local wt = core.WorkingTable
@@ -1589,6 +1626,7 @@ function CommDKP:DKPTable_Update()
 			row.player = nil                                     -- AD-62 §5.4
 			row.cdkpP1Only, row.cdkpP1Divider = nil, nil
 		end
+		LCCells(row, lc)
 	end
 
 	if not waitTeam and #wt == 0 then  		-- Displays "No Entries Returned" if the result of filter combinations yields an empty table
@@ -1606,6 +1644,7 @@ function CommDKP:DKPTable_Update()
 		row1:SetScript("OnEnter", nil)
 		row1:SetScript("OnMouseDown", Empty_OnClick)
 		row1:SetScript("OnClick", Empty_OnClick)
+		LCCells(row1, lc)
 		row1:Show()
 	elseif not waitTeam then
 		Rows[1]:SetScript("OnEnter", Row_OnEnter)

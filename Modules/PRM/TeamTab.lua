@@ -237,10 +237,10 @@ end
 ------------------------------------------------
 -- Officers card (AD-41 §7.1, §7.2)
 ------------------------------------------------
--- AD-85 §6 (85I)
+-- AD-85 §6 (85I), AD-86 §2.2: every non-DKP mode (MS > OS +1, Loot Council)
 local function IsPlus1()
 	local RR = CommDKP.RollRules
-	return (RR and RR.IsPlusOne and core.DB and RR.IsPlusOne(core.DB.modes)) and true or false
+	return (RR and RR.IsNonDKP and core.DB and RR.IsNonDKP(core.DB.modes)) and true or false
 end
 local function RoleWord(role)
 	if role == "CREATOR" then return L["CTEAM_ROLE_LEADER"] or "Leader" end
@@ -624,6 +624,40 @@ local function FillOfficers(card, teamId, team, ctx, manageMode)
 end
 
 ------------------------------------------------
+-- Loot Council card (AD-86 §3.4): the shared PRM.TeamInfoCards one, under Team Officers, Loot Council mode only
+------------------------------------------------
+local function IsCouncilMode()
+	local RR = CommDKP.RollRules
+	return (RR and RR.IsLootCouncil and core.DB and RR.IsLootCouncil(core.DB.modes)) and true or false
+end
+
+local function FillCouncilCard(card, teamId, team, ctx)
+	local function Member(name)
+		local row = RosterRow(team, name)
+		return { name = name, class = row and row.class }
+	end
+	local auto, promoted = {}, {}
+	for i, officer in ipairs(Authority(team)) do
+		auto[i] = Member(officer.name)
+		auto[i].roleText = CommDKP:GetDisplayRank(officer.name, ctx)
+	end
+	for i, name in ipairs(PRM.TeamInfo.CouncilList(team)) do promoted[i] = Member(name) end
+	local function Set(name, on, done)
+		return PRM.TeamInfo:SetCouncil(teamId, name, on, function(ok, why)
+			done(ok, why)
+			if ok then TeamTab:Refresh() end
+		end)
+	end
+	PRM.TeamInfoCards.FillCouncil(card, teamId, { auto = auto, promoted = promoted }, {
+		canEdit = CommDKP:CanManage("lc.edit", nil, ctx) and true or false,    -- Overview and Manage (Δ84.4)
+		onPromote = function(name, done) return Set(name, true, done) end,
+		onDemote = function(name, done) return Set(name, false, done) end,
+		resolve = function(name) return RosterName(team, name) end,
+		complete = function(text) return Completion(team, text) end,
+	})
+end
+
+------------------------------------------------
 -- Team Settings card (AD-41 §7.5; Creator only)
 ------------------------------------------------
 local function SetDkpOthers(teamId, checked)
@@ -670,7 +704,7 @@ local function BuildSettingsCard(pane)
 	return card
 end
 
--- AD-85 §6 (85I): MS > OS +1 hides the DKP-only "Allow !dkp" checkbox (card height unchanged, no restack).
+-- AD-85 §6 (85I), AD-86: a non-DKP mode hides the DKP-only "Allow !dkp" checkbox (card height unchanged, no restack).
 local function ApplyPlusOneTeam(on)
 	if on == nil then on = IsPlus1() end
 	local pane = TeamTab.TeamPane
@@ -680,6 +714,7 @@ end
 CommDKP.PlusOneView = CommDKP.PlusOneView or { appliers = {} }
 if not CommDKP.PlusOneView.Register then function CommDKP.PlusOneView:Register(name, fn) self.appliers[name] = fn end end
 CommDKP.PlusOneView:Register("team", ApplyPlusOneTeam)
+CommDKP.PlusOneView:Register("council", function() TeamTab:Refresh() end)   -- AD-86: the card follows the mode
 
 ------------------------------------------------
 -- Quarantine band (AD-41 §8.6, prm_08 G)
@@ -897,6 +932,13 @@ local function FillPane(pane, teamId, team, ctx)
 	FillOfficers(pane.Officers, teamId, team, ctx, manage)     -- every member sees who has authority
 	cards[#cards + 1] = pane.Officers
 
+	if pane.Council and IsCouncilMode() then
+		FillCouncilCard(pane.Council, teamId, team, ctx)
+		cards[#cards + 1] = pane.Council                       -- no maxRows: this pane scrolls
+	elseif pane.Council then
+		pane.Council:Hide()
+	end
+
 	if CommDKP:CanManage("settings.edit", nil, ctx) then
 		local settings = pane.Settings
 		settings.teamId = teamId
@@ -937,6 +979,8 @@ local function BuildPane(tab)
 		pane.Motd:Hide()
 		pane.Schedule = Cards.BuildScheduleCard(pane)
 		pane.Schedule:Hide()
+		pane.Council = Cards.BuildCouncilCard(pane)
+		pane.Council:Hide()
 	end
 	pane.CodeCard = BuildCodeCard(pane)
 	pane.CodeCard:Hide()

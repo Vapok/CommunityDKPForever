@@ -75,6 +75,7 @@ function CommDKP:AwardPlayer(name, amount)
 end
 
 local function AwardRaid(amount, reason)
+	local RR = CommDKP.RollRules; if RR and RR.IsNonDKP and RR.IsNonDKP(core.DB.modes) then return end   -- AD-86 §15 (DEF-84.3)
 	if UnitAffectingCombat("player") then
 		C_Timer.After(5, function() AwardRaid(amount, reason) end)
 		return;
@@ -159,6 +160,12 @@ local function LeaderMayCommit()
 	return PRM ~= nil and PRM:IsPRMContext(PRM:GetActiveContext())
 end
 
+-- AD-86 §15: no bonus is paid in a non-DKP mode, so totalAwarded must not count one.
+local function NonDKP()
+	local RR = CommDKP.RollRules
+	return (RR and RR.IsNonDKP and RR.IsNonDKP(core.DB.modes)) and true or false
+end
+
 -- nil unless the timer is running: what a sync message reports.
 function CommDKP:RaidTimerState()
 	if not core.RaidInProgress then return nil end
@@ -190,14 +197,14 @@ function CommDKP:StopRaidTimer(mirrored)
 		CommDKP:Print((L.GUILDLEFTREFUSED or "You are no longer in a guild. Guild DKP was not changed: %s."):format(tostring(core.DB.DKPBonus.CompletionBonus).." DKP completion bonus"))
 		totalAwarded = 0;
 	elseif IsInRaid() and CommDKP:CheckRaidLeader() and LeaderMayCommit() then
-		if core.DB.DKPBonus.GiveRaidEnd then -- Award Raid Completion Bonus
+		if core.DB.DKPBonus.GiveRaidEnd and not NonDKP() then -- Award Raid Completion Bonus
 			AwardRaid(core.DB.DKPBonus.CompletionBonus, L["RAIDCOMPLETIONBONUS"])
 			totalAwarded = totalAwarded + tonumber(core.DB.DKPBonus.CompletionBonus);
 			CommDKP.ConfigTab2.RaidTimerContainer.Bonus:SetText("|cff00ff00"..totalAwarded.."|r")
 		end
 		totalAwarded = 0;
 	elseif IsInRaid() and CommDKP:CanManage("timer.run") then
-		if core.DB.DKPBonus.GiveRaidEnd then
+		if core.DB.DKPBonus.GiveRaidEnd and not NonDKP() then
 			totalAwarded = totalAwarded + tonumber(core.DB.DKPBonus.CompletionBonus);
 			CommDKP.ConfigTab2.RaidTimerContainer.Bonus:SetText("|cff00ff00"..totalAwarded.."|r")
 		end
@@ -215,7 +222,7 @@ function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCou
 			CommDKP.ConfigTab2.RaidTimerContainer.StartTimer:SetText(L["ENDRAID"])
 			CommDKP.ConfigTab2.RaidTimerContainer.OutputHeader:SetText(L["TIMEELAPSED"]..":")
 			CommDKP.ConfigTab2.RaidTimerContainer.OutputHeader:Show();
-			if core.DB.DKPBonus.GiveRaidStart and not StartAwarded then
+			if core.DB.DKPBonus.GiveRaidStart and not StartAwarded and not NonDKP() then
 				totalAwarded = totalAwarded + tonumber(core.DB.DKPBonus.OnTimeBonus)
 				CommDKP.ConfigTab2.RaidTimerContainer.Bonus:SetText("|cff00ff00"..totalAwarded.."|r")
 			else
@@ -261,12 +268,12 @@ function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCou
 			timer = tonumber(syncTimer);
 			SecondCount = tonumber(syncSecondCount);
 			MinuteCount = tonumber(syncMinuteCount);
-			totalAwarded = tonumber(syncAward) - tonumber(core.DB.DKPBonus.OnTimeBonus);
+			totalAwarded = tonumber(syncAward) - (NonDKP() and 0 or tonumber(core.DB.DKPBonus.OnTimeBonus));
 
 			CommDKP.ConfigTab2.RaidTimerContainer.StartTimer:SetText(L["ENDRAID"])
 			CommDKP.ConfigTab2.RaidTimerContainer.OutputHeader:SetText(L["TIMEELAPSED"]..":")
 			CommDKP.ConfigTab2.RaidTimerContainer.OutputHeader:Show();
-			if core.DB.DKPBonus.GiveRaidStart and not StartAwarded then
+			if core.DB.DKPBonus.GiveRaidStart and not StartAwarded and not NonDKP() then
 				totalAwarded = totalAwarded + tonumber(core.DB.DKPBonus.OnTimeBonus)
 				CommDKP.ConfigTab2.RaidTimerContainer.Bonus:SetText("|cff00ff00"..totalAwarded.."|r")
 			else
@@ -310,7 +317,7 @@ function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCou
 
 		if MinuteCount >= increment and increment > 0 then				-- apply bonus once increment value has been met
 			MinuteCount = 0;
-			totalAwarded = totalAwarded + tonumber(core.DB.DKPBonus.IntervalBonus)
+			if not NonDKP() then totalAwarded = totalAwarded + tonumber(core.DB.DKPBonus.IntervalBonus) end
 			CommDKP.ConfigTab2.RaidTimerContainer.BonusHeader:Show();
 			CommDKP.ConfigTab2.RaidTimerContainer.Bonus:SetText("|cff00ff00"..totalAwarded.."|r");
 

@@ -1,8 +1,15 @@
 # CommunityDKP Forever
 
-CommunityDKP Forever is an in-game DKP addon for **World of Warcraft: Forever**. It keeps track of DKP, runs loot bids, records who got what, and handles raid attendance.
+CommunityDKP Forever is an in-game loot and DKP addon for **World of Warcraft: Forever**. It runs bids, rolls and loot calls, records who got what, and tracks DKP and raid attendance.
 
-Community Teams give you a second way to run DKP for any group you put together yourself, whether it's in a guild or not. Your guild's own raids still run in **Guild Mode**. The two sit side by side on the main window, each with its own roster, points and history.
+It supports **both DKP and Non-DKP looting modes**, six in total:
+
+- **DKP modes (4):** Minimum Bid Values, Static Item Values, Roll Based Bidding and Zero Sum.
+- **Non-DKP modes (2):** **MS > OS +1** and **Loot Council**.
+
+Switching modes never wipes your stored DKP. The Non-DKP modes hide the DKP tabs and controls until you switch back.
+
+Community Teams give you a second way to run it, for any group you put together, in a guild or not. Your guild's own raids still run in **Guild Mode**. The two sit side by side on the main window, each with its own roster, points and history.
 
 ![Roster window](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/roster-window.png)
 
@@ -12,32 +19,39 @@ Community Teams give you a second way to run DKP for any group you put together 
 
 ### Six looting modes
 
-Pick one in **Looting Modes** (`/dkp modes` or `/dkp lootmodes`):
+Pick one in **Looting Modes** (`/dkp modes` or `/dkp lootmodes`). Switching modes keeps your DKP, loot history and +1 counts.
+
+**DKP modes (4)**
 
 | Mode | How it works |
 |---|---|
 | **Minimum Bid Values** | Each item has a minimum bid. Players bid DKP and the officer picks the winner, usually the highest bid. |
 | **Static Item Values** | Every item has a set price. Players say they want it and the officer picks who gets it. |
-| **Roll-Based Bidding** | Players `/random` within a range based on their DKP. Highest roll wins. |
-| **Zero-Sum DKP** | DKP spent on an item goes into a bank and is paid back out to the group, so the total DKP stays the same. |
-| **MS > OS +1** | Main Spec always beats Off Spec. Among Main Spec rollers, the lowest +1 count wins, then the highest roll. |
+| **Roll Based Bidding** | Players `/random` within a range based on their DKP. Highest roll wins. |
+| **Zero Sum** | DKP spent on an item goes into a bank and is paid back out to the group, so the total DKP stays the same. |
+
+**Zero Sum** also has a **Roll** bid method. Players roll against their DKP balance, and the highest roll wins. Only the winner pays the item's flat DKP value into the Zero Sum bank. Losing rolls cost nothing. It works in Guild Mode and in Community Teams.
+
+**Non-DKP modes (2)**
+
+| Mode | How it works |
+|---|---|
+| **MS > OS +1** | Main Spec always beats Off Spec. Among Main Spec rollers, the lowest +1 count wins, then the highest roll. Your DKP stays put. |
 | **Loot Council** | Raiders pick BiS, Major, Minor, Off Spec or Pass. The council votes, and the Master Looter awards the item. No DKP is spent. |
 
-Zero-Sum DKP also has a **Roll** bid method. Players roll against their DKP balance, and the highest roll wins. Only the winner pays the item's flat DKP value into the Zero Sum bank. Losing rolls cost nothing. It works in Guild Mode and in Community Teams.
-
-**MS > OS +1** is for raid-style loot. Each Main Spec win adds an MS +1, and players roll `/roll 100` for MS and `/roll 99` for OS. Each Community Team keeps its own +1 counts. Switching modes never wipes DKP, loot history or +1 counts. Older versions don't show +1 badges, so keep the raid on the same version.
+**MS > OS +1** is for raid-style loot. Each Main Spec win adds an MS +1. Players roll `/roll 100` for MS and `/roll 99` for OS, with or without the addon. Each Community Team and guild keeps its own +1 counts.
 
 **Track separate OS +1** is off by default. Turn it on in Looting Modes to count Off Spec wins as an OS +1 too. While it's off, Off Spec wins are free.
 
-**Under MS > OS +1, the DKP tools step back.** Adjust DKP becomes **Adjust +1** (with Post +1s and Reset +1s), Pricing becomes **Disenchants** (no DKP column), DKP History hides, and the DKP award and cost cards in Options hide. DKP chat commands and boss kill awards pause. Your DKP stays put, and switching back brings everything back.
+**Under MS > OS +1, the DKP tools step back.** Adjust DKP becomes **Adjust +1**, with Post +1s and Reset +1s. Pricing becomes **Disenchants**, with no DKP column. DKP History hides, and the DKP award and cost cards in Options hide. DKP chat commands and boss kill awards pause. Your DKP stays put, and switching back brings everything back.
 
-**Loot Council** is for gear-based loot. Raiders pick BiS, Major, Minor, Off Spec or Pass, and the council votes. Your equipped items for that slot go with your pick, so the council can compare them. Officers promote council members in Team Information or from the roster right-click menu. Players without the addon can whisper `!lc` with their pick and a short note. An optional tiebreak roll is off by default. No DKP is spent, your DKP stays put, and the Roster's DKP column hides while Loot Council is on.
+**Loot Council** is for gear-based loot. Raiders pick BiS, Major, Minor, Off Spec or Pass. Your equipped items for that slot go with your pick, so the council can compare them. Council members vote in **Council Voting**. Officers add council members in Team Information or from the roster right-click menu. Players without the addon can whisper `!lc` with their pick and a short note, such as `!lc bis`. An optional tiebreak roll is off by default. It can be **Auto roll** or **Players /roll**. Each candidate's loot count for the last 30 days shows, so the council can see who has had loot lately. The DKP column on the roster hides while Loot Council is on, and Loot History shows the award reason.
 
 **Main Spec / Off Spec bidding** works in every looting mode. Bidders choose MS or OS with each bid, and MS always outranks OS. By whisper, `!bid os 50` works too. Turn it off under Looting Modes if you don't want it.
 
 ### Loot Drops window
 
-When a boss drops loot, the Loot Drops window opens by itself. This only happens when your group is on Master Loot and you are the Master Looter. A 5-man on Group Loot won't open it. Officers can still start bids with `/dkp bid` or **Alt+Shift** on an item.
+When a boss drops loot, the Loot Drops window opens by itself. This only happens when your group is on Master Loot and you are the Master Looter. A 5-man on Group Loot won't open it. Officers can still start bids with `/dkp bid` or **Alt+Shift** on an item. `/dkp bid` opens the window that fits your current looting mode.
 
 1. The items show up as links, under your Guild or Community Team theme, with the Master Looter at the bottom.
 2. An officer clicks **Open Bidding** on an item to start bids, or **Skip** to pass on it. **DE** sends it to disenchant without starting a bid.
@@ -81,6 +95,8 @@ Each player chooses whether team message updates print to their chat when they l
 
 The Raiding Schedule has up to 3 weekly raid slots. Each used slot has a day, a start time, a length and an optional label, and the schedule has one optional note. Times are in server time. The Length box takes whole or decimal hours, so `3`, `3:30` and `3.5` all work. When you leave the box, `3.5` is rewritten as `3:30`. `Tab` and `Shift+Tab` move between the fields, and picking a day from the dropdown moves the cursor into Start.
 
+The [Team Overview and Raiding Schedules](https://github.com/Vapok/CommunityDKPForever/wiki/Team-Overview-and-Raiding-Schedules) page has the details.
+
 ### WoW Calendar raid markers
 
 Raid teams with a schedule show on the WoW Calendar. Guild raid teams appear in gold, and Community Teams use the team's accent colour. The markers sit above the holiday artwork, and hovering a day lists its raids with their times.
@@ -95,6 +111,8 @@ Under **Options**, the **WoW Calendar** section turns the raid markers on or off
 
 Right-click the minimap button for **Open DKP Window**, **General Options**, **Looting Modes**, **Loot Drops**, and **Pending Invites** (only when you have invites waiting). **Loot Drops** is greyed out until a boss has dropped something.
 
+Closed a bidding or council window? The menu lists the **Bid or Roll Window**, **Auction Window**, **Loot Response** and **Council Voting**, so you can bring it back. Officers in Zero Sum mode also get **Zero Sum Bank**, which opens the bank on its own, even when nothing is up for bid. In Loot Council or MS > OS +1 with nothing to bid on, `/dkp bid` says **Nothing to bid on.**
+
 ### Looting Modes
 
 Looting Modes holds the rules for how loot is handled. The strip at the top shows what's active, and a marker when you have unsaved changes. Officers change rules, then click **Save** to send them out, or **Discard** to drop the edits. In Guild Mode, officer changes and DKP history also catch up between online guildmates, so a late login still gets up to date.
@@ -104,6 +122,7 @@ Looting Modes holds the rules for how loot is handled. The strip at the top show
 | Command | What it does |
 |---|---|
 | `/dkp` | Opens the main window. |
+| `/dkp bid` | Opens the bidding window for your current looting mode. |
 | `/dkp loot` (or `/dkp lootdrops`) | Opens the Loot Drops window with your last boss's drops. |
 | `/dkp modes` (or `/dkp lootmodes`) | Opens Looting Modes. |
 
@@ -111,18 +130,18 @@ The wiki's Commands and FAQ page lists the rest.
 
 ### The main window (`/dkp`)
 
-The DKP roster is on the left. The tabs down the right-hand side change what shows in the right panel.
+The **Team Roster** is on the left. The tabs down the right-hand side change what shows in the right panel.
 
 | Tab | What it's for |
 |---|---|
 | **Team Overview** | The team's message of the day, Raiding Schedule and officers. In Community Teams, Team Leaders and Co-Leaders see **Manage Team** here instead, where they edit those items. In Guild Mode, it shows the Raid Team picked in its dropdown. |
-| **Roster** | Search the DKP table and filter it by class, group, online status or raid membership. A class distribution graph sits underneath. |
-| **Adjust DKP** | Boss kill bonuses, the Raid Timer, manual adjustments, weekly decay and Zero Sum payouts. |
-| **Manage** | Add and remove players, set up raid teams, and set the officer whitelist. |
+| **Filters** | Search the roster and filter it by class, group, online status or raid membership. A class distribution graph sits underneath. |
+| **Adjust DKP** | Boss kill bonuses, the Raid Timer, manual adjustments, weekly decay and Zero Sum payouts. Under MS > OS +1 this becomes **Adjust +1**. |
+| **Manage Team Roster** | Add and remove players, set up raid teams, and set the officer whitelist. |
 | **Options** | Default bonus amounts, minimum and maximum bids, bid timer, window scale and accent colors. Badges show which settings are shared with your Guild or Team and which only affect you. The WoW Calendar section sits here too. |
 | **Loot History** | Every item handed out, who got it, what it cost, and which boss and zone it came from. |
-| **DKP History** | Every DKP award, adjustment and decay. |
-| **Item Prices** | Item prices (minimum bid or fixed cost) and how many times each item has been disenchanted. |
+| **DKP History** | Every DKP award, adjustment and decay. Hidden under MS > OS +1. |
+| **Item Prices** | Item prices (minimum bid or fixed cost) and how many times each item has been disenchanted. Under MS > OS +1 this becomes **Disenchants**. |
 
 | Adjust DKP | Manage |
 |---|---|
@@ -150,9 +169,9 @@ The GitHub Wiki has step-by-step guides, bidding and roster how-tos, and a comma
 - [Getting Started: Community Team Leaders](https://github.com/Vapok/CommunityDKPForever/wiki/Getting-Started-Community-Team-Leaders): Creating your own team, sharing the Team Code, and running your first raid.
 - [Getting Started: Raiders](https://github.com/Vapok/CommunityDKPForever/wiki/Getting-Started-Raiders): Checking your points and bidding, whether you're a guild regular or a PUG.
 
-### DKP Modes and Bidding
+### Looting Modes and Bidding
 
-- [DKP Modes Explained](https://github.com/Vapok/CommunityDKPForever/wiki/DKP-Modes-Explained): The DKP modes, how each one prices items, and how Zero Sum payouts work.
+- [Looting Modes Explained](https://github.com/Vapok/CommunityDKPForever/wiki/DKP-Modes-Explained): All six looting modes, the four DKP modes and the two Non-DKP modes (MS > OS +1 and Loot Council).
 - [Bidding and Loot](https://github.com/Vapok/CommunityDKPForever/wiki/Bidding-and-Loot): Running bids, using the bidding windows, and awarding items.
 
 ### Guild Mode
@@ -165,6 +184,10 @@ The GitHub Wiki has step-by-step guides, bidding and roster how-tos, and a comma
 - [Community Teams Management](https://github.com/Vapok/CommunityDKPForever/wiki/Community-Teams-Management): Team roles, Team Codes, transferring leadership, and closing a team down.
 - [Community Teams Roster and Raids](https://github.com/Vapok/CommunityDKPForever/wiki/Community-Teams-Roster-and-Raids): Building a team's roster, using standby, and running raids.
 - [Community Teams Syncing](https://github.com/Vapok/CommunityDKPForever/wiki/Community-Teams-Syncing): How team data stays up to date, what the sync indicator means, and reviewing held changes.
+
+### Team Overview and Calendar
+
+- [Team Overview and Raiding Schedules](https://github.com/Vapok/CommunityDKPForever/wiki/Team-Overview-and-Raiding-Schedules): Team messages, the weekly Raiding Schedule, and the WoW Calendar markers.
 
 ### Reference
 

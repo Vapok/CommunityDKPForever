@@ -390,7 +390,7 @@ if GetLocale() == "ruRU" then
     LOOTHISTUPDATEPROG = "Выполняется обновление истории лута",
     MAINGUISIZE = "Размер окна",
     MANAGE = "Управление",
-    MANAGEDKPROSTER = "Manage DKP Roster", --TODO
+    MANAGEDKPROSTER = "Manage Team Roster", --TODO
     MANAGECORELIST = "Управление списком основных рейдеров",
     MANAGEDKP = "Управление списками DKP",
     MANAGELISTS = "Управление списками",

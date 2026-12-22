@@ -381,7 +381,7 @@ if GetLocale() == "zhTW" then
     LOOTHISTUPDATEPROG = "戰利品歷史記錄更新中",
     MAINGUISIZE = "主GUI大小",
     MANAGE = "管理",
-    MANAGEDKPROSTER = "Manage DKP Roster", --TODO
+    MANAGEDKPROSTER = "Manage Team Roster", --TODO
     MANAGECORELIST = "管理核心攻略列表",
     MANAGEDKP = "管理 DKP 清單",
     MANAGELISTS = "管理清單",

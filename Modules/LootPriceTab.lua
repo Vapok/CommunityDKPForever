@@ -45,6 +45,29 @@ local function CreateRow(parent, id) -- Create 3 buttons for each row in the lis
 	return f
 end
 
+-- AD-85 §7: MS > OS +1 view. Pure view: core.PriceTable / CommDKP_MinBids are never modified.
+local function IsP1()
+	return CommDKP.RollRules and CommDKP.RollRules.IsPlusOne and core.DB and core.DB.modes
+		and CommDKP.RollRules.IsPlusOne(core.DB.modes) and true or false
+end
+
+local PV = { src = nil, p1 = nil, rows = nil }		-- session-only view cache (rebuilt by PriceView_Build)
+local function PriceView_Build()
+	local src, p1 = core.PriceTable, IsP1()
+	if type(src) ~= "table" then src = {} end
+	if not p1 then PV.src, PV.p1, PV.rows = src, false, src; return src end
+	local out = {}
+	for i = 1, #src do
+		if (tonumber(src[i].disenchants or 0) or 0) > 0 then out[#out + 1] = src[i] end
+	end
+	PV.src, PV.p1, PV.rows = src, true, out
+	return out
+end
+local function PriceView()
+	if PV.src ~= core.PriceTable or PV.p1 ~= IsP1() or not PV.rows then return PriceView_Build() end
+	return PV.rows
+end
+
 -- AD-25.2.2 (CDKP-016b): the one Pricing-list sort. Column/direction from core.PriceSort (nil = login default A->Z);
 -- never reads core.currentSort (Roster-owned, F1). Total order (F7): primary key -> item A->Z (nil last) -> itemID.
 function CommDKP:SortPriceTable()
@@ -53,6 +76,7 @@ function CommDKP:SortPriceTable()
 	local id, ascend = "item", true
 	if type(s) == "table" and (s.id == "item" or s.id == "minbid" or s.id == "disenchants") then
 		id, ascend = s.id, (s.ascend and true or false)
+		if id == "minbid" and IsP1() then id = "item" end	-- AD-85 §7: no price column in +1; core.PriceSort untouched
 	end
 	-- AD-62 §9.3: precompute numeric keys once on large tables (no new file-local upvalues, R-11).
 	local pt, num = core.PriceTable, nil
@@ -91,7 +115,7 @@ function CommDKP:PriceTable_Redraw(resetScroll)
 		if FauxScrollFrame_GetOffset then rows = tonumber(FauxScrollFrame_GetOffset(pt)) or 0
 		else rows = tonumber(pt.offset) or 0 end
 	end
-	local maxRows = #core.PriceTable - (core.PriceNumRows or 0)
+	local maxRows = #PriceView_Build() - (core.PriceNumRows or 0)
 	if maxRows < 0 then maxRows = 0 end
 	rows = math.floor(rows)
 	if rows > maxRows then rows = maxRows end
@@ -162,13 +186,19 @@ function CommDKP:ProcessDisenchant(loot)
 		CommDKP:SendChat("No bids for ".." "..itemLink.." and will be disenchanted. This will be disenchant number "..updatedDisenchants, "RAID_WARNING")
 	end
 
+	local p1 = IsP1()
 	if existing == nil then
-		minBids[itemKey] = { item = itemName, minbid = minbid, link = itemLink, icon = itemIcon,
-			disenchants = updatedDisenchants, lastbid = lastbid or 0, itemID = itemKey }
+		minBids[itemKey] = { item = itemName, minbid = p1 and CommDKP:GetMinBid(itemLink) or minbid, link = itemLink, icon = itemIcon,
+			disenchants = updatedDisenchants, lastbid = p1 and 0 or (lastbid or 0), itemID = itemKey }
 		core.BiddingWindow.CustomMinBid:SetShown(true)	-- legacy, new-entry only, all modes
 		core.BiddingWindow.CustomMinBid:SetChecked(core.DB.defaults.CustomMinBid)
 	else
-		if staticStyle then existing.lastbid = lastbid else existing.minbid = minbid end
+		if not p1 then	-- AD-85 Δ13: in +1 only bump the count; never overwrite minbid / lastbid
+			if staticStyle then existing.lastbid = lastbid else existing.minbid = minbid end
+		else
+			if existing.minbid == nil then existing.minbid = CommDKP:GetMinBid(itemLink) end
+			if existing.lastbid == nil then existing.lastbid = 0 end
+		end
 		existing.disenchants = updatedDisenchants
 		existing.item   = existing.item   or itemName	-- D4 fix: never nil
 		existing.link   = existing.link   or itemLink
@@ -189,7 +219,9 @@ function CommDKP:PriceTable_Update(scrollOffset)
 	if not (pt and pt.Rows and pt.Rows[1]) or type(core.PriceTable) ~= "table" then return end
 	scrollOffset = tonumber(scrollOffset) or 0
 
-	local numOptions = #core.PriceTable
+	local data = PriceView()
+	local p1 = PV.p1
+	local numOptions = #data
 	local numOfRows = core.PriceNumRows;
 	local index, row
 	local offset = CommDKP_round(scrollOffset / core.TableRowHeight, 0)
@@ -201,22 +233,20 @@ function CommDKP:PriceTable_Update(scrollOffset)
 	for i=1, numOfRows do     -- show rows if they have values
 		row = CommDKP.ConfigTab7.PriceTable.Rows[i]
 		index = tonumber(offset) + i;
-		if core.PriceTable[index] then
+		if data[index] then
 			row:Show()
 			row.index = index
-			local curItemName = core.PriceTable[index].item;
-			local curItemPrice = core.PriceTable[index].minbid;
+			local curItemName = data[index].item;
+			local curItemPrice = data[index].minbid;
 
 			local curDisenchants = 0;
 
-			if core.PriceTable[index]["disenchants"] ~= nil then
-				curDisenchants = core.PriceTable[index].disenchants;
-			else
-				core.PriceTable[index]["disenchants"] = curDisenchants;
+			if data[index]["disenchants"] ~= nil then	-- AD-85 Δ14: render 0, never write it back
+				curDisenchants = data[index].disenchants;
 			end
 
-			if core.PriceTable[index]["link"] ~= nil then
-				curItemName = core.PriceTable[index].link;
+			if data[index]["link"] ~= nil then
+				curItemName = data[index].link;
 				CommDKP.ConfigTab7.PriceTable.Rows[i]:SetScript("OnEnter", function(self)
 					GameTooltip:SetOwner(self:GetParent(), "ANCHOR_BOTTOMRIGHT", 0, 500);
 					GameTooltip:SetHyperlink(curItemName)
@@ -233,6 +263,7 @@ function CommDKP:PriceTable_Update(scrollOffset)
 			row.PriceInfo[1].rowCounter:SetText(index)
 		
 			row.PriceInfo[2]:SetText(curItemPrice)
+			row.PriceInfo[2]:SetShown(not p1)
 			
 			row.PriceInfo[3]:SetText(curDisenchants)
 		else
@@ -240,7 +271,11 @@ function CommDKP:PriceTable_Update(scrollOffset)
 		end
 	end
 
-	if #core.PriceTable == 0 then  		-- Displays "No Entries Returned" if the result of filter combinations yields an empty table
+	local empty = pt.EmptyNote
+	if empty then empty:SetShown(p1 and #data == 0) end
+	if p1 and #data == 0 then return FauxScrollFrame_Update(pt, 0, numOfRows, core.TableRowHeight, nil, nil, nil, nil, nil, nil, true) end
+
+	if #data == 0 then  		-- Displays "No Entries Returned" if the result of filter combinations yields an empty table
 		--CommDKP_RestoreFilterOptions()
 		CommDKP.ConfigTab7.PriceTable.Rows[1].PriceInfo[1].rowCounter:SetText("")
 		CommDKP.ConfigTab7.PriceTable.Rows[1].PriceInfo[1]:SetText("")
@@ -289,17 +324,21 @@ function CommDKP:PriceListSort(id, reset)        -- passing a non-"Clear" reset 
 	CommDKP:PriceTable_Redraw(true)			-- C-25.4: top of list, bar/rail follow
 end
 
--- AD-84 §9.10 / Δ-81.10: one caption line while MS > OS +1 is on. Prices stay untouched; tab stays visible.
+-- AD-85 §7: card title / caption / header follow the mode (DKP keeps PRICETITLE / PRICEDESC, Δ12).
 function CommDKP:PriceTab_UpdateNote()
 	local tab = CommDKP.ConfigTab7
-	local d = tab and tab.description
-	if not d then return end
-	local on = CommDKP.RollRules and core.DB and CommDKP.RollRules.IsPlusOne(core.DB.modes)
-	local txt = (on and (L["PLUS1_PRICES_UNUSED"] or "")) or L["PRICEDESC"]
-	if d.cdkpNoteText ~= txt then
-		d.cdkpNoteText = txt
-		d:SetText(txt)
+	if not tab then return end
+	local on = IsP1()
+	local d, card = tab.description, tab.PriceCard
+	local txt = on and L["DISENCHANTS_DESC"] or L["PRICEDESC"]
+	if d and d.cdkpNoteText ~= txt then d.cdkpNoteText = txt; d:SetText(txt) end
+	local title = on and L["DISENCHANTS_TAB"] or L["PRICETITLE"]
+	if card and card.cdkpTitleText ~= title then
+		card.cdkpTitleText = title
+		if card.SetTitle then card:SetTitle(title) end
 	end
+	local b = core.PriceSortButtons and core.PriceSortButtons.minbid
+	if b then b:SetShown(not on) end
 end
 
 function CommDKP:PriceTab_Create()
@@ -380,10 +419,19 @@ function CommDKP:PriceTab_Create()
 	PriceSortButtons.minbid.t:SetPoint("CENTER", PriceSortButtons.minbid, "CENTER", 0, 0);
 	core.PriceSortButtons = PriceSortButtons;
 
+	local empty = W.CreateText(body, "body", L["DISENCHANTS_NONE"] or "", "CENTER", "textMuted")
+	empty:SetPoint("CENTER", CommDKP.ConfigTab7.PriceTable, "TOP", 0, -60)
+	if empty.SetFontObject and _G.GameFontHighlightSmall then empty:SetFontObject("GameFontDisable") end	-- muted; italic where the font ramp offers it
+	empty:Hide()
+	CommDKP.ConfigTab7.PriceTable.EmptyNote = empty
+
 	CommDKP:RefreshPriceTable(true)	-- AD-25 (S9)
 	CommDKP:PriceTab_UpdateNote()
 	if not CommDKP.ConfigTab7.cdkpNoteHook and CommDKP.ConfigTab7.HookScript then
 		CommDKP.ConfigTab7.cdkpNoteHook = true
-		CommDKP.ConfigTab7:HookScript("OnShow", function() CommDKP:PriceTab_UpdateNote() end)
+		CommDKP.ConfigTab7:HookScript("OnShow", function() CommDKP:PriceTab_UpdateNote(); CommDKP:PriceTable_Redraw() end)
+	end
+	if CommDKP.PlusOneView and CommDKP.PlusOneView.Register then
+		CommDKP.PlusOneView:Register("price", function() CommDKP:PriceTab_UpdateNote(); CommDKP:PriceTable_Redraw(true) end)
 	end
 end

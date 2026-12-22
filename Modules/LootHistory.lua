@@ -239,6 +239,8 @@ local function DeleteLootHistoryEntry(index)
 	CommDKP:LootHistory_Update(L["NOFILTER"]);
 end
 
+local P1On                                                 -- AD-84: forward declaration (defined with the tooltip helpers)
+
 local function CommDKPDeleteMenu(index)
 	local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), index, "index")
 	local search2 = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_DKPTable, true), CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["player"])
@@ -253,6 +255,10 @@ local function CommDKPDeleteMenu(index)
 	local entry = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]    -- AD-40 §7.5: described as clicked
 	local describe = ("delete the loot history entry %s won by %s"):format(tostring(entry.loot), tostring(entry.player))
 
+	if P1On() then                                            -- AD-85 §8 / Δ11: no DKP / refund wording
+		local pl = entry.player or ""
+		deleteString = (L["LOOT_DEL_P1"] or "Delete this entry?\n\n%s won %s."):format(search2 and ("|c"..c.hex..pl.."|r") or pl, tostring(entry.loot))
+	end
 	if entry.p1c == 1 then deleteString = deleteString.."\n\n"..(L["PLUS1_DEL_REVERSE"] or "This also removes the +1 it gave.") end
 	StaticPopupDialogs["DELETE_LOOT_ENTRY"] = {
 	  text = CommDKP:NameTeamInConfirm(deleteString, nil, true),   -- AD-42 §7.2: names a Community Team
@@ -276,7 +282,7 @@ end
 local function RightClickLootMenu(self, index)  -- called by right click function on ~201 row:SetScript
 	local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), index, "index")
 	menu = {
-		{ text = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["loot"].." "..L["FOR"].." "..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["cost"].." "..L["DKP"], isTitle = true},
+		{ text = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["loot"]..(P1On() and "" or (" "..L["FOR"].." "..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["cost"].." "..L["DKP"])), isTitle = true},
 		{ text = "Delete Entry", func = function()
 			CommDKPDeleteMenu(index)
 		end },
@@ -606,7 +612,6 @@ end
 
 -- AD-19.2 (f) data parity: the shipped :439-464 predicates, verbatim, as one pure builder.
 -- `category` is the dropdown category the shipped code read from curDropDownMenuFilterCategory.
-local P1On                                                 -- AD-84: forward declaration (defined with the tooltip helpers)
 local function ZoneBossMatch(e, zone, boss)                -- BR-15.3.3: exact, on the row entry's own stored strings
 	if not zone then return true end
 	if e.zone ~= zone then return false end
@@ -827,7 +832,10 @@ local function Row_OnEnter(self)
 
 	-- AD-74 §2.4: tolerant reader, local `dkp = {...}` or wire-form `dkplist = {...}`
 	local dkpList = (type(entry.dkp) == "table" and entry.dkp) or (type(entry.dkplist) == "table" and entry.dkplist) or nil
-	if entry.bids or dkpList or entry.rolls then  		-- displays bids/rolls/dkp values if "Log Bids" checked in modes
+	local p1 = P1On()                                            -- AD-85 §8: no bids / DKP values in +1
+	local bids = (not p1) and entry.bids or nil
+	if p1 then dkpList = nil end
+	if bids or dkpList or entry.rolls then  		-- displays bids/rolls/dkp values if "Log Bids" checked in modes
 		local path;
 
 		tooltip:AddLine(" ")
@@ -846,9 +854,9 @@ local function Row_OnEnter(self)
 				return inner(a, b)
 			end)
 		end
-		if entry.bids then
+		if bids then
 			tooltip:AddLine(L["BIDS"]..":", 0.25, 0.75, 0.90)
-			path = CopyOf(entry.bids)
+			path = CopyOf(bids)
 			TieredSort(path, function(a, b)
 				return a["bid"] > b["bid"]
 			end)
@@ -895,7 +903,7 @@ local function Row_OnEnter(self)
 					tooltip:AddLine(L["ALSOWONBY"]..":", 0.25, 0.75, 0.90, 1, true);
 					history = 1;
 				end
-				tooltip:AddDoubleLine("|c"..col.hex..e.player.."|r |cffffffff("..date("%m/%d/%y", e.date)..")|r", "|cffff0000"..-e.cost.." "..L["DKP"].."|r", 1.0, 0, 0)
+				tooltip:AddDoubleLine("|c"..col.hex..e.player.."|r |cffffffff("..date("%m/%d/%y", e.date)..")|r", p1 and "" or ("|cffff0000"..-e.cost.." "..L["DKP"].."|r"), 1.0, 0, 0)
 			end
 		end
 	end
@@ -945,7 +953,7 @@ local function Row_OnMouseDown(self, button)
 		elseif IsAltKeyDown() then
 			local _, _, date1, date2, date3 = SplitDate(DisplayDate(entry))
 			ChatFrame1EditBox:Show();
-			ChatFrame1EditBox:SetText(ChatFrame1EditBox:GetText()..entry["player"].." "..L["WON"].." "..itemToLink.." "..L["OFF"].." "..entry["boss"].." "..L["IN"].." "..entry["zone"].." ("..date2.."/"..date3.."/"..date1..") "..L["FOR"].." "..-entry["cost"].." "..L["DKP"])
+			ChatFrame1EditBox:SetText(ChatFrame1EditBox:GetText()..entry["player"].." "..L["WON"].." "..itemToLink.." "..L["OFF"].." "..entry["boss"].." "..L["IN"].." "..entry["zone"].." ("..date2.."/"..date3.."/"..date1..")"..(P1On() and "" or (" "..L["FOR"].." "..-entry["cost"].." "..L["DKP"])))
 			ChatFrame1EditBox:SetFocus();
 		end
 	end
@@ -1300,6 +1308,15 @@ function CommDKP:LootHistory_Update(filter)				-- if "filter" is included in cal
 	if not BuildLootLogTable(tab) then return end
 	ApplyLootColumns(tab, LootMsOs(), P1On())                  -- AD-73 §10.5: before painting; no-op unless the toggle flipped
 	Refresh()
+end
+
+-- AD-85 §8: repaint when the +1 view flips (Refresh is cheap and only runs while the tab is shown).
+CommDKP.PlusOneView = CommDKP.PlusOneView or { appliers = {} }
+if CommDKP.PlusOneView.Register then
+	CommDKP.PlusOneView:Register("loothistory", function()
+		local tab = CommDKP.ConfigTab5
+		if tab and tab.IsShown and tab:IsShown() then CommDKP:LootHistory_Update(activeFilter) end
+	end)
 end
 
 -- AD-61 §10 test seams (session-only).

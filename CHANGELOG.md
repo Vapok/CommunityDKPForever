@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Players without the addon can whisper `!lc` with their pick and a short note.
   - An optional tiebreak roll is available, either `Auto roll` or `Players /roll`. It's off by default.
   - The item owner can Roll, Re-roll or Clear a vote.
+  - Each candidate's loot count for the last 30 days shows, so the council can see who has had loot lately.
   - Loot History shows the award reason. The Disenchants tab counts disenchant awards, and the Roster's DKP column hides.
 - **MS > OS +1 looting mode.** Main Spec always beats Off Spec. Among Main Spec rollers, the lowest +1 wins, then the highest roll. Each Main Spec win adds a +1.
   - Players without the addon roll `/roll 100` for MS and `/roll 99` for OS.

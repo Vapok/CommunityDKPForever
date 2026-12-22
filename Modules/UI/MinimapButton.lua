@@ -71,6 +71,8 @@ function CommDKP:BuildMinimapMenuModel()
 		{ id = "modes", disabled = not canModes, tip = (not canModes) and Loc("LOOTRULES_OFFICERS_ONLY", "Officers manage looting rules") or nil },
 		{ id = "lootdrops", disabled = nLoot == 0, tip = (nLoot == 0) and Loc("MENU_LOOTDROPS_NONE", "No loot drops yet") or nil },
 	}
+	local BR = CommDKP.BidRouter                  -- AD-87 §5: reopen rows; routing stays in BidRouter
+	if BR then for _, row in ipairs(BR:Rows()) do m[#m + 1] = row end end
 	local n = Waiting()
 	if n > 0 then m[#m + 1] = { id = "invites", count = n } end
 	return m
@@ -96,6 +98,8 @@ function CommDKP:RunMinimapMenuAction(id, anchor)
 	elseif id == "invites" then
 		local T =CommDKP.PRM and CommDKP.PRM.Toasts
 		if T and T.OpenTray then T:OpenTray(anchor) end
+	elseif CommDKP.BidRouter then
+		CommDKP.BidRouter:RunRow(id)
 	end
 end
 
@@ -120,6 +124,8 @@ local function MenuInit(dd, level)
 				tooltipOnButton = row.tip ~= nil, func = act("lootdrops") })
 		elseif row.id == "invites" then
 			add({ text = Loc("MENU_INVITES", "Pending Invites (%d)"):format(row.count), colorCode = "|cffF0A23B", func = act("invites") })
+		elseif row.text then
+			add({ text = row.text, func = act(row.id) })
 		end
 	end
 end

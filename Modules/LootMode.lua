@@ -85,6 +85,10 @@ function LM:Describe(dctx)
 			full = L("MODE_MSPLUS1")
 			compact = full
 			family = "plus1"
+		elseif mode == "Loot Council" then
+			full = core.L and core.L.MODE_LOOTCOUNCIL or "Loot Council"
+			compact = full
+			family = "lc"
 		elseif RR.IsZeroSumRoll(m) then
 			full = L("ZEROSUMHEAD") .. SEP .. L("ROLL") .. SEP .. (m.RollMode or "Default")
 			compact = full
@@ -117,6 +121,21 @@ function LM:Describe(dctx)
 	out.desc = L("LOOTSTRIP_TT_DESC")
 
 	local f = out.facts
+	if family == "lc" then
+		-- AD-86 §2.4: no DKP facts in this mode.
+		out.desc = nil
+		local t = core.L or {}
+		local tie = t.LOOTSTRIP_OFF or "Off"
+		if RR.LCTiebreak(m) then
+			tie = RR.LCTiebreakMethod(m) == "player" and (t.LC_TB_PLAYER or "Players /roll") or (t.LC_TB_AUTO or "Auto roll")
+		end
+		f[#f + 1] = t.LC_DESC1 or "Council votes. Master Looter awards."
+		f[#f + 1] = (t.LC_TIP_STRIP or "Tiebreak roll: %s"):format(tie)
+		if type(dctx.teamName) == "string" and dctx.teamName ~= "" then
+			f[#f + 1] = (t.PLUS1_TEAMSTRIP_TEAM or "Team: %s"):format(dctx.teamName)   -- not the +1 tooltip line
+		end
+		return out
+	end
 	if family == "plus1" then
 		-- AD-84 §9.2: no cost / max-bid / sub-zero facts in this mode.
 		out.desc = nil

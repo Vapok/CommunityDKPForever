@@ -216,9 +216,10 @@ local function PaintInstance(inst, f, mode, geom, stale, waiting)
 	local canEdit = CommDKP:CanManage("settings.edit") == true
 	stale = stale == true
 
-	-- CDKP-081 (O-81.9): Guild Mode + MS > OS +1 appends " · <Team>" at tiers 1-2 (counts are per team). Teams: none.
+	-- CDKP-081 (O-81.9) / AD-86: Guild Mode + MS > OS +1 or Loot Council appends " · <Team>" at tiers 1-2 (data is per team). Teams: none.
 	local teamName
-	if mode ~= "team" and modes and modes.mode == "MS > OS +1" and CommDKP.GetTeamName and CommDKP.GetCurrentTeamIndex then
+	if mode ~= "team" and modes
+		and (modes.mode == "MS > OS +1" or modes.mode == "Loot Council") and CommDKP.GetTeamName and CommDKP.GetCurrentTeamIndex then
 		local ok, v = pcall(function() return CommDKP:GetTeamName(CommDKP:GetCurrentTeamIndex()) end)
 		if ok and type(v) == "string" and v ~= "" then teamName = W.StripEscapes and W.StripEscapes(v) or v end
 	end

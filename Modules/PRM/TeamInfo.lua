@@ -29,6 +29,7 @@ TeamInfo.C = {
 	MAX_SLOTS = 3,
 	DUR_MIN = 15, DUR_MAX = 720,
 	NAME_MAX = 64,
+	LC_MAX = 64,                                   -- AD-86 §3.1: council records per team (on + off)
 }
 local C = TeamInfo.C
 
@@ -216,6 +217,19 @@ function TeamInfo.CheckPayload(x)
 end
 
 ------------------------------------------------
+-- AD-86 §3.1: LCMEMBER payload. nil = ok.
+------------------------------------------------
+function TeamInfo.CheckLC(x)
+	if type(x) ~= "table" then return "lc" end
+	for k in pairs(x) do
+		if k ~= "n" and k ~= "on" then return "lc_keys" end
+	end
+	if IsSecret(x.on) or type(x.on) ~= "boolean" then return "lc" end
+	if not IsCleanText(x.n, C.NAME_MAX, C.NAME_MAX, false) then return "lc_name" end
+	return nil
+end
+
+------------------------------------------------
 -- AD-76 §2.6: compaction base info
 ------------------------------------------------
 local function ValidStamp(t)
@@ -226,7 +240,17 @@ end
 function TeamInfo.ValidBaseInfo(info)
 	if type(info) ~= "table" then return false end
 	for k in pairs(info) do
-		if k ~= "motd" and k ~= "sched" then return false end
+		if k ~= "motd" and k ~= "sched" and k ~= "lc" then return false end
+	end
+	local lc = info.lc
+	if lc ~= nil then
+		if type(lc) ~= "table" then return false end
+		local count = 0
+		for name, rec in pairs(lc) do
+			count = count + 1
+			if count > C.LC_MAX or not IsCleanText(name, C.NAME_MAX, C.NAME_MAX, false) then return false end
+			if type(rec) ~= "table" or type(rec.on) ~= "boolean" or not ValidStamp(rec) then return false end
+		end
 	end
 	local m = info.motd
 	if m ~= nil then
@@ -257,11 +281,46 @@ function TeamInfo.CopyInfo(info)
 		end
 		out.sched = { slots = slots, note = s.note, a = s.a, ts = s.ts, L = s.L, s = s.s }
 	end
+	if type(info.lc) == "table" then
+		local lc = {}
+		for name, r in pairs(info.lc) do
+			lc[name] = { on = r.on, a = r.a, ts = r.ts, L = r.L, s = r.s }
+		end
+		out.lc = lc
+	end
 	return out
 end
 
 function TeamInfo.Get(team)
 	return team and team.mat and team.mat.info or EMPTY
+end
+
+------------------------------------------------
+-- AD-86 §3.1: Loot Council reads
+------------------------------------------------
+TeamInfo.lcRev = 0                                             -- bumped by Ops on every folded LCMEMBER
+local councilCache = setmetatable({}, { __mode = "k" })        -- [mat.info] = { rev, list }
+
+-- Sorted promoted names (on == true). The list is cached and shared: callers must not modify it.
+function TeamInfo.CouncilList(team)
+	local info = TeamInfo.Get(team)
+	local hit = councilCache[info]
+	if hit and hit.rev == TeamInfo.lcRev then return hit.list end
+	local list = {}
+	for name, rec in pairs(info.lc or EMPTY) do
+		if rec.on then list[#list + 1] = name end
+	end
+	sort(list)
+	councilCache[info] = { rev = TeamInfo.lcRev, list = list }
+	return list
+end
+TeamInfo.Council = TeamInfo.CouncilList                        -- the AD-86 §3.1 name
+
+function TeamInfo.IsPromoted(team, name)
+	local n = PRM.Store.CanonicalName(name)
+	local lc = TeamInfo.Get(team).lc
+	local rec = n and lc and lc[n]
+	return rec ~= nil and rec.on == true
 end
 
 -- Resolved at call time: Hash loads before this file, but the lookup keeps the pure helpers independent of load order.
@@ -489,6 +548,50 @@ function TeamInfo:Save(teamId, fields, done)
 		if fields.motd ~= nil then TeamInfo:MarkSeen(teamId, fields.motd) end   -- before Send: no echo print (D-6)
 		for _, op in ipairs(ops) do PRM.Wire:Send(teamId, "OP", op) end
 		return done(true)
+	end)
+	return ran
+end
+
+------------------------------------------------
+-- AD-86 §3.1: Loot Council authoring
+------------------------------------------------
+-- "lc_full" or nil. Records (on + off) are capped for new names; promoted members are capped for re-promotion.
+local function CouncilFull(team, name, on)
+	local lc = TeamInfo.Get(team).lc or EMPTY
+	local rec = lc[name]
+	if rec and (rec.on or not on) then return nil end
+	local records, promoted = 0, 0
+	for _, r in pairs(lc) do
+		records = records + 1
+		if r.on then promoted = promoted + 1 end
+	end
+	if (not rec and records >= C.LC_MAX) or (on and promoted >= C.LC_MAX) then return "lc_full" end
+	return nil
+end
+
+-- done(ok, why) is called exactly once. why: "lc" | "readonly" | "notready" | "role" | "roster" | "lc_full" |
+-- "no_team" | "busy" | an append refusal. Returns true when it ran now, false when queued behind a rebuild.
+function TeamInfo:SetCouncil(teamId, name, on, done)
+	done = done or function() end
+	if type(on) ~= "boolean" then done(false, "lc"); return true end
+	if PRM.Store.readOnly then done(false, "readonly"); return true end
+	if not PRM.Store:GetMyCharKey() then done(false, "notready"); return true end   -- full name not known yet
+	local ran = PRM.Ops:WhenSettled(teamId, function(refused)               -- RunBound: team context, fresh fold
+		if refused then return done(false, refused) end
+		if not CommDKP:CanManage("lc.edit") then return done(false, "role") end
+		local team = PRM:ResolveTeam(teamId)
+		if not (team and team.mat and team.mat.DKPTable) then return done(false, "notready") end
+		local canon = PRM.Store.CanonicalName(name)
+		if not (canon and PRM.Roster:Row(teamId, canon)) then return done(false, "roster") end
+		local full = CouncilFull(team, canon, on)
+		if full then return done(false, full) end
+		local _, why, ops = PRM.Ops:Append(teamId, "LCMEMBER", { n = canon, on = on })
+		if not ops then return done(false, why or "append") end
+		for _, op in ipairs(ops) do PRM.Wire:Send(teamId, "OP", op) end
+		PRM.Ops:WhenSettled(teamId, function(drop)
+			if drop then return done(false, drop) end
+			return done(true)
+		end)
 	end)
 	return ran
 end

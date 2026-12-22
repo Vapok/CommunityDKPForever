@@ -48,11 +48,20 @@ local function trackOS()
 	return CommDKP.RollRules.TrackOS(core.DB and core.DB.modes)
 end
 
-local function strip(key)
-	local name = clean(P1.TeamName(key))
-	if isTeamKey(key) then return T("PLUS1_TEAMSTRIP_TEAM", "Team: %s"):format(name) end
-	return T("PLUS1_TEAMSTRIP_GUILD", "+1 counts: %s"):format(name)
+-- DEF-83.2: the window pill names the team (BindWindowTeam resolver).
+function P1UI.CtxFor(key)
+	local PRM = CommDKP.PRM
+	if not PRM then return nil end
+	if isTeamKey(key) then return PRM:GetActiveContext() end
+	return PRM.GM_CTX or PRM:GetActiveContext()
 end
+
+local function bindTeam(f)
+	local w = W()
+	if w.BindWindowTeam then w.BindWindowTeam(f, function(self) return P1UI.CtxFor(self.teamKey) end) end
+end
+
+local function plural(n, one, many) return n == 1 and one or many end
 
 local function ago(sec)
 	sec = max(0, floor(tonumber(sec) or 0))
@@ -170,38 +179,28 @@ end
 
 local function buildReset()
 	local w = W()
-	local f = CommDKP:CreateForeverWindow("CommDKP_PlusOneReset", 400, 258, T("PLUS1_RESET", "Reset +1s"), { style = "plaque" })
+	local f = CommDKP:CreateForeverWindow("CommDKP_PlusOneReset", 340, 150, T("PLUS1_RESET", "Reset +1s"), { style = "window" })
 	f:SetPoint("CENTER", UIParent, "CENTER", 0, 80)    -- an unanchored frame reports IsShown() but is never drawn
-	local wr, wg, wb = colour("F0A23B")
-	f.warn = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-	f.warn:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -40)
-	f.warn:SetText("!")
-	f.warn:SetTextColor(wr, wg, wb, 1)
-	f.title = text(f, "body", "", 1, 1, 1)
-	f.title:SetPoint("TOPLEFT", f, "TOPLEFT", 40, -40)
-	f.team = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-	f.team:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -2)
-	f.team:SetWidth(344); f.team:SetJustifyH("LEFT"); f.team:SetWordWrap(false)
-	local prev = f.team
-	f.body = {}
-	for i = 1, 3 do
-		local fs = w.CreateText(f, "body", "", "LEFT", "textMuted")
-		fs:SetWidth(368); fs:SetWordWrap(true)
-		fs:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", i == 1 and -24 or 0, i == 1 and -12 or -4)
-		f.body[i] = fs
-		prev = fs
+	local c = f.Content
+	local function row(y, role, color)
+		local fs = w.CreateText(c, role, "", "LEFT", color)
+		fs:SetPoint("TOPLEFT", c, "TOPLEFT", 0, y)
+		fs:SetPoint("TOPRIGHT", c, "TOPRIGHT", 0, y)
+		if fs.SetWordWrap then fs:SetWordWrap(false) end
+		return fs
 	end
-	f.strip = w.CreateTeamStrip(f, 368, "")
-	f.strip:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 52)
-	f.confirm = w.CreateButton(f, T("PLUS1_RESET", "Reset +1s"), function()
+	f.title = row(0, "body")
+	f.body = { row(-22, "body", "textMuted"), row(-40, "caption", "textMuted") }
+	f.cancel = w.CreateButton(c, T("CANCEL", "Cancel"), function() f:Hide() end, { width = 90 })
+	f.cancel:SetPoint("BOTTOMRIGHT", c, "BOTTOMRIGHT", 0, 0)
+	f.confirm = w.CreateButton(c, T("PLUS1_RESET", "Reset +1s"), function()
 		local key = f.teamKey
 		if teamChanged(f) then return end
 		f:Hide()
 		doReset(key)
-	end, { tone = "danger", width = 130 })
-	f.confirm:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 16)
-	f.cancel = w.CreateButton(f, T("CANCEL", "Cancel"), function() f:Hide() end, { tone = "primary", width = 110 })
-	f.cancel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 16)
+	end, { tone = "danger", width = 100 })
+	f.confirm:SetPoint("RIGHT", f.cancel, "LEFT", -w.GUT, 0)
+	bindTeam(f)
 	watch(f)
 	return f
 end
@@ -221,15 +220,10 @@ function P1UI.OpenReset(a)
 	local f = resetDlg
 	f.teamKey = key
 	f.cdkpIsPRM = isTeamKey(key)
-	local r, g, b = accent(key)
-	f.title:SetText(T("PLUS1_RESET_TITLE", "Reset all +1s for"))
-	f.team:SetText(name)
-	f.team:SetTextColor(r, g, b, 1)
-	f.body[1]:SetText(T("PLUS1_RESET_BODY1", "Clears every MS and OS +1 for this team only."))
-	f.body[2]:SetText(T("PLUS1_RESET_BODY2", "%d players, %d +1s. Other teams are kept."):format(players, plus))
-	f.body[3]:SetText(T("PLUS1_RESET_BODY3", "Loot History is kept. Synced to the team."))
-	f.strip.Text:SetText(strip(key))
-	f.strip.Text:SetTextColor(r, g, b, 1)
+	f.title:SetText(T("PLUS1_RESET_TITLE", "Reset all +1s for this team?"))
+	f.body[1]:SetText(T("PLUS1_RESET_COUNT", "%d %s, %d %s."):format(players, plural(players, T("PLUS1_PLAYER_1", "player"), T("PLUS1_PLAYER_N", "players")),
+		plus, plural(plus, T("PLUS1_PLUSONE_1", "+1"), T("PLUS1_PLUSONE_N", "+1s"))))
+	f.body[2]:SetText(T("PLUS1_RESET_BODY3", "Loot History is kept. Other teams are kept."))
 	f:Show()
 end
 
@@ -287,7 +281,7 @@ local function refreshAdjust(f)
 	local last = f.sessionLast or lastText(key, name)
 	f.last:SetText(last or "")
 	f.last:SetShown(last ~= nil)
-	f:SetHeight(34 + 28 + 30 + 34 * n + 30 + 40 + (last and 16 or 0))
+	f:SetHeight(34 + 30 + 34 * n + 30 + 40 + (last and 16 or 0))
 	f.cdkpVer = ready and P1.Version(key) or nil
 end
 
@@ -308,21 +302,19 @@ end
 
 local function buildAdjust()
 	local w = W()
-	local f = CommDKP:CreateForeverWindow("CommDKP_PlusOneAdjust", 340, 200, T("PLUS1_ADJUST", "Adjust +1s..."):gsub("%.%.%.$", ""), { style = "plaque" })
+	local f = CommDKP:CreateForeverWindow("CommDKP_PlusOneAdjust", 340, 200, (T("PLUS1_ADJUST", "Adjust +1s..."):gsub("%.%.%.$", "")), { style = "window" })
 	f:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
-	f.strip = w.CreateTeamStrip(f, 316, "")
-	f.strip:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -34)
 	f.playerLabel = text(f, "body", "Player")
-	f.playerLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -62)
+	f.playerLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -36)
 	f.playerLabel:SetTextColor(colour("textMuted"))
 	f.playerName = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	f.playerName:SetPoint("TOPLEFT", f, "TOPLEFT", 62, -62)
+	f.playerName:SetPoint("TOPLEFT", f, "TOPLEFT", 62, -36)
 	f.playerName:SetJustifyH("LEFT")
 	f.rows = {}
 	for i = 1, 2 do
 		local row = CreateFrame("Frame", nil, f)
 		row:SetSize(316, ROW_H)
-		row:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -(88 + (i - 1) * (ROW_H + ROW_GAP)))
+		row:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -(60 + (i - 1) * (ROW_H + ROW_GAP)))
 		row.fill = row:CreateTexture(nil, "BACKGROUND")
 		row.fill:SetAllPoints()
 		row.fill:SetColorTexture(colour("bg1"))
@@ -346,6 +338,7 @@ local function buildAdjust()
 	f.last:SetWidth(316); f.last:SetWordWrap(false)
 	f.close = w.CreateButton(f, T("CLOSE", "Close"), function() f:Hide() end, { width = 90 })
 	f.close:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 12)
+	bindTeam(f)
 	watch(f, function(self)
 		if self.cdkpVer ~= P1.Version(self.teamKey) then refreshAdjust(self) end   -- GuildSync / PRM rows landed
 	end)
@@ -366,8 +359,6 @@ function P1UI.OpenAdjust(a, b)
 	local tos = trackOS()
 	f.nRows = tos and 2 or 1
 	local r, g, bl = accent(key)
-	f.strip.Text:SetText(strip(key))
-	f.strip.Text:SetTextColor(r, g, bl, 1)
 	f.playerName:SetText(clean(f.player))
 	f.playerName:SetTextColor(classColour(f.player))
 	f.rows[1].spec = "MS"
@@ -377,7 +368,7 @@ function P1UI.OpenAdjust(a, b)
 	f.rows[2].label:SetText("OS +1")
 	f.rows[2].label:SetTextColor(colour("C9D2DF"))
 	f.note:ClearAllPoints()
-	f.note:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -(88 + 34 * f.nRows + 2))
+	f.note:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -(60 + 34 * f.nRows + 2))
 	f.last:ClearAllPoints()
 	f.last:SetPoint("TOPLEFT", f.note, "BOTTOMLEFT", 0, -4)
 	refreshAdjust(f)
@@ -391,29 +382,29 @@ local toast
 
 local function buildToast()
 	local w = W()
-	local f = CreateFrame("Frame", "CommDKP_PlusOnePrompt", UIParent)
-	f:SetSize(400, 96)
+	local f = CommDKP:CreateForeverWindow("CommDKP_PlusOnePrompt", 400, 112, T("PLUS1_PROMPT_TITLE", "New raid?"),
+		{ style = "window", escape = false, floater = false })
 	f:SetFrameStrata("FULLSCREEN_DIALOG")             -- above UIConfig (DIALOG)
 	f:SetPoint("TOP", UIParent, "TOP", 0, -140)
-	f:EnableMouse(false)
-	f.fill = f:CreateTexture(nil, "BACKGROUND")
-	f.fill:SetAllPoints()
-	f.fill:SetColorTexture(colour("bg1"))
-	f.edges = CommDKP:CreatePixelBorder(f, { colour("trim") })
-	f.rail = f:CreateTexture(nil, "ARTWORK")
-	f.rail:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
-	f.rail:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, 0)
-	f.rail:SetWidth(3)
-	f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	f.title:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -8)
-	f.title:SetWidth(376); f.title:SetJustifyH("LEFT"); f.title:SetWordWrap(false)
-	f.body = w.CreateText(f, "body", "", "LEFT")
-	f.body:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -4)
-	f.body:SetWidth(376); f.body:SetWordWrap(false)
-	f.note = w.CreateText(f, "body", T("PLUS1_PROMPT_NOTE", "Officers only. Never resets on its own."), "LEFT", "textMuted")
-	f.note:SetPoint("TOPLEFT", f.body, "BOTTOMLEFT", 0, -2)
-	f.note:SetWidth(376); f.note:SetWordWrap(false)
-	f.reset = w.CreateButton(f, T("PLUS1_PROMPT_RESET", "Reset Now"), function()
+	local c = f.Content
+	f.body = w.CreateText(c, "body", "", "LEFT")
+	f.body:SetPoint("TOPLEFT", c, "TOPLEFT", 0, 0)
+	f.body:SetPoint("TOPRIGHT", c, "TOPRIGHT", 0, 0)
+	if f.body.SetWordWrap then f.body:SetWordWrap(false) end
+	f.note = w.CreateText(c, "caption", T("PLUS1_PROMPT_NOTE", "Officers only. Never resets on its own."), "LEFT", "textMuted")
+	f.note:SetPoint("TOPLEFT", c, "TOPLEFT", 0, -18)
+	f.note:SetPoint("TOPRIGHT", c, "TOPRIGHT", 0, -18)
+	if f.note.SetWordWrap then f.note:SetWordWrap(false) end
+	f.keep = w.CreateButton(c, T("PLUS1_PROMPT_KEEP", "Keep Current"), function()
+		local db = core.GMDB or core.DB
+		if db and type(db.defaults) == "table" and f.teamKey and f.lastT then
+			db.defaults.Plus1Snooze = type(db.defaults.Plus1Snooze) == "table" and db.defaults.Plus1Snooze or {}
+			db.defaults.Plus1Snooze[f.teamKey] = f.lastT
+		end
+		f:Hide()
+	end, { width = 110 })
+	f.keep:SetPoint("BOTTOMRIGHT", c, "BOTTOMRIGHT", 0, 0)
+	f.reset = w.CreateButton(c, T("PLUS1_PROMPT_RESET", "Reset Now"), function()
 		local key = f.teamKey
 		f:Hide()
 		if P1.TeamKey() ~= key then
@@ -422,16 +413,8 @@ local function buildToast()
 		end
 		doReset(key)                                  -- the prompt names the team and is the confirmation (O-81.6)
 	end, { tone = "danger", width = 110 })
-	f.reset:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 8)
-	f.keep = w.CreateButton(f, T("PLUS1_PROMPT_KEEP", "Keep Current"), function()
-		local db = core.GMDB or core.DB
-		if db and type(db.defaults) == "table" and f.teamKey and f.lastT then
-			db.defaults.Plus1Snooze = type(db.defaults.Plus1Snooze) == "table" and db.defaults.Plus1Snooze or {}
-			db.defaults.Plus1Snooze[f.teamKey] = f.lastT
-		end
-		f:Hide()
-	end, { width = 110 })
-	f.keep:SetPoint("LEFT", f.reset, "RIGHT", 8, 0)
+	f.reset:SetPoint("RIGHT", f.keep, "LEFT", -w.GUT, 0)
+	bindTeam(f)
 	f:Hide()
 	return f
 end
@@ -448,11 +431,14 @@ function P1UI.MaybePrompt(a, b)
 	toast = toast or buildToast()
 	local f = toast
 	f.teamKey, f.lastT = key, state.lastT
-	local r, g, bl = accent(key)
-	f.rail:SetColorTexture(r, g, bl, 1)
-	f.title:SetText(T("PLUS1_PROMPT_TITLE", "New raid?") .. "  " .. clean(P1.TeamName(key)))
-	f.title:SetTextColor(r, g, bl, 1)
-	f.body:SetText(T("PLUS1_PROMPT_BODY", "Last +1 was %s ago. %d players hold +1s."):format(ago(now - state.lastT), #state.holders))
+	f.cdkpIsPRM = isTeamKey(key)
+	local n = #state.holders
+	local when = ago(now - state.lastT)
+	if n == 1 then
+		f.body:SetText(T("PLUS1_PROMPT_BODY_1", "Last +1 was %s ago. 1 player holds +1s."):format(when))
+	else
+		f.body:SetText(T("PLUS1_PROMPT_BODY", "Last +1 was %s ago. %d %s hold +1s."):format(when, n, T("PLUS1_PLAYER_N", "players")))
+	end
 	f:Raise()
 	f:Show()
 end

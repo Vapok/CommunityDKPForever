@@ -342,14 +342,14 @@ local function PaintButton(self)
 	elseif tone == "pill" then edge = (over or down) and P.trim or P.trimQuiet end   -- AD-19.2 (012c) (f)
 	CommDKP:SetPixelBorderColor(self.cdkpEdges, edge)
 	if self.cdkpWash then
-		self.cdkpWash:SetShown(tone == "primary" and on and true or false)
+		self.cdkpWash:SetShown((tone == "primary" or tone == "danger") and on and true or false)   -- DEF-83.2: danger = primary fill (ruby wash)
 	end
 	local fs = self.GetFontString and self:GetFontString()
 	if fs and fs.SetTextColor and tone == "caution" then
 		fs:SetTextColor(unpack(on and (P.warning or P.text) or P.textDisabled))
 	end
 	if fs and fs.SetTextColor and tone == "danger" then
-		fs:SetTextColor(unpack(on and (P.negative or P.text) or P.textDisabled))
+		fs:SetTextColor(unpack(on and P.text or P.textDisabled))   -- DEF-83.2: bright P.text (no red text)
 	end
 end
 W.PaintButton = PaintButton
@@ -390,7 +390,7 @@ function W.StyleButton(b, tone)
 			CommDKP.Theme:Register(b.cdkpModeProxy, RepaintForMode)
 		end
 	end
-	if b.cdkpTone == "primary" and not b.cdkpWash then
+	if (b.cdkpTone == "primary" or b.cdkpTone == "danger") and not b.cdkpWash then
 		b.cdkpWash = b:CreateTexture(nil, "BACKGROUND", nil, 1)
 		b.cdkpWash:SetAllPoints()
 		b.cdkpWash:SetColorTexture(unpack(P.ruby))

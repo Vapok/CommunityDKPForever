@@ -19,6 +19,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Track separate OS +1.** Off by default. When it's on, OS wins add an OS +1 and OS rollers are ranked by it. When it's off, OS wins are free.
 - Switching modes never wipes DKP, Loot History, or +1 counts.
 
+### Changed
+
+- **"DKP Roster" is now "Team Roster."** "Manage DKP Roster" is now "Manage Team Roster."
+- **MS > OS +1 hides the DKP tools.** Your DKP stays put, and switching back brings everything back.
+  - **Adjust DKP** becomes **Adjust +1** (with Post +1s and Reset +1s).
+  - **Pricing** becomes **Disenchants** (no DKP column).
+  - **DKP History** hides.
+  - **Options** hides the DKP award and cost cards.
+  - DKP chat commands and boss kill awards pause.
+
 ### Notes
 
 - **Officers:** update to 2.0.0-beta.1 before you turn on MS > OS +1.

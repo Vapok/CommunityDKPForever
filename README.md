@@ -28,6 +28,8 @@ Zero-Sum DKP also has a **Roll** bid method. Players roll against their DKP bala
 
 **Track separate OS +1** is off by default. Turn it on in Looting Modes to count Off Spec wins as an OS +1 too. While it's off, Off Spec wins are free.
 
+**Under MS > OS +1, the DKP tools step back.** Adjust DKP becomes **Adjust +1** (with Post +1s and Reset +1s), Pricing becomes **Disenchants** (no DKP column), DKP History hides, and the DKP award and cost cards in Options hide. DKP chat commands and boss kill awards pause. Your DKP stays put, and switching back brings everything back.
+
 ### Loot Drops window
 
 When a boss drops loot, the Loot Drops window opens by itself. This only happens when your group is on Master Loot and you are the Master Looter. A 5-man on Group Loot won't open it. Officers can still start bids with `/dkp bid` or **Alt+Shift** on an item.

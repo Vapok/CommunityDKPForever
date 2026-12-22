@@ -828,8 +828,8 @@ core.L = {
   CHANGELOG4 = "- Officers: update to v2.0.0-beta.1 before you turn on MS > OS +1.",
   CHANGELOG5 = "- Raiders: update too. Older versions may show PUG winners on the DKP list or [+1 Reset] / [+1 Adjust] lines in loot exports.",
   CHANGELOG6 = "- Older versions show no +1 badges in an MS > OS +1 auction. Type /roll for MS or /roll 99 for OS. If your roll range isn't 1-100, use /roll 100 for MS.",
-  CHANGELOG7 = "",
-  CHANGELOG8 = "",
+  CHANGELOG7 = "- Changed: DKP Roster is now Team Roster, and Manage DKP Roster is now Manage Team Roster.",
+  CHANGELOG8 = "- Changed: In MS > OS +1, Adjust DKP becomes Adjust +1, Pricing becomes Disenchants, DKP History hides, Options hides the DKP award and cost cards, and DKP commands and boss kill awards pause. Your DKP stays put.",
   CHANGELOG9 = "Maintained by Vapok",
   CHANGELOG10 = "Report issues: https://github.com/Vapok/CommunityDKPForever/issues",
 

@@ -388,7 +388,7 @@ if GetLocale() == "frFR" then
     LOOTHISTUPDATEPROG = "Mise à jour de l'historique de butin en cours",
     MAINGUISIZE = "Taille de l'interface",
     MANAGE = "Gérer",
-    MANAGEDKPROSTER = "Manage DKP Roster", --TODO
+    MANAGEDKPROSTER = "Manage Team Roster", --TODO
     MANAGECORELIST = "Gérer la liste des raideurs",
     MANAGEDKP = "Gérer les entrées DKP",
     MANAGELISTS = "Gérer les listes",

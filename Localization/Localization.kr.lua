@@ -381,7 +381,7 @@ if GetLocale() == "koKR" then
     LOOTHISTUPDATEPROG = "전리품 기록 업데이트 진행 중",
     MAINGUISIZE = "메인 GUI 크기",
     MANAGE = "꾸리다",
-    MANAGEDKPROSTER = "Manage DKP Roster", --TODO
+    MANAGEDKPROSTER = "Manage Team Roster", --TODO
     MANAGECORELIST = "핵심 침입자 목록 관리",
     MANAGEDKP = "DKP 목록 관리",
     MANAGELISTS = "목록 관리",

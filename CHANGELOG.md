@@ -3,6 +3,30 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-beta.1] - 2026-12-21
+
+> **Beta 1 of 2.0.0.** The 2.0.0 line moves from Alpha to Beta with this build, and adds the MS > OS +1 looting mode.
+> **Officers: update to 2.0.0-beta.1 before you turn on MS > OS +1.**
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Added
+
+- **MS > OS +1 looting mode.** Pick it in Looting Modes.
+  - Main Spec (MS) always beats Off Spec (OS).
+  - Among MS rollers, the lowest MS +1 wins, then the highest roll.
+  - Each MS win adds an MS +1. Roll `/roll 100` for MS and `/roll 99` for OS.
+  - Each Community Team keeps its own +1 counts. In Guild Mode, the mode applies to all guild raid teams.
+- **Track separate OS +1.** Off by default. When it's on, OS wins add an OS +1 and OS rollers are ranked by it. When it's off, OS wins are free.
+- Switching modes never wipes DKP, Loot History, or +1 counts.
+
+### Notes
+
+- **Officers:** update to 2.0.0-beta.1 before you turn on MS > OS +1.
+- **Raiders:** update too. Older versions may show PUG winners on the DKP list, or `[+1 Reset]` and `[+1 Adjust]` lines in loot exports.
+- **Older versions in an MS > OS +1 auction:** no +1 badges show. Type `/roll` for MS or `/roll 99` for OS. If your roll range isn't 1–100, use `/roll 100` for MS.
+
+---
+
 ## [2.0.0-alpha.8] - 2026-12-14
 
 > **Experimental Alpha build.** Fixes automatic boss-kill DKP awards in raids.

@@ -10,7 +10,7 @@ Community Teams give you a second way to run DKP for any group you put together 
 
 ## Features at a Glance
 
-### Four DKP modes
+### Five DKP modes
 
 Pick one in **Looting Modes** (`/dkp modes` or `/dkp lootmodes`):
 
@@ -20,8 +20,13 @@ Pick one in **Looting Modes** (`/dkp modes` or `/dkp lootmodes`):
 | **Static Item Values** | Every item has a set price. Players say they want it and the officer picks who gets it. |
 | **Roll-Based Bidding** | Players `/random` within a range based on their DKP. Highest roll wins. |
 | **Zero-Sum DKP** | DKP spent on an item goes into a bank and is paid back out to the group, so the total DKP stays the same. |
+| **MS > OS +1** | Main Spec always beats Off Spec. Among Main Spec rollers, the lowest +1 count wins, then the highest roll. |
 
 Zero-Sum DKP also has a **Roll** bid method. Players roll against their DKP balance, and the highest roll wins. Only the winner pays the item's flat DKP value into the Zero Sum bank. Losing rolls cost nothing. It works in Guild Mode and in Community Teams.
+
+**MS > OS +1** is for raid-style loot. Each Main Spec win adds an MS +1, and players roll `/roll 100` for MS and `/roll 99` for OS. Each Community Team keeps its own +1 counts. Switching modes never wipes DKP, loot history or +1 counts. Older versions don't show +1 badges, so keep the raid on the same version.
+
+**Track separate OS +1** is off by default. Turn it on in Looting Modes to count Off Spec wins as an OS +1 too. While it's off, Off Spec wins are free.
 
 ### Loot Drops window
 
@@ -140,7 +145,7 @@ The GitHub Wiki has step-by-step guides, bidding and roster how-tos, and a comma
 
 ### DKP Modes and Bidding
 
-- [DKP Modes Explained](https://github.com/Vapok/CommunityDKPForever/wiki/DKP-Modes-Explained): The four DKP modes, how each one prices items, and how Zero Sum payouts work.
+- [DKP Modes Explained](https://github.com/Vapok/CommunityDKPForever/wiki/DKP-Modes-Explained): The DKP modes, how each one prices items, and how Zero Sum payouts work.
 - [Bidding and Loot](https://github.com/Vapok/CommunityDKPForever/wiki/Bidding-and-Loot): Running bids, using the bidding windows, and awarding items.
 
 ### Guild Mode

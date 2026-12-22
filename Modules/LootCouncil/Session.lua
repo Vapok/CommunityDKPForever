@@ -743,7 +743,7 @@ function LC:OnBidInfo(link, icon, sender)
 	self:Notify()
 end
 
-local function OnStart(d, from)
+local function OnStart(d, from, team)
 	if not CommDKP:SamePlayer(from, d.o) then Trace("lc: S from %s naming another owner dropped", from); return end
 	local v = LC.view
 	if v and v.cid == d.c then                                      -- resync replay: keep what is already here
@@ -755,7 +755,7 @@ local function OnStart(d, from)
 	local ctx = ExecContext()
 	v = {
 		cid = d.c, link = d.i, itemKey = ItemKey(d.i), ctx = ctx, o = d.o, owner = d.o, phase = "open", n = d.n,
-		t = d.t, tb = d.tb, tm = d.tm, rows = {}, votes = {}, rolls = {}, last = Now(),
+		t = d.t, tb = d.tb, tm = d.tm, team = team, rows = {}, votes = {}, rolls = {}, last = Now(),
 	}
 	LC.view, LC.unknown = v, nil
 	local ra = LC.raider
@@ -766,7 +766,7 @@ local function OnStart(d, from)
 	end
 	v.icon = LC.raider.icon
 	StartViewTicker()
-	if LC:IsCouncil(Me(), ctx) then Open("ShowVoting") end
+	if LC:IsCouncil(Me(), ctx, team) then Open("ShowVoting") end
 	return true
 end
 
@@ -789,20 +789,28 @@ local APPLY = {
 	end,
 }
 
+-- The sender's Guild team index, as the string GuildIdx() would give; anything else is ignored.
+local function TeamIdx(team)
+	if IsSecret(team) or (type(team) ~= "string" and type(team) ~= "number") then return nil end
+	team = tostring(team)
+	return team:match("^%d%d?%d?$") and team or nil
+end
+
 -- comm.lua (Guild) and the PRM live code LC. The sender is already officer-gated.
-function LC:OnState(data, from)
+function LC:OnState(data, from, team)
 	if self.session or IsSecret(from) or type(from) ~= "string" or CommDKP:IsSelf(from) then return false end
 	local d, why = LC.CheckState(data)
 	if not d then Trace("lc: state frame from %s dropped (%s)", from, tostring(why)); return false end
+	team = TeamIdx(team)
 	if d.k == "S" then
-		if not OnStart(d, from) then return false end
+		if not OnStart(d, from, team) then return false end
 		self:Notify()
 		return true
 	end
 	local v = self.view
 	if not v or v.cid ~= d.c then
 		-- joined late: a council client asks the owner for this cid; later frames retry (RequestSync throttles)
-		if d.k ~= "X" and self:IsCouncil(Me()) then
+		if d.k ~= "X" and self:IsCouncil(Me(), nil, team) then
 			if not (self.unknown and self.unknown.cid == d.c) then
 				self.unknown = { cid = d.c, ctx = ExecContext() }
 				self.lastSync = nil

@@ -153,7 +153,7 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
       ---
       if CommDKP:ValidateSender(sender) then    -- validates sender as an officer. fail-safe to prevent addon alterations to manipulate DKP table
         if prefix == "CommDKPLCouncil" then   -- AD-86 §9: officer-gated; touches no indexed tables (OnState drops self)
-          if CommDKP.LootCouncil and CommDKP.LootCouncil.OnState then CommDKP.LootCouncil:OnState(_objReceived.Data, sender) end
+          if CommDKP.LootCouncil and CommDKP.LootCouncil.OnState then CommDKP.LootCouncil:OnState(_objReceived.Data, sender, _objReceived.CurrentTeam) end
           return;
         end
 

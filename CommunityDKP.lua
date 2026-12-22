@@ -770,9 +770,6 @@ local p1HooksInstalled = false
 local function InstallPlusOneHooks()                          -- Options.lua / Core.lua are loaded by the time CreateMenu runs
 	if p1HooksInstalled then return end
 	p1HooksInstalled = true
-	if CommDKP.RefreshOptionsUI then   -- save / discard / GuildSync flush / PRM flush all end in RefreshOptionsUI
-		hooksecurefunc(CommDKP, "RefreshOptionsUI", function() CommDKP:ApplyPlusOneUI() end)
-	end
 	if CommDKP.SetCurrentTeam then
 		hooksecurefunc(CommDKP, "SetCurrentTeam", function() CommDKP:ApplyPlusOneUI() end)
 	end
@@ -1008,12 +1005,7 @@ function CommDKP:CreateMenu()
 			if h and h.P1Chip then
 				local name = CommDKP.PlusOne.TeamName(teamKey)
 				h.P1Chip:SetText(name); h.P1Chip:Show()
-				local officer = core.IsOfficer == true
-				for _, b in ipairs({ h.P1Reset, h.P1Post }) do
-					b:SetShown(officer)
-					b.cdkpTeamName = name
-					b:SetEnabled((holders or 0) > 0)
-				end
+				if CommDKP.PlusOnePane_Update then CommDKP:PlusOnePane_Update(true, teamKey, holders) end
 			end
 		elseif h and h.P1Chip then
 			h.P1Chip:Hide()

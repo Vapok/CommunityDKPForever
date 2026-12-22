@@ -6,6 +6,11 @@ local L = core.L;
 local LibDD = LibStub:GetLibrary("LibUIDropDownMenu-4.0");
 local DD = CommDKP.DD                     -- AD-16.3: selector protocol (GuildRankDropDown, TeamListDropDown)
 local W = CommDKP.Widgets
+local function P1Key(key)             -- AD-85 §6 Δ9: MS > OS +1 `_P1` twin, read when a tooltip / confirm opens
+	local RR = CommDKP.RollRules
+	if RR and RR.IsPlusOne and RR.IsPlusOne(core.DB.modes) and L[key.."_P1"] then return key.."_P1" end
+	return key
+end
 local MANAGE_COL = 165                    -- UX §12.3.4: three equal 165 px button columns, 8 px gutter
 
 local function Remove_Entries()
@@ -1158,7 +1163,7 @@ function CommDKP:ManageEntries()
 					GameTooltip:AddLine(L["ROSTER_ADDRAID_TT"] or "Adds every member of your group who is not on this team's roster, as active players.", 1.0, 1.0, 1.0, true);
 				else
 					GameTooltip:SetText(L["ADDRAIDMEMBERS"], 0.25, 0.75, 0.90, 1, true);
-					GameTooltip:AddLine(L["ADDRAIDMEMBERSTTDESC"], 1.0, 1.0, 1.0, true);
+					GameTooltip:AddLine(L[P1Key("ADDRAIDMEMBERSTTDESC")], 1.0, 1.0, 1.0, true);
 				end
 				GameTooltip:Show();
 			end
@@ -1172,7 +1177,7 @@ function CommDKP:ManageEntries()
 		-- confirmation dialog to remove user(s)
 		CommDKP.ConfigTab3.add_raid_to_table:SetScript("OnClick", 
 			function ()
-				local selected = L["ADDRAIDMEMBERSCONFIRM"];
+				local selected = L[P1Key("ADDRAIDMEMBERSCONFIRM")];
 				local teamId = ActivePRMTeam()          -- the team the popup names
 				if CommDKP.PRM.routing then
 					selected = CommDKP:NameTeamInConfirm(L["ROSTER_ADDRAID_CONFIRM"] or "Add every raid member who is not on the roster?", nil, true)
@@ -1207,7 +1212,7 @@ function CommDKP:ManageEntries()
 			function(self)
 				GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
 				GameTooltip:SetText(L["REMOVESELECTEDENTRIES"], 0.25, 0.75, 0.90, 1, true);
-				GameTooltip:AddLine(L["REMSELENTRIESTTDESC"], 1.0, 1.0, 1.0, true);
+				GameTooltip:AddLine(L[P1Key("REMSELENTRIESTTDESC")], 1.0, 1.0, 1.0, true);
 				GameTooltip:AddLine(L["REMSELENTRIESTTWARN"], 1.0, 0, 0, true);
 				GameTooltip:Show();
 			end
@@ -1327,7 +1332,7 @@ function CommDKP:ManageEntries()
 			function(self)
 				GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
 				GameTooltip:SetText(L["ADDGUILDDKPTABLE"], 0.25, 0.75, 0.90, 1, true);
-				GameTooltip:AddLine(L["ADDGUILDDKPTABLETT"], 1.0, 1.0, 1.0, true);
+				GameTooltip:AddLine(L[P1Key("ADDGUILDDKPTABLETT")], 1.0, 1.0, 1.0, true);
 				GameTooltip:Show();
 			end
 		)
@@ -1406,7 +1411,7 @@ function CommDKP:ManageEntries()
 						local shown = W.StripEscapes(name):gsub("%%", "%%%%")          -- popup text is a format string
 						text = CommDKP:NameTeamInConfirm(ask:format(shown), nil, true)
 					else
-						text = L["CONFIRMADDTARGET"].." "..(CommDKP:GetUnitFullName("target") or "").." "..L["TODKPLIST"]
+						text = L["CONFIRMADDTARGET"].." "..(CommDKP:GetUnitFullName("target") or "").." "..L[P1Key("TODKPLIST")]
 					end
 					local captured = CommDKP.PRM:GetActiveContext()  -- AD-43 §13.4
 					StaticPopupDialogs["ADD_TARGET_DKP"] = {
@@ -1961,6 +1966,7 @@ function CommDKP:ManageEntries()
 		on = on and true or false
 		if tab.reset_previous_dkp then tab.reset_previous_dkp:SetShown(not on) end
 		if tab.CleanList then tab.CleanList:SetShown(not on) end
+		if tab.AddEntriesCard and tab.AddEntriesCard.SetTitle then tab.AddEntriesCard:SetTitle(on and L["ROSTER_ENTRIES_P1"] or L["ADDREMDKPTABLEENTRIES"]) end
 	end
 	if CommDKP.PlusOneView and CommDKP.PlusOneView.Register then
 		CommDKP.PlusOneView:Register("manage", ApplyPlusOneManage)

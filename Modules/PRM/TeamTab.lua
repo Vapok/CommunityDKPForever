@@ -673,7 +673,7 @@ end
 -- AD-85 §6 (85I): MS > OS +1 hides the DKP-only "Allow !dkp" checkbox (card height unchanged, no restack).
 local function ApplyPlusOneTeam(on)
 	if on == nil then on = IsPlus1() end
-	local pane = CommDKP.TeamPane
+	local pane = TeamTab.TeamPane
 	local st = pane and pane.Settings
 	if st and st.AllowDkp then st.AllowDkp:SetShown(not on) end
 end

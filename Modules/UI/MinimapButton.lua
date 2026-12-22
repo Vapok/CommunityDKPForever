@@ -24,10 +24,10 @@ local PUSH_X, PUSH_Y = 1, -1            -- BR-083.5: 1 px down-right
 
 local function HasTexture(path) return not GetFileIDFromPath or GetFileIDFromPath(path) ~= nil end
 local function Loc(key, fallback) return (L and L[key]) or fallback end
--- AD-85 §6 (85I): MS > OS +1 drops "DKP" from the open/toggle labels
+-- AD-85 §6 (85I) / AD-86 §2.2: non-DKP modes drop "DKP" from the open/toggle labels
 local function P1()
   local RR = CommDKP.RollRules
-  return (RR and RR.IsPlusOne and core.DB and RR.IsPlusOne(core.DB.modes)) and true or false
+  return (RR and RR.IsNonDKP and core.DB and RR.IsNonDKP(core.DB.modes)) and true or false
 end
 
 local function GetAngle() local d = core.DB and core.DB.defaults; return (d and tonumber(d.minimapPos)) or MINIMAP_DEFAULT_ANGLE end

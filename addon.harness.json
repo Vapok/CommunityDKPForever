@@ -75,7 +75,8 @@
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp081_ms_os_plus_one.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp083_plus1_ui_polish.lua",
     "../Harness/projects/CommunityDKPForever/tests/test_cdkp084_loot_council.lua",
-    "../Harness/projects/CommunityDKPForever/tests/test_cdkp085_reopen_windows.lua"
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp085_reopen_windows.lua",
+    "../Harness/projects/CommunityDKPForever/tests/test_cdkp086_zerosum_bank_menu.lua"
   ],
-  "lua51_suites": ["test_cdkp070_storebids_sync", "test_cdkp071_schema_defer", "test_cdkp072_team_info", "test_cdkp072_calendar", "test_cdkp073_guild_schedule", "test_cdkp075_calendar_detail", "test_cdkp078_clock_format", "test_cdkp079_boss_kill_award", "test_cdkp080_changelog_hide", "test_cdkp081_ms_os_plus_one", "test_cdkp083_plus1_ui_polish", "test_cdkp084_loot_council", "test_cdkp085_reopen_windows"]
+  "lua51_suites": ["test_cdkp070_storebids_sync", "test_cdkp071_schema_defer", "test_cdkp072_team_info", "test_cdkp072_calendar", "test_cdkp073_guild_schedule", "test_cdkp075_calendar_detail", "test_cdkp078_clock_format", "test_cdkp079_boss_kill_award", "test_cdkp080_changelog_hide", "test_cdkp081_ms_os_plus_one", "test_cdkp083_plus1_ui_polish", "test_cdkp084_loot_council", "test_cdkp085_reopen_windows", "test_cdkp086_zerosum_bank_menu"]
 }

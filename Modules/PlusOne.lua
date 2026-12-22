@@ -256,6 +256,9 @@ function P1.WriteEvent(teamKey, e, fields)
 	if not plainString(officer) then return false, "no-officer" end
 	local now = time()
 	local stamp = GetServerTime and GetServerTime() or now
+	if e == "R" then                                  -- DEF-83.1 F4: a Reset sorts strictly after every counted award, even in the same second
+		stamp = max(stamp, (tonumber(P1.State(teamKey).lastT) or 0) + 1)
+	end
 	eventSeq = eventSeq + 1
 	local seq = eventSeq
 	local describe

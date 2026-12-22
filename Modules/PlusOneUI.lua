@@ -114,10 +114,13 @@ end
 
 function P1UI.PostStandings(a)
 	if a ~= nil and a ~= P1UI then return end
-	if not isOfficer() then return end
+	if not isOfficer() then CommDKP:Print(T("PLUS1_OFFICERS_ONLY", "Officers only.")); return end
 	local key = P1.TeamKey()
 	local lines = P1.PostLines(key, trackOS(), P1.State(key), T("PLUS1_POST_HEAD", "+1s for %s (%d/%d): "))
-	if #lines == 0 then return end
+	if #lines == 0 then
+		CommDKP:Print(T("PLUS1_POST_NONE", "No +1s to post for %s."):format(clean(P1.TeamName(key))))
+		return
+	end
 	P1.postQueue[key] = lines                      -- the latest post replaces an older queued one
 	if not sendQueued(key) then
 		CommDKP:Print(T("PLUS1_POST_DEFERRED", "+1s will be posted after the encounter."))
@@ -143,14 +146,32 @@ local function totals(state)
 	return players, plus
 end
 
+-- The roster +1 columns, chip and Adjust pane only repaint on a roster paint; repaint them after our own write (DEF-83.1 F2).
+-- Loot History is refreshed by WriteEvent itself (LootHistory_Update, a no-op unless that tab is selected).
+local function afterWrite()
+	if CommDKP.DKPTable_Update then CommDKP:DKPTable_Update() end
+	if CommDKP.PlusOnePane_Update then CommDKP:PlusOnePane_Update(true) end
+end
+
+local function failText(status)
+	return T("PLUS1_FAIL", "+1s not changed: %s."):format(status == "denied" and "officers only" or tostring(status))
+end
+
 local function doReset(key)
 	local players, plus = totals(P1.State(key))
-	P1.WriteEvent(key, "R", { p1n = players, p1k = plus })
+	local ok, status = P1.WriteEvent(key, "R", { p1n = players, p1k = plus })
+	if ok and status == "done" then
+		CommDKP:Print(T("PLUS1_RESET_DONE", "Reset +1s for %s."):format(clean(P1.TeamName(key))))
+		afterWrite()
+	elseif not ok and status ~= "team-changed" then     -- "asking": the PRM popup is the answer; team-changed is printed by WriteEvent
+		CommDKP:PrintAlways(failText(status))
+	end
 end
 
 local function buildReset()
 	local w = W()
 	local f = CommDKP:CreateForeverWindow("CommDKP_PlusOneReset", 400, 258, T("PLUS1_RESET", "Reset +1s"), { style = "plaque" })
+	f:SetPoint("CENTER", UIParent, "CENTER", 0, 80)    -- an unanchored frame reports IsShown() but is never drawn
 	local wr, wg, wb = colour("F0A23B")
 	f.warn = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 	f.warn:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -40)
@@ -187,7 +208,7 @@ end
 
 function P1UI.OpenReset(a)
 	if a ~= nil and a ~= P1UI then return end
-	if not isOfficer() then return end
+	if not isOfficer() then CommDKP:Print(T("PLUS1_OFFICERS_ONLY", "Officers only.")); return end
 	local key = P1.TeamKey()
 	local state = P1.State(key)
 	local players, plus = totals(state)
@@ -278,6 +299,9 @@ local function adjustClick(f, row, e, d)
 		local new = e == "Z" and 0 or max(0, old + d)
 		local what = e == "Z" and "set" or (d == 1 and "added" or "took")
 		f.sessionLast = ("Last: %s %s %s +%d -> +%d now"):format(clean(CommDKP:GetPlayerName()), what, row.spec, old, new)
+		afterWrite()
+	elseif not ok and status ~= "team-changed" then
+		CommDKP:PrintAlways(failText(status))
 	end
 	refreshAdjust(f)
 end
@@ -285,6 +309,7 @@ end
 local function buildAdjust()
 	local w = W()
 	local f = CommDKP:CreateForeverWindow("CommDKP_PlusOneAdjust", 340, 200, T("PLUS1_ADJUST", "Adjust +1s..."):gsub("%.%.%.$", ""), { style = "plaque" })
+	f:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
 	f.strip = w.CreateTeamStrip(f, 316, "")
 	f.strip:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -34)
 	f.playerLabel = text(f, "body", "Player")
@@ -329,7 +354,8 @@ end
 
 function P1UI.OpenAdjust(a, b)
 	local name = arg1(a, b)
-	if not plain(name) or not isOfficer() then return end
+	if not plain(name) then return end
+	if not isOfficer() then CommDKP:Print(T("PLUS1_OFFICERS_ONLY", "Officers only.")); return end
 	adjDlg = adjDlg or buildAdjust()
 	local f = adjDlg
 	local key = P1.TeamKey()
@@ -367,7 +393,7 @@ local function buildToast()
 	local w = W()
 	local f = CreateFrame("Frame", "CommDKP_PlusOnePrompt", UIParent)
 	f:SetSize(400, 96)
-	f:SetFrameStrata("DIALOG")
+	f:SetFrameStrata("FULLSCREEN_DIALOG")             -- above UIConfig (DIALOG)
 	f:SetPoint("TOP", UIParent, "TOP", 0, -140)
 	f:EnableMouse(false)
 	f.fill = f:CreateTexture(nil, "BACKGROUND")
@@ -427,5 +453,6 @@ function P1UI.MaybePrompt(a, b)
 	f.title:SetText(T("PLUS1_PROMPT_TITLE", "New raid?") .. "  " .. clean(P1.TeamName(key)))
 	f.title:SetTextColor(r, g, bl, 1)
 	f.body:SetText(T("PLUS1_PROMPT_BODY", "Last +1 was %s ago. %d players hold +1s."):format(ago(now - state.lastT), #state.holders))
+	f:Raise()
 	f:Show()
 end

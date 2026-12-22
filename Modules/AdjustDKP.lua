@@ -1073,10 +1073,12 @@ function CommDKP:AdjustDKPTab_Create()
 	p1Card.Note:SetPoint("TOPLEFT", p1Card, "TOPLEFT", 12, -94)
 	p1Card.Note:SetWidth(376)
 	for _, b in ipairs({ p1Card.Post, p1Card.Reset }) do
+		b.cdkpNone = (b == p1Card.Reset) and "PLUS1_RESET_NONE" or "PLUS1_POST_NONE"
 		b:HookScript("OnEnter", function(self)
 			if self:IsEnabled() then return end
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetText((L["PLUS1_RESET_NONE"] or "No +1s to reset for %s."):format(self.cdkpTeamName or ""), 1, 1, 1, 1, true)
+			local fallback = self.cdkpNone == "PLUS1_POST_NONE" and "No +1s to post for %s." or "No +1s to reset for %s."
+			GameTooltip:SetText((L[self.cdkpNone] or fallback):format(self.cdkpTeamName or ""), 1, 1, 1, 1, true)
 			GameTooltip:Show()
 		end)
 		b:HookScript("OnLeave", function() GameTooltip:Hide() end)

@@ -395,6 +395,8 @@ function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable
 	elseif id == "p1ms" or id == "p1os" then
 		id = "dkp"
 	end
+	local hideDKP = RRm and RRm.IsLootCouncil(core.DB.modes) and true or false   -- AD-86 §2.6: row order must not reveal DKP
+	if hideDKP and id == "dkp" then id = "player" end
 	local p1id = (id == "p1ms" or id == "p1os")
 	if p1id and SortButtons[id] == nil and CommDKP.ApplyPlusOneHeader and CommDKP.PlusOne then   -- PR71: p1 header buttons are lazily built; create before the nil-button bail
 		local P1 = CommDKP.PlusOne; local k = P1.TeamKey()
@@ -486,6 +488,7 @@ function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable
 				elseif va > vb then
 					return false
 				else
+					if hideDKP then return tostring(a.player) < tostring(b.player) end
 					return a.dkp > b.dkp
 				end
 			else
@@ -500,6 +503,7 @@ function CommDKP:SortDKPTable(id, reset)        -- reorganizes core.WorkingTable
 				elseif va < vb then
 					return false
 				else
+					if hideDKP then return tostring(a.player) < tostring(b.player) end
 					return a.dkp > b.dkp
 				end
 			else
@@ -655,7 +659,8 @@ function CommDKP:UpdateGuildUIState(force)
 	-- 1) officer tabs: shown ONLY when resolved true (nil -> hidden; fixes the tri-state leak)
 	local t2, t3, t8 = f.SideTabs[2], f.SideTabs[3], f.SideTabs[8]
 	local RRu = CommDKP.RollRules
-	local p1 = (RRu and RRu.IsPlusOne and RRu.IsPlusOne(core.DB.modes)) and true or false   -- AD-85 §3: DKP History (6) has no meaning in MS > OS +1
+	local p1 = (RRu and RRu.IsNonDKP and RRu.IsNonDKP(core.DB.modes)) and true or false   -- AD-85 §3 / AD-86 §2.3: DKP History (6) has no meaning in non-DKP modes
+	local lc = (RRu and RRu.IsLootCouncil and RRu.IsLootCouncil(core.DB.modes)) and true or false   -- AD-86 §2.3: Adjust (2) is hidden too
 	for _, i in ipairs({ 1, 4, 5, 6, 7 }) do               -- AD-40 §2.3: always visible; re-shown after the empty state
 		if f.SideTabs[i] then f.SideTabs[i]:SetShown(i ~= 6 or not p1) end
 	end
@@ -669,7 +674,7 @@ function CommDKP:UpdateGuildUIState(force)
 	-- Roster tab (3) there needs roster.edit.
 	local prmMember = (CommDKP.PRM and CommDKP.PRM.uiMode == "PRM" and not f.cdkpEmpty) and true or false
 	local mayRoster = prmMember and CommDKP:CanManage("roster.edit") == true   -- false when archived (Roles.lua)
-	if t2 then t2:SetShown(officer or keep) end                                -- ML yes, Raider / archive no
+	if t2 then t2:SetShown((officer or keep) and not lc) end                   -- ML yes, Raider / archive no; AD-86: never in Loot Council
 	if t3 then t3:SetShown(prmMember and mayRoster or (not prmMember and (officer or keep))) end
 	local guildView = inGuild and not prmMember and not f.cdkpEmpty
 		and not (CommDKP.PRM and CommDKP.PRM.uiMode == "PRM")
@@ -688,7 +693,7 @@ function CommDKP:UpdateGuildUIState(force)
 	local hidden = a and f.SideTabs[a] and not f.SideTabs[a]:IsShown() and not f.cdkpEmpty
 	if hidden then
 		local wasExpanded = core.ShowState
-		CommDKP:SelectSideTab((a == 3 and prmMember) and 8 or (a == 6 and p1) and 5 or 1, true)
+		CommDKP:SelectSideTab((a == 2 and lc) and 5 or ((a == 3 and prmMember) and 8 or (a == 6 and p1) and 5 or 1), true)
 		if not wasExpanded then CommDKP:SetWorkspaceShown(false) end
 	end
 	-- 3) Roster header notice (BR-13.2.1-13.2.3); NOTINGUILDNOTICE, never NOTINGUILD (bucket sentinel, AD-20.1.3 #5)
@@ -720,8 +725,9 @@ function CommDKP:QueueGuildStateRefresh()
 	end)
 end
 
--- AD-85 §3 (CDKP-083 85D): shared MS > OS +1 re-apply hub. VIEW-ONLY: no team switch, no saved-data write, no send.
--- Lazy registry so files that load before this one (Bidding, MinimapButton) may register appliers: fn(on).
+-- AD-85 §3 (CDKP-083 85D): shared MS > OS +1 re-apply hub (AD-86 §2.2: all non-DKP modes). VIEW-ONLY: no team switch, no saved-data write, no send.
+-- Lazy registry so files that load before this one (Bidding, MinimapButton) may register appliers: fn(on, kind),
+-- on = non-DKP mode, kind = "p1" | "lc" | nil.
 CommDKP.PlusOneView = CommDKP.PlusOneView or { appliers = {} }
 function CommDKP.PlusOneView:Register(name, fn) self.appliers[name] = fn end
 
@@ -752,19 +758,22 @@ function CommDKP:ApplyPlusOneUI(force)
 	p1HubBusy = true
 	local ok, err = pcall(function()
 		local RR = CommDKP.RollRules
-		local on = (RR and RR.IsPlusOne and RR.IsPlusOne(core.DB.modes)) and true or false
-		CommDKP:SetSideTabTitle(2, on and L["ADJUSTPLUS1"] or L["ADJUSTDKP"])
+		local on = (RR and RR.IsNonDKP and RR.IsNonDKP(core.DB.modes)) and true or false
+		local kind = RR and RR.NonDKPKind and RR.NonDKPKind(core.DB.modes) or nil
+		CommDKP:SetSideTabTitle(2, kind == "p1" and L["ADJUSTPLUS1"] or L["ADJUSTDKP"])
 		CommDKP:SetSideTabTitle(7, on and L["DISENCHANTS_TAB"] or L["PRICETAB"])
-		if force or f.cdkpP1View ~= on then
-			f.cdkpP1View = on
+		if force or f.cdkpP1View ~= on or f.cdkpNDKind ~= kind then
+			f.cdkpP1View, f.cdkpNDKind = on, kind
 			CommDKP:UpdateGuildUIState()
-			for _, fn in pairs(CommDKP.PlusOneView.appliers) do pcall(fn, on) end
+			for _, fn in pairs(CommDKP.PlusOneView.appliers) do pcall(fn, on, kind) end
 			CommDKP:FilterDKPTable(core.currentSort, "reset")
 		end
 	end)
 	p1HubBusy = false
 	if not ok then geterrorhandler()(err) end
 end
+
+CommDKP.ApplyNonDKPUI = CommDKP.ApplyPlusOneUI              -- AD-86 D-86.2: name for new code
 
 local p1HooksInstalled = false
 local function InstallPlusOneHooks()                          -- Options.lua / Core.lua are loaded by the time CreateMenu runs
@@ -1010,6 +1019,12 @@ function CommDKP:CreateMenu()
 		elseif h and h.P1Chip then
 			h.P1Chip:Hide()
 		end
+	end
+
+	-- AD-86 §2.6 (G1-Q2 = B): Loot Council hides the DKP header (its ROLLRANGE label is a child). View only, no reflow.
+	function CommDKP:ApplyLootCouncilHeader(on)
+		local b = SortButtons.dkp
+		if b then b:SetShown(not on and not CommDKP.RollRules.IsPlusOne(core.DB.modes)) end
 	end
 	----- Counter below DKP Table
 	-- AD-19.2 (012d) (a) / UX §13.2: every footer element sits on the footer's vertical midline (y = 0).

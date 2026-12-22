@@ -18,13 +18,13 @@ local lastSecretNotice = 0
 --------------------------------------
 -- Slash Command
 --------------------------------------
--- AD-85 §6/§9 (85I, G1-Q2 = A): MS > OS +1 blocks DKP-only slash commands and !standby.
+-- AD-85 §6/§9 (85I, G1-Q2 = A) / AD-86 §2.2: non-DKP modes block DKP-only slash commands and !standby.
 local function IsP1()
   local RR = CommDKP.RollRules
-  return (RR and RR.IsPlusOne and core.DB and RR.IsPlusOne(core.DB.modes)) and true or false
+  return (RR and RR.IsNonDKP and core.DB and RR.IsNonDKP(core.DB.modes)) and true or false
 end
 local function BlockedP1()
-  if IsP1() then CommDKP:Print(L["PLUS1_BLOCKED"] or "Not used in MS > OS +1."); return true end
+  if IsP1() then CommDKP:Print(CommDKP:NonDKPBlockedText()); return true end
   return false
 end
 
@@ -517,11 +517,15 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		CommDKP:CheckOfficer()
 		if core.IsOfficer then
 
+			local raw = arg1                                  -- AD-86 §15: whisper notes keep their capitals
 			arg1 = strlower(arg1)
 			local p1 = IsP1()
-			if string.find(arg1, "!standby") == 1 and p1 then
+			local LC = CommDKP.LootCouncil
+			if LC and LC.OnWhisper and LC:OnWhisper(raw, ...) then
+				-- AD-86 §5.6: consumed (!lc / !bid while a Loot Council session is open)
+			elseif string.find(arg1, "!standby") == 1 and p1 then
 				local who = ...
-				if who then CommDKP:SendChat(L["PLUS1_BLOCKED"] or "Not used in MS > OS +1.", "WHISPER", nil, who) end   -- AD-85 §9 (SendChat: PRM-004)
+				if who then CommDKP:SendChat(CommDKP:NonDKPBlockedText(), "WHISPER", nil, who) end   -- AD-85 §9 (SendChat: PRM-004)
 			elseif core.StandbyActive and string.find(arg1, "!standby") == 1 and CommDKP.PRM and CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetExecContext()) then
 				CommDKP_Standby_Handler(arg1, ...)		-- AD-43 §7A.1 K-1: a team opt-in is heard during an auction
 			elseif (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "！dkp") == 1) then
@@ -551,7 +555,8 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 	elseif event == "CHAT_MSG_RAID" or event == "CHAT_MSG_RAID_LEADER" then
 		CommDKP:CheckOfficer()
 		arg1 = strlower(arg1)
-		if string.find(arg1, "!standby") == 1 and IsP1() then return end   -- AD-85 §9: ignored silently in +1
+		if string.find(arg1, "!standby") == 1 and IsP1() then return end   -- AD-85 §9: ignored silently in non-DKP modes
+		if CommDKP.LootCouncil and CommDKP.LootCouncil.session and string.find(arg1, "!bid") == 1 then return end   -- AD-86 §15
 		if (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "!standby") == 1 or string.find(arg1, "！dkp") == 1) and core.IsOfficer == true then
 			CommDKP_CHAT_MSG_WHISPER(arg1, ...)
 		end
@@ -608,7 +613,8 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		CommDKP:CheckOfficer()
 		if core.IsOfficer then
 			arg1 = strlower(arg1)
-			if string.find(arg1, "!standby") == 1 and IsP1() then return end   -- AD-85 §9: ignored silently in +1
+			if string.find(arg1, "!standby") == 1 and IsP1() then return end   -- AD-85 §9: ignored silently in non-DKP modes
+			if CommDKP.LootCouncil and CommDKP.LootCouncil.session and string.find(arg1, "!bid") == 1 then return end   -- AD-86 §15
 			if (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "！dkp") == 1) and core.DB.modes.channels.guild then
 				CommDKP_CHAT_MSG_WHISPER(arg1, ...)
 			elseif string.find(arg1, "!standby") == 1 and core.StandbyActive then

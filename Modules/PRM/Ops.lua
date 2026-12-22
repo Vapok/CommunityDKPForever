@@ -46,6 +46,7 @@ Ops.KINDS = {
 		groups = { modes = "settings.edit", minbid = "price.edit", maxbid = "price.edit", team = "settings.edit" } },
 	PRICE      = { class = "state", action = "price.edit" },
 	TEAMINFO   = { class = "state", action = "info.edit" },   -- AD-76 §2.1: Team MOTD / Raiding Schedule
+	LCMEMBER   = { class = "state", action = "lc.edit" },     -- AD-86 §3.1: Loot Council membership
 	CHECKPOINT = { class = "marker", action = "any.officer" },
 	COMPACT    = { class = "marker", action = "team.compact" },   -- AD-65 D-65.1: Creator-only cut marker
 }
@@ -346,6 +347,7 @@ local PAYLOAD = {
 		return nil
 	end,
 	TEAMINFO = function(x) return PRM.TeamInfo.CheckPayload(x) end,   -- AD-76 §2.1 (resolved at call time)
+	LCMEMBER = function(x) return PRM.TeamInfo.CheckLC(x) end,        -- AD-86 §3.1
 	COMPACT = function(x)                          -- AD-65 §3.2
 		if not (IsHash(x.k) and IsName(x.ka) and IsInt(x.ks) and x.ks >= 1) then return "compact" end
 		if not (IsInt(x.n) and x.n >= 1 and x.n <= Ops.C.MAX_SHARDS) then return "compact" end
@@ -1121,12 +1123,12 @@ local function FoldAward(state, op)
 	state.history[#state.history + 1] = Entry(op)
 end
 
-local function ZeroPlusOne(x)          -- AD-84 D-84.7 (same rule as the guild-journal apply path)
-	return x.cost == 0 and (x.p1c ~= nil or x.p1e ~= nil)
+local function ZeroNonDKP(x)           -- AD-84 D-84.7 / AD-86 D-86.10 (same rule as the guild-journal apply path)
+	return x.cost == 0 and (x.p1c ~= nil or x.p1e ~= nil or x.lcr ~= nil)
 end
 
 local function FoldLoot(state, op)
-	if not (ZeroPlusOne(op.x) and state.balances[op.x.player] == nil) then
+	if not (ZeroNonDKP(op.x) and state.balances[op.x.player] == nil) then
 		local b = Balance(state, op.x.player)
 		b.dkp = b.dkp + op.x.cost
 		b.ls = b.ls + op.x.cost
@@ -1196,6 +1198,25 @@ local function FoldTeamInfo(state, op)
 		sort(slots, SortSlots)
 		info.sched = { slots = slots, note = x.note, a = op.a, ts = op.ts, L = op.L, s = op.s }
 	end
+end
+
+-- AD-86 §3.1: LWW per member (ascending FoldOrder). A promotion past LC_MAX promoted members (concurrent authors) is
+-- ignored, so the compacted base always passes ValidBaseInfo; only "on" records count, so a base replay agrees.
+local function FoldLCMember(state, op)
+	local info = state.info
+	if not info then info = {}; state.info = info end
+	local lc = info.lc
+	if not lc then lc = {}; info.lc = lc end
+	local n, old = op.x.n, lc[op.x.n]
+	if op.x.on and not (old and old.on) then
+		local count = 0
+		for _, rec in pairs(lc) do
+			if rec.on then count = count + 1 end
+		end
+		if PRM.TeamInfo and count >= PRM.TeamInfo.C.LC_MAX then return end
+	end
+	lc[n] = { on = op.x.on, a = op.a, ts = op.ts, L = op.L, s = op.s }
+	if PRM.TeamInfo then PRM.TeamInfo.lcRev = PRM.TeamInfo.lcRev + 1 end
 end
 
 local FOLD = {
@@ -1283,6 +1304,7 @@ local FOLD = {
 		if id then state.minBids[id] = Copy(v) end
 	end,
 	TEAMINFO = FoldTeamInfo,
+	LCMEMBER = FoldLCMember,
 	CHECKPOINT = function() end,                          -- a marker: never changes balances
 	COMPACT = function() end,                             -- AD-65: a marker; the cut itself is applied by AdoptBase
 }
@@ -1704,7 +1726,8 @@ end
 -- everything else takes a full rebuild (F).
 ------------------------------------------------
 local FAST = { AWARD = true, ADJUST = true, DECAY = true, DEL_HIST = true, LOOT = true, DEL_LOOT = true,
-	STANDBY = true, PRICE = true, CHECKPOINT = true, TEAMINFO = true }
+	STANDBY = true, PRICE = true, CHECKPOINT = true, TEAMINFO = true,
+	LCMEMBER = true }
 local LOOT_KIND = { LOOT = true, DEL_LOOT = true }
 local PLAYERS_KIND = { AWARD = true, ADJUST = true, DECAY = true, DEL_HIST = true }
 local DUP = {}                                             -- sentinel: two entries share one index
@@ -1731,8 +1754,8 @@ end
 local function TouchedPlayers(op, bal)
 	local x = op.x
 	if LOOT_KIND[op.ok] then
-		-- AD-84 D-84.7: a zero-cost +1 op for a player with no balance creates no balance / rowOf entry
-		if bal and ZeroPlusOne(x) and bal[x.player] == nil then return {} end
+		-- AD-84 D-84.7 / AD-86: a zero-cost +1 / LC op for a player with no balance creates no balance / rowOf entry
+		if bal and ZeroNonDKP(x) and bal[x.player] == nil then return {} end
 		return { x.player }
 	end
 	if PLAYERS_KIND[op.ok] then return PlayerList(x.players) end
@@ -1849,7 +1872,7 @@ local function Patch(team, teamId, op)
 		Refill(team.mat.Standby[BUCKET], c.standby)
 	elseif op.ok == "PRICE" then
 		Refill(team.mat.MinBids[BUCKET], c.minBids)
-	elseif op.ok == "TEAMINFO" then
+	elseif op.ok == "TEAMINFO" or op.ok == "LCMEMBER" then
 		team.mat.info = c.info                                -- same identity: a guard that keeps the field present
 	end
 	vvCache[team][op.a] = { s = op.s, h = op.h }
@@ -1857,7 +1880,7 @@ local function Patch(team, teamId, op)
 	c.last ={ L = op.L, a = op.a, s = op.s }
 	Wipe(s.history); Wipe(s.loot); Wipe(s.histDeletes); Wipe(s.lootDeletes)
 	Probe("patch")
-	if op.ok == "TEAMINFO" and PRM.TeamInfo and PRM.TeamInfo.NoteFolded then
+	if (op.ok == "TEAMINFO" or op.ok == "LCMEMBER") and PRM.TeamInfo and PRM.TeamInfo.NoteFolded then
 		pcall(PRM.TeamInfo.NoteFolded, PRM.TeamInfo, teamId)       -- AD-76 §2.5 (non-yielding, defers its work)
 	end
 	owed[teamId] = true
@@ -2283,6 +2306,13 @@ function Ops:BuildBase(teamId, K, cutOp, done)
 		-- 6. the base, from fresh tables (never a reference to a group union or a shard op)
 		local bal = {}
 		for p, b in pairs(state.balances) do bal[p] = { dkp = b.dkp, lg = b.lg, ls = b.ls } end
+		local info = CopyInfo(state.info)                       -- AD-76 §2.6 (fresh tables, never aliased)
+		if info.lc then                                         -- AD-86 §3.1: the base keeps promoted members only
+			for n, rec in pairs(info.lc) do
+				if not rec.on then info.lc[n] = nil end
+			end
+			if next(info.lc) == nil then info.lc = nil end
+		end
 		local base = {
 			v = 2,
 			cut = cutOp and { a = cutOp.a, s = cutOp.s, h = cutOp.h } or nil,
@@ -2292,7 +2322,7 @@ function Ops:BuildBase(teamId, K, cutOp, done)
 			roster = state.roster, sup = state.supplied, hist = state.history, loot = state.loot,
 			hby = hby, lby = lby, standby = state.standby, minBids = state.minBids, maxBids = state.maxBids,
 			db = state.db, dkpOthers = state.allowDkpOthers,
-			info = CopyInfo(state.info),                          -- AD-76 §2.6 (fresh tables, never aliased)
+			info = info,
 		}
 		-- one non-yielding check: the team and its base are still the ones this fold started from
 		if PRM:ResolveTeam(teamId) ~= team or team.base ~= B then return Fin(nil, "moved") end
@@ -2669,7 +2699,8 @@ end
 
 -- What DKP Modes fills in for a key a new team does not have (AD-44 §6.2): only comparisons see these.
 local MODE_DEFAULTS = { CostSelection = "Second Bidder", Inflation = 0, OnlineOnly = false, RollMode = "Default",
-	SameZoneOnly = false, AnnounceLoot = false, AnnounceQuality = "EPIC", EnableMsOs = true, Plus1TrackOS = false }
+	SameZoneOnly = false, AnnounceLoot = false, AnnounceQuality = "EPIC", EnableMsOs = true, Plus1TrackOS = false,
+	LCTiebreak = false, LCTiebreakMethod = "auto" }
 
 local function Comparable(t, isModes)
 	local out = Recordable(t, isModes)

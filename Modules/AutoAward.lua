@@ -4,6 +4,7 @@ local CommDKP = core.CommDKP;
 local L = core.L;
 
 function CommDKP:AutoAward(phase, amount, reason) -- phase identifies who to award (1=just raid, 2=just standby, 3=both)
+	local RR = CommDKP.RollRules; if RR and RR.IsNonDKP and RR.IsNonDKP(core.DB.modes) then return end   -- AD-86 §15 (DEF-84.3)
 	local tempList = "";
 	local tempList2 = "";
 	local curTime = time();

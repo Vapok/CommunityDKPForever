@@ -4,6 +4,7 @@
 	Team). The editors have a FIXED height (124 / 187), so typing, validation, Save and Clear never re-stack the pane.
 	The pane (TeamTab.lua, chunk 76G) builds each card once (`Build*Card(pane)`) and fills it on every refresh
 	(`Fill*(card, teamId, team, editable)`). Writes go only through `PRM.TeamInfo:Save` (never to `team.mat`).
+	AD-86 §3.4 adds the shared Loot Council card (Teams and Guild panes; callers pass the data, D-77.11).
 	Insecure frames only (combat-safe). Loads right before TeamTab.lua; TeamTab is resolved at call time.
 --]]
 
@@ -824,4 +825,278 @@ function Cards.FillSchedule(card, teamId, team, editable, opts)
 		h = h + 6 + LINE_H * math.max(1, math.min(2, lines))
 	end
 	card:SetHeight(h)
+end
+
+------------------------------------------------
+-- Loot Council card (AD-86 §3.4; UX U-84.4)
+------------------------------------------------
+local COUNCIL_ROW_H, COUNCIL_LINE_H = 22, 18
+local COUNCIL_EDIT_W, COUNCIL_MSG_SECONDS = 232, 3
+local ROLE_X, CHIP_X, CHIP_W, CHIP_H = 206, 366, 58, 14
+
+local function PaintClassName(fs, name, class)
+	fs:SetText(W.SafeText(name))
+	local c = class and type(RAID_CLASS_COLORS) == "table" and RAID_CLASS_COLORS[class]
+	if c then fs:SetTextColor(c.r, c.g, c.b) else fs:SetTextColor(W.Colour("text")) end
+end
+
+local function CouncilButtons(card)
+	local idle = not card.pending
+	card.Promote:SetEnabled(idle and (card.Edit:GetText() or ""):match("%S") ~= nil)
+	for _, row in ipairs(card.CouncilRows) do row.Demote:SetEnabled(idle) end
+end
+
+local function CouncilFailed(card, why)
+	if why == "role" then
+		SetTransient(card, "err", Lk("CTEAM_INFO_NOEDIT", "Could not save: you can no longer edit this team."))
+	elseif why == "roster" then
+		SetTransient(card, "warn", Lk("LC_NOT_ROSTER", "Not on roster."), COUNCIL_MSG_SECONDS)
+	elseif why == "lc_full" then
+		SetTransient(card, "warn", Lk("LC_FULL", "Council is full."), COUNCIL_MSG_SECONDS)
+	elseif why == "notready" then
+		SetTransient(card, "warn", Lk("CTEAM_GSCHED_NOTREADY", "Guild sync is not ready yet. Try again in a moment."))
+	else
+		Failed(why)
+	end
+end
+
+-- send(name, done) is opts.onPromote / onDemote; done may run later (queued behind a rebuild).
+local function CouncilSend(card, send, name, onOk)
+	if card.pending or not send then return end
+	local token = {}
+	card.pending = token
+	SetTransient(card, nil)
+	CouncilButtons(card)
+	local ran = send(name, function(ok, why)
+		if card.pending ~= token then return end               -- another team is on the card now
+		card.pending = nil
+		if ok then
+			if onOk then onOk() end
+		else
+			CouncilFailed(card, why)
+		end
+		CouncilButtons(card)
+	end)
+	if ran == false and card.pending == token then
+		SetTransient(card, "warn", Lk("CTEAM_INFO_SAVING", "Saving…"))
+	end
+end
+
+-- The completion offered by opts.complete (roster autocomplete), drawn as ghost text after the typed part.
+local function CouncilGhost(card)
+	local text = card.Edit:GetText() or ""
+	local complete = card.opts and card.opts.complete
+	local full = complete and complete(text) or nil
+	card.completion = full
+	if not full then card.Ghost:SetText(""); return end
+	card.Measure:SetText(W.SafeText(text))
+	local width = (card.Measure.GetStringWidth and card.Measure:GetStringWidth()) or 0
+	card.Ghost:ClearAllPoints()
+	card.Ghost:SetPoint("LEFT", card.Edit, "LEFT", 5 + width, 0)
+	card.Ghost:SetText(W.SafeText(full:sub(#text + 1)))
+end
+
+local function CouncilAccept(card)
+	local full = card.completion
+	if not full then return end
+	card.Edit:SetText(full)
+	if card.Edit.SetCursorPosition then card.Edit:SetCursorPosition(#full) end
+	CouncilGhost(card)
+end
+
+local function CouncilPromote(card)
+	local opts = card.opts
+	local text = (card.Edit:GetText() or ""):match("^%s*(.-)%s*$")
+	if not (opts and opts.canEdit) or text == "" then return end
+	local name = text
+	if opts.resolve then name = opts.resolve(text) end
+	if not name then CouncilFailed(card, "roster"); return end
+	CouncilSend(card, opts.onPromote, name, function()
+		card.Edit:SetText("")
+		card.Edit:ClearFocus()
+		CouncilGhost(card)
+	end)
+end
+
+local function CouncilRow(card, i)
+	local row = card.CouncilRows[i]
+	if row then return row end
+	row = CreateFrame("Frame", nil, card.Body)
+	row:SetSize(CARD_W - 2 * W.PAD, COUNCIL_ROW_H)
+	row.Name = W.CreateText(row, "body", nil, "LEFT")
+	row.Name:SetPoint("LEFT", row, "LEFT", 0, 0)
+	row.Name:SetWidth(ROLE_X - 6)
+	row.Role = W.CreateText(row, "caption", nil, "LEFT", "textMuted")
+	row.Role:SetPoint("LEFT", row, "LEFT", ROLE_X, 0)
+	row.Role:SetWidth(CHIP_X - ROLE_X - 6)
+	for _, fs in ipairs({ row.Name, row.Role }) do
+		if fs.SetWordWrap then fs:SetWordWrap(false) end
+	end
+	local r, g, b = W.Colour("FFD100")
+	row.Chip = CreateFrame("Frame", nil, row)
+	row.Chip:SetSize(CHIP_W, CHIP_H)
+	row.Chip:SetPoint("LEFT", row, "LEFT", CHIP_X, 0)
+	row.Chip.Wash = row.Chip:CreateTexture(nil, "BACKGROUND")
+	row.Chip.Wash:SetAllPoints()
+	row.Chip.Wash:SetColorTexture(r, g, b, 0.18)
+	row.Chip.Text = W.CreateText(row.Chip, "caption", Lk("LC_COUNCIL_CHIP", "Council"), "CENTER")
+	row.Chip.Text:SetPoint("CENTER", row.Chip, "CENTER", 0, 0)
+	row.Chip.Text:SetTextColor(r, g, b)
+	row.Demote = W.CreateButton(row, Lk("LC_DEMOTE", "Demote"), function()
+		local opts = card.opts
+		if opts and opts.canEdit and row.player then CouncilSend(card, opts.onDemote, row.player) end
+	end, { width = 72, tone = "danger" })
+	row.Demote:SetHeight(COUNCIL_LINE_H)
+	row.Demote:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+	card.CouncilRows[i] = row
+	return row
+end
+
+-- "+%d more": the hidden names are in its tooltip.
+local function BuildCouncilMore(parent)
+	local more = CreateFrame("Frame", nil, parent)
+	more:SetSize(120, COUNCIL_LINE_H)
+	more:EnableMouse(true)
+	more.Text = W.CreateText(more, "caption", nil, "LEFT", "textMuted")
+	more.Text:SetPoint("LEFT", more, "LEFT", 0, 0)
+	more:SetScript("OnEnter", function(self)
+		if not (GameTooltip and self.names) then return end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(Lk("LC_COUNCIL_CARD", "Loot Council"), 1, 0.82, 0)
+		for _, m in ipairs(self.names) do
+			local c = m.class and type(RAID_CLASS_COLORS) == "table" and RAID_CLASS_COLORS[m.class]
+			GameTooltip:AddLine(W.SafeText(m.name), c and c.r or 1, c and c.g or 1, c and c.b or 1)
+		end
+		GameTooltip:Show()
+	end)
+	more:SetScript("OnLeave", function(self)
+		if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+	end)
+	return more
+end
+
+function Cards.BuildCouncilCard(pane)
+	local card = W.CreateCard(pane, Lk("LC_COUNCIL_CARD", "Loot Council"), CARD_W, 100)
+	card.kind = "council"
+	card.CouncilRows = {}
+	card.AutoLine = W.CreateText(card.Body, "caption", nil, "LEFT", "textMuted")
+	card.Empty = W.CreateText(card.Body, "caption", Lk("LC_NO_ONE", "No one yet."), "LEFT", "textMuted")
+	card.More = BuildCouncilMore(card.Body)
+
+	local foot = CreateFrame("Frame", nil, card.Body)
+	foot:SetSize(CARD_W - 2 * W.PAD, 22)
+	card.Foot = foot
+	foot.Rule = foot:CreateTexture(nil, "BORDER")
+	foot.Rule:SetPoint("BOTTOMLEFT", foot, "TOPLEFT", 0, 4)
+	foot.Rule:SetPoint("BOTTOMRIGHT", foot, "TOPRIGHT", 0, 4)
+	foot.Rule:SetHeight(1)
+	foot.Rule:SetColorTexture(W.Colour("5A5046"))
+
+	local eb = CreateFrame("EditBox", nil, foot)
+	card.Edit = eb
+	eb:SetPoint("LEFT", foot, "LEFT", 0, 0)
+	eb:SetSize(COUNCIL_EDIT_W, 22)
+	eb:SetAutoFocus(false)
+	eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	eb:SetScript("OnTextChanged", function(_, user)
+		if user then SetTransient(card, nil) end
+		CouncilGhost(card)
+		CouncilButtons(card)
+	end)
+	eb:SetScript("OnTabPressed", function() CouncilAccept(card) end)
+	eb:SetScript("OnEnterPressed", function() CouncilAccept(card); CouncilPromote(card) end)
+	W.StyleEditBox(eb, { placeholder = Lk("CTEAM_GRANT_HINT", "Name (roster autocomplete)") })
+	eb:HookScript("OnEditFocusGained", function() ScrollTo(card) end)
+	card.Ghost = W.CreateText(eb, "body", nil, "LEFT", "textMuted")
+	card.Measure = W.CreateText(eb, "body", nil, "LEFT")
+	card.Measure:Hide()
+
+	card.Promote = W.CreateButton(foot, Lk("LC_PROMOTE", "Promote"), function() CouncilPromote(card) end,
+		{ width = BTN_W, tone = "primary" })
+	card.Promote:SetPoint("LEFT", eb, "RIGHT", W.GUT, 0)
+
+	card.MsgIcon = foot:CreateTexture(nil, "ARTWORK")           -- the shared message slot (PaintMessage)
+	card.MsgIcon:SetSize(14, 14)
+	card.MsgIcon:SetPoint("LEFT", card.Promote, "RIGHT", W.GUT, 0)
+	card.MsgIcon:Hide()
+	card.MsgText = W.CreateText(foot, "caption", nil, "LEFT", "textMuted")
+	card.MsgText:SetPoint("LEFT", card.MsgIcon, "RIGHT", 4, 0)
+	card.MsgText:SetPoint("RIGHT", foot, "RIGHT", 0, 0)
+
+	card:HookScript("OnHide", function(self) self.Edit:ClearFocus() end)
+	return card
+end
+
+-- model: { auto = { { name, class, roleText } }, autoLine, promoted = { { name, class } } }
+-- opts: { canEdit, maxRows, onPromote(name, done), onDemote(name, done), resolve(name), complete(text) (optional) }
+function Cards.FillCouncil(card, key, model, opts)
+	if card.key ~= key then                      -- a team change drops the typed name and any message
+		card.key, card.pending, card.transient = key, nil, nil
+		card.Edit:SetText("")
+		PaintMessage(card)
+	end
+	card.opts = opts
+	local canEdit = opts.canEdit and true or false
+
+	local auto, isAuto, promoted = model.auto or {}, {}, {}
+	for _, m in ipairs(auto) do isAuto[m.name] = true end
+	for _, m in ipairs(model.promoted or {}) do
+		if not isAuto[m.name] then promoted[#promoted + 1] = m end   -- officers are members already: no Demote
+	end
+	local count = #auto + #promoted
+	-- with an auto line the officers are unnamed, so a zero count would be wrong
+	card:SetNote((model.autoLine and count == 0) and "" or string.format(Lk("LC_COUNCIL_COUNT", "%d members"), count))
+
+	local y, used = 4, 0
+	local function Place(frame, h)
+		frame:ClearAllPoints()
+		frame:SetPoint("TOPLEFT", card.Body, "TOPLEFT", W.PAD, -y)
+		frame:Show()
+		y = y + h
+	end
+	local function AddRow(m, roleText, isPromoted)
+		used = used + 1
+		local row = CouncilRow(card, used)
+		row.player = m.name
+		PaintClassName(row.Name, m.name, m.class)
+		row.Role:SetText(roleText)
+		row.Chip:SetShown(isPromoted)
+		row.Demote:SetShown(isPromoted and canEdit)
+		Place(row, COUNCIL_ROW_H)
+	end
+
+	if model.autoLine then
+		card.AutoLine:SetText(model.autoLine)
+		Place(card.AutoLine, COUNCIL_LINE_H)
+	else
+		card.AutoLine:Hide()
+	end
+	local autoTag = canEdit and ("  (" .. Lk("LC_AUTO", "auto") .. ")") or ""
+	for _, m in ipairs(auto) do AddRow(m, W.SafeText(m.roleText or "") .. autoTag, false) end
+	local shown = opts.maxRows and math.min(#promoted, opts.maxRows) or #promoted
+	for i = 1, shown do AddRow(promoted[i], "", true) end
+	for i = used + 1, #card.CouncilRows do card.CouncilRows[i]:Hide() end
+
+	if #promoted > shown then
+		local hidden = {}
+		for i = shown + 1, #promoted do hidden[#hidden + 1] = promoted[i] end
+		card.More.names = hidden
+		card.More.Text:SetText(string.format(Lk("LC_MORE", "+%d more"), #hidden))
+		Place(card.More, COUNCIL_LINE_H)
+	else
+		card.More.names = nil
+		card.More:Hide()
+	end
+	if #promoted == 0 then Place(card.Empty, COUNCIL_LINE_H) else card.Empty:Hide() end
+
+	if canEdit then
+		y = y + 8
+		Place(card.Foot, 22)
+		CouncilGhost(card)
+	else
+		card.Edit:ClearFocus()
+		card.Foot:Hide()
+	end
+	CouncilButtons(card)
+	card:SetHeight(W.CARD_HDR + 14 + y)
 end

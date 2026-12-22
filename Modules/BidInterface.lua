@@ -172,6 +172,12 @@ local function BindRaidContext(f)
   W.BindWindowTeam(f, function(self) return self.cdkpCtx end, { onPaint = PaintRaidStrips })
 end
 
+-- AD-86 §5.3.2: in Loot Council this window is never shown, but its context must still name the live auction
+-- (D-38.15 refusal in SendData).
+function CommDKP:SyncBidInterfaceCtx(ctx)
+  if core.BidInterface and ctx then core.BidInterface.cdkpCtx = ctx end
+end
+
 local Bids_Submitted = {};
 local CurrItemForBid, CurrItemIcon;
 

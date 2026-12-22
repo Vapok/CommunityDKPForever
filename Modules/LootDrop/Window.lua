@@ -19,7 +19,7 @@ local function AutoClose_OnUpdate(self, elapsed)
 end
 LD.Window = Win
 
-local pcall, type, ipairs, tonumber, tostring, unpack = pcall, type, ipairs, tonumber, tostring, unpack
+local pcall, type, pairs, ipairs, tonumber, tostring, unpack = pcall, type, pairs, ipairs, tonumber, tostring, unpack
 local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
 
 ------------------------------------------------
@@ -87,6 +87,12 @@ function LD.Busy()
 end
 
 local function IsOfficer() return core.IsOfficer == true end
+
+-- AD-86 §5.8
+local function IsLC()
+	local RR = CommDKP.RollRules
+	return RR ~= nil and RR.IsLootCouncil ~= nil and core.DB ~= nil and RR.IsLootCouncil(core.DB.modes) == true
+end
 
 -- R-48.9 c.5: officer rights are per section (the section's attached context), fail closed on an unusable team.
 local function SecOfficer(sec)
@@ -214,7 +220,11 @@ end
 
 -- BR-44.20: display-only Skip.
 function Win.OnSkip(row)
-	if LD.Busy() then return end
+	-- AD-86 Ruling 1: the council's own ended session (ACTIVE row, no longer live, no auction) passes the busy gate.
+	local LC = CommDKP.LootCouncil
+	local ended = row.state == "ACTIVE" and row.lc and LC and not LC:IsLive(row.itemKey)
+		and not core.BidInProgress and not core.BiddingInProgress
+	if LD.Busy() and not ended then return end
 	local s = LD.session
 	local sec, idx = Model.Locate(s, row)
 	if not SecOfficer(sec) then return end
@@ -305,10 +315,93 @@ local function EnsureOfficerButtons(rf, wantOpen)
 			function() if rf.data then Win.OnOpenBidding(rf.data, rf.sec) end end, { width = OPEN_W })
 		rf.OpenBiddingButton:SetHeight(BTN_H); rf.OpenBiddingButton:SetPoint("RIGHT", rf.SkipButton, "LEFT", -BTN_GAP, 0)
 		rf.OpenBiddingButton:HookScript("OnEnter", function(self)
-			if not self:IsEnabled() then ShowTip(self, Str("LOOTWIN_OPEN_BIDDING", "Open Bidding"), Str("LOOTWIN_BIDDING_BUSY")) end
+			if self:IsEnabled() then return end
+			if rf.lcStart then ShowTip(self, Str("LC_START", "Start"), Str("LC_ONE_AT_A_TIME", "One item at a time"))
+			else ShowTip(self, Str("LOOTWIN_OPEN_BIDDING", "Open Bidding"), Str("LOOTWIN_BIDDING_BUSY")) end
 		end)
 		rf.OpenBiddingButton:HookScript("OnLeave", HideTip)
 	end
+end
+
+------------------------------------------------
+-- AD-86 §5.8 Loot Council row pieces (all created on first use: other modes build none of them)
+------------------------------------------------
+local LC_COUNCIL_W, LC_COUNCIL_H = 108, 24
+local REASON_COLOR = { Bank = { 0.878, 0.690, 0.478, 1 }, DE = { 0.780, 0.482, 1, 1 } }   -- §6.2 #E0B07A / #C77BFF
+
+local function HexColor(hex)
+	return { tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, 1 }
+end
+
+-- color, label of a stored award reason; nil for anything unknown. §5.1 colours come from LC.RESPONSES.
+local function ReasonStyle(lcr)
+	local LC = CommDKP.LootCouncil
+	if not (LC and LC.LCR_VALUES and LC.LCR_VALUES[lcr]) then return nil end
+	local color = REASON_COLOR[lcr]
+	for _, def in pairs(LC.RESPONSES) do
+		if def.lcr == lcr then color = HexColor(def.color) end
+	end
+	if not color then return nil end
+	local fallback = (lcr == "OS" and "Off Spec") or (lcr == "DE" and "Disenchant") or lcr
+	return color, Str("LC_REASON_" .. lcr:upper(), fallback)
+end
+
+local function PaintChip(rf, color, label)
+	local chip = rf.LCChip
+	if not chip then
+		chip = CreateFrame("Frame", nil, rf)
+		chip:SetSize(40, 13)
+		chip.cdkpNoTint = true
+		chip.Fill = chip:CreateTexture(nil, "BACKGROUND"); chip.Fill:SetAllPoints()
+		chip.Edges = CommDKP:CreatePixelBorder(chip, color)
+		chip.Text = chip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		chip.Text:SetPoint("CENTER", chip, "CENTER", 0, 0)
+		rf.LCChip = chip
+	end
+	chip.Fill:SetColorTexture(color[1], color[2], color[3], 0.16)
+	CommDKP:SetPixelBorderColor(chip.Edges, color)
+	chip.Text:SetTextColor(color[1], color[2], color[3], 1)
+	chip.Text:SetText(CommDKP.Widgets.SafeText(label))
+	local w = max(28, ceil(chip.Text:GetStringWidth() or 0) + 10)
+	chip:SetWidth(w)
+	chip:ClearAllPoints(); chip:SetPoint("TOPLEFT", rf, "TOPLEFT", TEXT_LEFT, -24)
+	chip:Show()
+	return w
+end
+
+-- ACTIVE row: "Voting" + Open Council for the council, own response + Change for everyone else. Returns the button.
+local function PaintLCActive(rf, row)
+	local LC, W = CommDKP.LootCouncil, CommDKP.Widgets
+	local button
+	if LC:IsCouncil(nil, LC.CtxFor()) then
+		if not rf.CouncilButton then
+			rf.CouncilButton = W.CreateButton(rf, Str("LC_OPEN_COUNCIL", "Open Council"),
+				function() if LC.ShowVoting then LC:ShowVoting() end end, { tone = "primary", width = LC_COUNCIL_W })
+			rf.CouncilButton:SetHeight(LC_COUNCIL_H); rf.CouncilButton:SetPoint("RIGHT", rf, "RIGHT", -BTN_RIGHT, 0)
+		end
+		button = rf.CouncilButton
+		rf.State:SetText("")
+		PaintChip(rf, P("gold"), Str("LC_VOTING", "Voting"))
+	else
+		if not rf.ChangeButton then
+			rf.ChangeButton = W.CreateButton(rf, Str("LC_CHANGE", "Change"),
+				function() if LC.ShowResponse then LC:ShowResponse() end end, { width = BID_W })
+			rf.ChangeButton:SetHeight(BID_H); rf.ChangeButton:SetPoint("RIGHT", rf, "RIGHT", -BTN_RIGHT, 0)
+		end
+		button = rf.ChangeButton
+		local ra = LC.raider
+		local mine = ra and type(ra.link) == "string" and not IsSecret(ra.link) and ra.link:match("item:(%d+)") == row.itemKey
+		local r = mine and (ra.ack or ra.selected) or nil
+		local def = r and LC.RESPONSES[r]
+		if def then
+			rf.State:SetText("")
+			PaintChip(rf, HexColor(def.color), LC.ResponseLabel(r))
+		else
+			rf.State:SetText(Tint(P("textMuted"), Str("LC_VOTING", "Voting")))
+		end
+	end
+	button:Show()
+	return button
 end
 
 local function BuildSection(n)
@@ -396,6 +489,9 @@ local function Build()
 		-- R-48.10.3: closing only hides; the last boss's loot stays reviewable until the next drop of its context.
 	end)
 
+	local LC = CommDKP.LootCouncil                                  -- AD-86: own response / session end repaint
+	if LC and LC.OnChange then LC:OnChange(function() if frame:IsShown() then Win:Refresh() end end) end
+
 	local info = CreateFrame("Frame")                               -- GET_ITEM_INFO_RECEIVED: one repaint while any row lacks data
 	Win.infoFrame = info
 	info:SetScript("OnEvent", function()
@@ -431,7 +527,7 @@ local function PlusOneKind(row)
 	return "Free"
 end
 
-local function StateLine(row, isOfficer)
+local function StateLine(row, isOfficer, reason)
 	local st = row.state
 	local muted = P("textMuted")
 	if st == "WAITING" then return Tint(muted, Str("LOOTWIN_WAITING")), muted end
@@ -444,7 +540,7 @@ local function StateLine(row, isOfficer)
 		local rc = row.winnerClass and RAID_CLASS_COLORS and RAID_CLASS_COLORS[row.winnerClass]
 		local ncol = rc and { rc.r, rc.g, rc.b } or { 1, 1, 1 }
 		local head = Tint(muted, Str("LOOTWIN_WINNER") .. " ") .. Tint(ncol, name)
-		if PlusOneKind(row) then return head end              -- AD-84 §9.9: no cost text in MS > OS +1 (the count chip follows)
+		if reason or PlusOneKind(row) then return head end    -- AD-84 §9.9 / AD-86 Δ84.14: a chip replaces the cost text
 		return head .. Tint(muted, " " .. Str("LOOTWIN_COST"):format(tostring(row.cost or 0)))
 	end
 	if st == "DISENCHANTED" then return Tint(PURPLE, Str("LOOTWIN_DE")), PURPLE end
@@ -475,7 +571,11 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	SetShown(rf.Rail, active)
 	rf.Name:SetText(CommDKP.Widgets.SafeText(ItemName(row)))
 	rf.Name:SetTextColor(unpack(qc))
-	local text = StateLine(row, isOfficer)
+	local lcMode = IsLC()
+	local reasonColor, reasonText
+	if lcMode and st == "WINNER" then reasonColor, reasonText = ReasonStyle(row.winnerLCR) end
+	local lcActive = lcMode and active and row.lc and CommDKP.LootCouncil ~= nil
+	local text = StateLine(row, isOfficer, reasonColor)
 	rf.State:SetText(text)
 
 	local showOpenBtn = isOfficer and (st == "WAITING" or st == "NOBIDS")
@@ -487,9 +587,25 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	end
 	if rf.OpenBiddingButton then
 		SetShown(rf.OpenBiddingButton, showOpenBtn)
-		if showOpenBtn then SetLook(rf.OpenBiddingButton, not busy, "gold") end
+		if showOpenBtn then
+			if (rf.lcStart or false) ~= lcMode then
+				rf.lcStart = lcMode
+				rf.OpenBiddingButton:SetText(lcMode and Str("LC_START", "Start") or Str("LOOTWIN_OPEN_BIDDING", "Open Bidding"))
+			end
+			SetLook(rf.OpenBiddingButton, not busy, "gold")
+		end
 	end
-	SetShown(rf.BidButton, open)
+	local queued = lcMode and busy and showOpenBtn
+	if queued then rf.State:SetText(Tint(P("textDisabled"), Str("LC_QUEUED", "Queued"))) end
+	if rf.LCChip then rf.LCChip:Hide() end
+	if rf.CouncilButton then rf.CouncilButton:Hide() end
+	if rf.ChangeButton then rf.ChangeButton:Hide() end
+	local lcButton = lcActive and PaintLCActive(rf, row) or nil
+	if rf.timerAnchor ~= lcButton then                        -- the timer sits left of whichever button the row shows
+		rf.timerAnchor = lcButton
+		rf.Timer:ClearAllPoints(); rf.Timer:SetPoint("RIGHT", lcButton or rf.BidButton, "LEFT", -8, 0)
+	end
+	SetShown(rf.BidButton, open and not lcActive)
 	SetShown(rf.Timer, open)
 	SetShown(rf.ProgressBack, open)
 	SetShown(rf.ProgressRule, open)
@@ -499,12 +615,14 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	-- name/state budget: 221 px on button rows (211 with the scrollbar), wider elsewhere (zero overlap)
 	local budget
 	if showSkipBtn then budget = rowW - TEXT_LEFT - 8 - OPEN_W - BTN_GAP - SKIP_W - BTN_RIGHT
+	elseif lcActive then
+		budget = rowW - TEXT_LEFT - 8 - (lcButton == rf.CouncilButton and LC_COUNCIL_W or BID_W) - BTN_RIGHT - (open and 52 or 0)
 	elseif open then budget = rowW - TEXT_LEFT - 8 - BID_W - 8 - 44 - BTN_RIGHT
 	else budget = rowW - TEXT_LEFT - 8 - 30 end
 	rf.Name:SetWidth(budget); rf.State:SetWidth(budget)
 	-- AD-54 5.5.3 (S-4): accepted-bid indicator, only on the open ACTIVE row; State is narrowed AFTER the budget call
 	local shownAck = false
-	local ack, BA = open and row.ack or nil, CommDKP.BidAck
+	local ack, BA = (open and not lcActive) and row.ack or nil, CommDKP.BidAck
 	if ack and BA and BA.Text then
 		local stateW = ceil(rf.State:GetStringWidth() or 0)
 		local ackW = budget - stateW - 26                         -- 12 gap + 10 check + 4
@@ -541,12 +659,13 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	-- AD-73 U-69.4: winner's recorded spec chip at the end of the cost text + 7 px (WINNER rows only, toggle ON)
 	local ST, W, chip = CommDKP.SpecTier, CommDKP.Widgets, rf.WinnerSpec
 	local p1kind = st == "WINNER" and PlusOneKind(row) or nil
-	if st == "WINNER" and not p1kind and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) and not chip and W.CreateSpecChip then
+	local specOn = st == "WINNER" and not p1kind and not reasonColor
+	if specOn and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) and not chip and W.CreateSpecChip then
 		chip = W.CreateSpecChip(rf, 22, 13)                       -- pooled with the row, created once on the first awarded paint
 		rf.WinnerSpec = chip
 	end
 	if chip then
-		if st == "WINNER" and not p1kind and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) then
+		if specOn and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) then
 			chip:ClearAllPoints()
 			chip:SetPoint("TOPLEFT", rf, "TOPLEFT", TEXT_LEFT + ceil(rf.State:GetStringWidth() or 0) + 7, -24)
 			W.PaintSpecChip(chip, row.winnerSpec)
@@ -574,9 +693,17 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 			W.PaintCountChip(cc, nil)
 		end
 	end
+	if reasonColor then
+		local cw = PaintChip(rf, reasonColor, reasonText)
+		local room = max(40, budget - cw - 8)                  -- the name line yields, the chip keeps its width
+		rf.State:SetWidth(room)
+		rf.LCChip:ClearAllPoints()
+		rf.LCChip:SetPoint("TOPLEFT", rf, "TOPLEFT", TEXT_LEFT + min(ceil(rf.State:GetStringWidth() or 0), room) + 7, -24)
+	end
 	rf.Hit:SetWidth(min(260, budget + 30))
 	if open then Win:UpdateTimer(Win.lastRemaining, rf) end
 	rf:Show()
+	return queued
 end
 
 local function PaintSection(sf, sec)
@@ -632,6 +759,10 @@ local function PaintFooter(v)
 		foot.Caption:SetTextColor(unpack(P("gold")))
 		f.AutoBar:SetWidth(max(1, ((LD.WINDOW_W or 450) - 2) * min(1, left / LD.AUTO_CLOSE_SECONDS)))
 		f.AutoBar:Show()
+	elseif f.lcQueued then
+		foot.Caption:SetText(Str("LC_ONE_AT_A_TIME", "One item at a time"))
+		foot.Caption:SetTextColor(unpack(P("textMuted")))
+		f.AutoBar:Hide()
 	else
 		foot.Caption:SetText(total > 0 and Str("LOOTWIN_FOOTER_N"):format(done, total) or "")
 		foot.Caption:SetTextColor(unpack(P("textMuted")))
@@ -706,6 +837,7 @@ function Win:Refresh()
 
 	secUsed, rowUsed = 0, 0
 	local y, activeY = 0, nil
+	f.lcQueued = false
 	for _, sec in ipairs(v.sections) do
 		local sf = AcquireSection()
 		local secOfficer = SecOfficer(sec)                          -- re-read on every paint (F-1), per section
@@ -715,7 +847,7 @@ function Win:Refresh()
 		for _, row in ipairs(sec.rows) do
 			local rf = AcquireRow()
 			rf:ClearAllPoints(); rf:SetPoint("TOPLEFT", f.Child, "TOPLEFT", 0, -y)
-			PaintRow(rf, row, sec, secOfficer, busy)
+			if PaintRow(rf, row, sec, secOfficer, busy) then f.lcQueued = true end
 			if row.state == "ACTIVE" and row.phase ~= "closed" then activeY = y end
 			y = y + ROW_PITCH
 		end

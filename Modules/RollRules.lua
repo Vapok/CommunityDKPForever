@@ -21,6 +21,30 @@ function R.IsPlusOne(m)
 	return type(m) == "table" and m.mode == "MS > OS +1"
 end
 
+-- AD-86: "Loot Council" (no DKP, no roll capture by the auction engine).
+function R.IsLootCouncil(m)
+	return type(m) == "table" and m.mode == "Loot Council"
+end
+
+-- Modes that never spend or award DKP.
+function R.IsNonDKP(m)
+	return R.IsPlusOne(m) or R.IsLootCouncil(m)
+end
+
+function R.NonDKPKind(m) -- "p1" | "lc" | nil
+	return (R.IsPlusOne(m) and "p1") or (R.IsLootCouncil(m) and "lc") or nil
+end
+
+-- Read-time default false; never written on read.
+function R.LCTiebreak(m)
+	return type(m) == "table" and m.LCTiebreak == true
+end
+
+-- Anything but "player" (nil, unknown) reads "auto"; never written on read.
+function R.LCTiebreakMethod(m)
+	return (type(m) == "table" and m.LCTiebreakMethod == "player") and "player" or "auto"
+end
+
 -- Read-time default false; never written on read.
 function R.TrackOS(m)
 	return type(m) == "table" and m.Plus1TrackOS == true

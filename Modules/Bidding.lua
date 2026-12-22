@@ -246,6 +246,9 @@ local function RollPattern()
   return rollPat
 end
 
+-- AD-86 §2.2: the same pattern for the Loot Council Player `/roll` capture (Session.lua).
+function CommDKP:GetRollPattern() return RollPattern() end
+
 -- AD-84 §8.3: `#P` roll capture. Group members only, no roster check (PUGs), 1-100 = MS / 1-99 = OS, a `!bid`
 -- declaration beats the range. Logic only: the paint is requested, never done here (AD-63).
 local function Plus1_OnRoll(name, roll, low, high)
@@ -788,8 +791,8 @@ local function WhisperTeamDKP(PRM, name, cmd)
 end
 
 function CommDKP:WhisperAvailableDKP(name, cmd)
-  if CommDKP.RollRules and CommDKP.RollRules.IsPlusOne(core.DB.modes) then   -- AD-85 §6/§9 (85H): no DKP in MS > OS +1
-    CommDKP:SendChat(L["PLUS1_BLOCKED"], "WHISPER", nil, name)
+  if CommDKP.RollRules and CommDKP.RollRules.IsNonDKP(core.DB.modes) then   -- AD-85 §6/§9 (85H) / AD-86: no DKP
+    CommDKP:SendChat(CommDKP:NonDKPBlockedText(), "WHISPER", nil, name)
     return
   end
   local PRM = CommDKP.PRM
@@ -1050,6 +1053,12 @@ if CommDKP.PlusOneView and CommDKP.PlusOneView.Register then
 end
 
 function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
+  -- AD-86 §2.2 (Δ84.16): Loot Council never opens the Bidding window.
+  local RR = CommDKP.RollRules
+  if RR and RR.IsLootCouncil and RR.IsLootCouncil(core.DB.modes) and CommDKP.LootCouncil then
+    return CommDKP.LootCouncil:Start(loot, lootIcon, itemName)
+  end
+
   local minBid, maxBid, itemID;
 
   mode = core.DB.modes.mode;
@@ -1633,12 +1642,15 @@ function CommDKP:StartBidTimer(seconds, title, itemIcon)
         BA:EndAuctionFor(key, "closed")
         if BA.own and BA.own.itemKey == key then BA:OnOwnEnd("closed") end
       end
-      if CurrItemForBid and core.BidInProgress then
-        CommDKP:SendChat(L["BIDDINGCLOSED"], "RAID_WARNING")
-        events:UnregisterEvent("CHAT_MSG_SYSTEM")
+      -- AD-86: a Loot Council session holds BidInProgress; its Release ends the context later
+      if not (CommDKP.LootCouncil and CommDKP.LootCouncil.session) then
+        if CurrItemForBid and core.BidInProgress then
+          CommDKP:SendChat(L["BIDDINGCLOSED"], "RAID_WARNING")
+          events:UnregisterEvent("CHAT_MSG_SYSTEM")
+        end
+        core.BidInProgress = false;
+        EndAuctionContext()                    -- AD-42 §4.1: timer end
       end
-      core.BidInProgress = false;
-      EndAuctionContext()                      -- AD-42 §4.1: timer end
       if _G["CommDKPBiddingStartBiddingButton"] then
         _G["CommDKPBiddingStartBiddingButton"]:SetText(L["STARTBIDDING"])
         _G["CommDKPBiddingStartBiddingButton"]:SetScript("OnClick", function (self)

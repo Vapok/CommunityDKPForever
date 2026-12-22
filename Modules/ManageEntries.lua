@@ -6,9 +6,9 @@ local L = core.L;
 local LibDD = LibStub:GetLibrary("LibUIDropDownMenu-4.0");
 local DD = CommDKP.DD                     -- AD-16.3: selector protocol (GuildRankDropDown, TeamListDropDown)
 local W = CommDKP.Widgets
-local function P1Key(key)             -- AD-85 §6 Δ9: MS > OS +1 `_P1` twin, read when a tooltip / confirm opens
+local function P1Key(key)             -- AD-85 §6 Δ9 / AD-86 §2.2: non-DKP `_P1` twin, read when a tooltip / confirm opens
 	local RR = CommDKP.RollRules
-	if RR and RR.IsPlusOne and RR.IsPlusOne(core.DB.modes) and L[key.."_P1"] then return key.."_P1" end
+	if RR and RR.IsNonDKP and RR.IsNonDKP(core.DB.modes) and L[key.."_P1"] then return key.."_P1" end
 	return key
 end
 local MANAGE_COL = 165                    -- UX §12.3.4: three equal 165 px button columns, 8 px gutter
@@ -1956,12 +1956,12 @@ function CommDKP:ManageEntries()
 	CommDKP.ConfigTab3.LayoutWhitelistCard = LayoutWhitelistCard
 	CommDKP.ConfigTab3.ApplyRosterTools = ApplyRosterTools        -- AD-43 §4.1
 
-	-- AD-85 §6 (Δ9, 85H): MS > OS +1 hides the DKP-only Reset Previous DKP and Purge List buttons (no restack; card heights unchanged).
+	-- AD-85 §6 (Δ9, 85H) / AD-86 §2.2: non-DKP modes hide the DKP-only Reset Previous DKP and Purge List buttons (no restack; card heights unchanged).
 	local function ApplyPlusOneManage(on)
 		local tab = CommDKP.ConfigTab3
 		if on == nil then
 			local RR = CommDKP.RollRules
-			on = RR and RR.IsPlusOne and RR.IsPlusOne(core.DB.modes)
+			on = RR and RR.IsNonDKP and RR.IsNonDKP(core.DB.modes)
 		end
 		on = on and true or false
 		if tab.reset_previous_dkp then tab.reset_previous_dkp:SetShown(not on) end

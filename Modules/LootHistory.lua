@@ -225,8 +225,9 @@ local function DeleteLootHistoryEntry(index)
 		tempTable.p1c = origRow.p1c
 		if origRow.p1t ~= nil then tempTable.p1t = origRow.p1t end
 	end
+	if origRow.lcr ~= nil then tempTable.lcr = origRow.lcr end   -- AD-86 §6.1: the reversal row carries the reason
 
-	if search_player and origRow.p1c == nil then            -- +1 rows are zero-cost: never touch a DKP balance
+	if search_player and origRow.p1c == nil and origRow.lcr == nil then   -- +1 / LC rows are zero-cost: never touch a DKP balance
 		CommDKP:GetTable(CommDKP_DKPTable, true)[search_player[1][1]].dkp = CommDKP:GetTable(CommDKP_DKPTable, true)[search_player[1][1]].dkp + tempTable.cost 							-- refund previous looter
 		CommDKP:GetTable(CommDKP_DKPTable, true)[search_player[1][1]].lifetime_spent = CommDKP:GetTable(CommDKP_DKPTable, true)[search_player[1][1]].lifetime_spent + tempTable.cost 		-- remove from lifetime_spent
 	end
@@ -239,7 +240,7 @@ local function DeleteLootHistoryEntry(index)
 	CommDKP:LootHistory_Update(L["NOFILTER"]);
 end
 
-local P1On                                                 -- AD-84: forward declaration (defined with the tooltip helpers)
+local P1On, NDOn, LCOn                                     -- AD-84 / AD-86: forward declarations (defined with the tooltip helpers)
 
 local function CommDKPDeleteMenu(index)
 	local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), index, "index")
@@ -255,7 +256,7 @@ local function CommDKPDeleteMenu(index)
 	local entry = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]    -- AD-40 §7.5: described as clicked
 	local describe = ("delete the loot history entry %s won by %s"):format(tostring(entry.loot), tostring(entry.player))
 
-	if P1On() then                                            -- AD-85 §8 / Δ11: no DKP / refund wording
+	if NDOn() then                                            -- AD-85 §8 / Δ11 / AD-86: no DKP / refund wording
 		local pl = entry.player or ""
 		deleteString = (L["LOOT_DEL_P1"] or "Delete this entry?\n\n%s won %s."):format(search2 and ("|c"..c.hex..pl.."|r") or pl, tostring(entry.loot))
 	end
@@ -282,7 +283,7 @@ end
 local function RightClickLootMenu(self, index)  -- called by right click function on ~201 row:SetScript
 	local search = CommDKP:Table_Search(CommDKP:GetTable(CommDKP_Loot, true), index, "index")
 	menu = {
-		{ text = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["loot"]..(P1On() and "" or (" "..L["FOR"].." "..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["cost"].." "..L["DKP"])), isTitle = true},
+		{ text = CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["loot"]..(NDOn() and "" or (" "..L["FOR"].." "..CommDKP:GetTable(CommDKP_Loot, true)[search[1][1]]["cost"].." "..L["DKP"])), isTitle = true},
 		{ text = "Delete Entry", func = function()
 			CommDKPDeleteMenu(index)
 		end },
@@ -568,6 +569,13 @@ local COLUMNS_MSOS = {  -- AD-73 §10.5 (U-69.6): Σ 510; item 176 -> 156 and bo
 	{ key = "cost",   w = 52,  align = "RIGHT",  label = COLUMNS[4].label },
 	{ key = "boss",   w = 86,  align = "LEFT",   label = COLUMNS[5].label },
 }
+local COLUMNS_LC = {   -- AD-86 §6.2 (U-84.11): Σ 510; Reason replaces Cost + Spec
+	{ key = "date",   w = 84,  align = "LEFT",   label = COLUMNS[1].label },
+	{ key = "player", w = 96,  align = "LEFT",   label = COLUMNS[2].label },
+	{ key = "item",   w = 166, align = "LEFT",   label = COLUMNS[3].label },
+	{ key = "reason", w = 76,  align = "CENTER", label = function() return L["LC_HIST_REASON"] or "Reason" end },
+	{ key = "boss",   w = 88,  align = "LEFT",   label = COLUMNS[5].label },
+}
 local COLUMNS_P1 = {   -- AD-84 §9.7 (U-81.11): Σ 510; Count replaces Cost + Spec
 	{ key = "date",   w = 84,  align = "LEFT",   label = COLUMNS[1].label },
 	{ key = "player", w = 100, align = "LEFT",   label = COLUMNS[2].label },
@@ -580,9 +588,19 @@ local function ColW(key, cols)
 	return 0
 end
 local BOSS_TEXT_W_BY = { [false] = ColW("boss") - 2 * CELL_PAD, [true] = ColW("boss", COLUMNS_MSOS) - 2 * CELL_PAD,
-	plus1 = ColW("boss", COLUMNS_P1) - 2 * CELL_PAD }   -- 90 / 74; BR-15.2.3: by key
+	plus1 = ColW("boss", COLUMNS_P1) - 2 * CELL_PAD,   -- 90 / 74; BR-15.2.3: by key
+	lc = ColW("boss", COLUMNS_LC) - 2 * CELL_PAD }
 local BOSS_TEXT_W = BOSS_TEXT_W_BY[false]
-local LABEL_KEYS = { "date", "player", "item", "spec", "cost", "count", "boss" }
+local LABEL_KEYS = { "date", "player", "item", "spec", "cost", "count", "reason", "boss" }
+-- AD-86 §5.1 / §6.2: stored `lcr` -> { locale key, English fallback, chip hex }. Unknown / nil stays blank.
+local LC_REASONS = {
+	BiS   = { "LC_REASON_BIS",   "BiS",        "FFD100" },
+	Major = { "LC_REASON_MAJOR", "Major",      "6CCB5F" },
+	Minor = { "LC_REASON_MINOR", "Minor",      "40BFE6" },
+	OS    = { "LC_REASON_OS",    "Off Spec",   "8C97A6" },
+	Bank  = { "LC_REASON_BANK",  "Bank",       "E0B07A" },
+	DE    = { "LC_REASON_DE",    "Disenchant", "C77BFF" },
+}
 local MS_HEX_FALLBACK, OS_HEX = "ffd4af37", "ff8C97A6"
 local ITEM_ICON_X, ITEM_TEXT_X = 5, 26               -- §13.5.2: 16x16 icon at +5, link text at +26
 local GUIDE_COLOR = { 0.478, 0.373, 0.165, 0.35 }    -- trimQuiet @ 35 % (§13.5.1)
@@ -698,6 +716,53 @@ end
 P1On = function()                                     -- AD-84: the viewed team's modes (core.DB.modes) are MS > OS +1
 	local RR = CommDKP.RollRules
 	return RR ~= nil and RR.IsPlusOne ~= nil and core.DB ~= nil and RR.IsPlusOne(core.DB.modes) and true or false
+end
+
+NDOn = function()                                     -- AD-86: either non-DKP mode; hides DKP wording and values
+	local RR = CommDKP.RollRules
+	return RR ~= nil and RR.IsNonDKP ~= nil and core.DB ~= nil and RR.IsNonDKP(core.DB.modes) and true or false
+end
+
+LCOn = function()
+	local RR = CommDKP.RollRules
+	return RR ~= nil and RR.IsLootCouncil ~= nil and core.DB ~= nil and RR.IsLootCouncil(core.DB.modes) and true or false
+end
+
+local function ReasonText(def)
+	return L[def[1]] or def[2]
+end
+
+local function HexRGB(hex)
+	return tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255
+end
+
+-- AD-86 §6.2: full-word Reason chip (count-chip style, fixed colours), built lazily in the Loot Council layout.
+local function CreateReasonChip(parent)
+	local chip = CreateFrame("Frame", nil, parent)
+	chip:SetSize(40, 14)
+	chip:EnableMouse(false)
+	chip.cdkpNoTint = true
+	chip.Fill = chip:CreateTexture(nil, "BACKGROUND")
+	chip.Fill:SetAllPoints()
+	chip.Fill:SetColorTexture(0, 0, 0, 0)
+	chip.Edges = CommDKP:CreatePixelBorder(chip, C("textMuted"))
+	chip.Text = chip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	chip.Text:SetPoint("CENTER", chip, "CENTER", 0, 0)
+	chip:Hide()
+	return chip
+end
+
+local function PaintReasonChip(chip, lcr)
+	if not chip then return end
+	local def = lcr ~= nil and LC_REASONS[lcr] or nil
+	if not def then chip:Hide() return end
+	local r, g, b = HexRGB(def[3])
+	chip.Fill:SetColorTexture(r, g, b, 0.18)
+	CommDKP:SetPixelBorderColor(chip.Edges, { r, g, b, 1 })
+	chip.Text:SetTextColor(r, g, b, 1)
+	chip.Text:SetText(W.SafeText(ReasonText(def)))
+	chip:SetWidth((tonumber(chip.Text:GetStringWidth()) or 0) + 12)
+	chip:Show()
 end
 
 -- Count chip kind (§9.7, Δ-81.12): nil = legacy row (blank).
@@ -832,7 +897,14 @@ local function Row_OnEnter(self)
 
 	-- AD-74 §2.4: tolerant reader, local `dkp = {...}` or wire-form `dkplist = {...}`
 	local dkpList = (type(entry.dkp) == "table" and entry.dkp) or (type(entry.dkplist) == "table" and entry.dkplist) or nil
-	local p1 = P1On()                                            -- AD-85 §8: no bids / DKP values in +1
+	if LCOn and LCOn() then                                  -- AD-86 §6.2: concise reason info (legacy rows: none)
+		local def = entry.lcr ~= nil and LC_REASONS[entry.lcr] or nil
+		if def then
+			tooltip:AddLine((L["LC_HIST_REASON_LINE"] or "Reason: %s"):format("|cff"..def[3]..ReasonText(def).."|r"))
+			tooltip:AddLine(L["LC_HIST_COST"] or "Cost: none", 0.55, 0.59, 0.65)
+		end
+	end
+	local p1 = (NDOn or P1On)()                                  -- AD-85 §8 / AD-86: no bids / DKP values in non-DKP modes
 	local bids = (not p1) and entry.bids or nil
 	if p1 then dkpList = nil end
 	if bids or dkpList or entry.rolls then  		-- displays bids/rolls/dkp values if "Log Bids" checked in modes
@@ -953,7 +1025,7 @@ local function Row_OnMouseDown(self, button)
 		elseif IsAltKeyDown() then
 			local _, _, date1, date2, date3 = SplitDate(DisplayDate(entry))
 			ChatFrame1EditBox:Show();
-			ChatFrame1EditBox:SetText(ChatFrame1EditBox:GetText()..entry["player"].." "..L["WON"].." "..itemToLink.." "..L["OFF"].." "..entry["boss"].." "..L["IN"].." "..entry["zone"].." ("..date2.."/"..date3.."/"..date1..")"..(P1On() and "" or (" "..L["FOR"].." "..-entry["cost"].." "..L["DKP"])))
+			ChatFrame1EditBox:SetText(ChatFrame1EditBox:GetText()..entry["player"].." "..L["WON"].." "..itemToLink.." "..L["OFF"].." "..entry["boss"].." "..L["IN"].." "..entry["zone"].." ("..date2.."/"..date3.."/"..date1..")"..(NDOn() and "" or (" "..L["FOR"].." "..-entry["cost"].." "..L["DKP"])))
 			ChatFrame1EditBox:SetFocus();
 		end
 	end
@@ -989,13 +1061,22 @@ local function ApplyLootColumns(tab, msos, p1)
 	local sf, strip, grid, rows = tab.LogTable, tab.LogStrip, tab.LogGrid, tab.LogRows
 	if not (sf and strip and grid and rows) then return end
 	msos = msos and true or false
-	local key = p1 and "plus1" or msos                      -- AD-84: the +1 layout wins over the MS/OS one
+	local lc = LCOn()
+	local key = (lc and "lc") or (p1 and "plus1") or msos   -- AD-84 / AD-86: a non-DKP layout wins over the MS/OS one
 	if sf.cdkpMsOs == key then return end
 	sf.cdkpMsOs = key
-	local cols = p1 and COLUMNS_P1 or (msos and COLUMNS_MSOS or COLUMNS)
+	local cols = (lc and COLUMNS_LC) or (p1 and COLUMNS_P1) or (msos and COLUMNS_MSOS) or COLUMNS
 	local xs, x = {}, 0
 	for ci, col in ipairs(cols) do xs[ci] = x; x = x + col.w end
-	for _, key in ipairs(LABEL_KEYS) do strip.LabelByKey[key]:Hide() end
+	if lc and not strip.LabelByKey.reason then               -- AD-86: header built on first use (its ticks already exist)
+		local col = COLUMNS_LC[4]
+		local lbl = W.CreateText(strip, "label", col.label(), col.align, "gold")
+		lbl:SetWordWrap(false)
+		strip.LabelByKey.reason = lbl
+	end
+	for _, key in ipairs(LABEL_KEYS) do
+		if strip.LabelByKey[key] then strip.LabelByKey[key]:Hide() end
+	end
 	for ci, col in ipairs(cols) do
 		local lbl = strip.LabelByKey[col.key]
 		lbl:ClearAllPoints()
@@ -1028,6 +1109,10 @@ local function ApplyLootColumns(tab, msos, p1)
 			elseif col.key == "count" then
 				row.CountChip:ClearAllPoints()
 				row.CountChip:SetPoint("CENTER", row, "LEFT", xs[ci] + col.w / 2, 0)
+			elseif col.key == "reason" then
+				row.ReasonChip = row.ReasonChip or CreateReasonChip(row)
+				row.ReasonChip:ClearAllPoints()
+				row.ReasonChip:SetPoint("CENTER", row, "LEFT", xs[ci] + col.w / 2, 0)
 			else
 				AnchorCell(row.cells[col.key], row, col, xs[ci])
 				if col.key == "item" then
@@ -1036,9 +1121,10 @@ local function ApplyLootColumns(tab, msos, p1)
 				end
 			end
 		end
-		if not msos or p1 then W.PaintSpecChip(row.SpecChip, nil) end   -- hidden in the shipped layout (stored spec untouched)
+		if not msos or p1 or lc then W.PaintSpecChip(row.SpecChip, nil) end   -- hidden in the shipped layout (stored spec untouched)
 		if not p1 then W.PaintCountChip(row.CountChip, nil) end
-		row.cells.cost:SetShown(not p1)
+		if not lc then PaintReasonChip(row.ReasonChip, nil) end
+		row.cells.cost:SetShown(not (p1 or lc))
 	end
 end
 
@@ -1152,6 +1238,7 @@ end
 local function PaintRow(row, entry, prev)
 	local msos = LootMsOs()
 	local p1 = P1On()
+	local lc = LCOn()
 	row.entry = entry
 	local cells = row.cells
 	local deletedView = activeFilter == L["DELETEDENTRY"]
@@ -1163,6 +1250,7 @@ local function PaintRow(row, entry, prev)
 		row.icon:Hide()
 		W.PaintSpecChip(row.SpecChip, nil)
 		W.PaintCountChip(row.CountChip, nil)
+		PaintReasonChip(row.ReasonChip, nil)
 		row.EventText:SetText(W.SafeText(EventText(entry, CommDKP:GetTable(CommDKP_Loot, true))))
 		row.EventText:SetTextColor(unpack(C("textMuted")))
 		row.EventText:Show()
@@ -1176,7 +1264,7 @@ local function PaintRow(row, entry, prev)
 		for _, fs in pairs(cells) do fs:Show() end
 		row.icon:Show()
 	end
-	cells.cost:SetShown(not p1)
+	cells.cost:SetShown(not (p1 or lc))
 
 	-- Date
 	cells.date:SetText(day)
@@ -1218,14 +1306,15 @@ local function PaintRow(row, entry, prev)
 	if zone ~= "" and not deletedView then
 		cells.boss:SetText(boss.." |cffb9a789"..zone.."|r")
 		local w = cells.boss:GetStringWidth() or 0
-		if w > BOSS_TEXT_W_BY[p1 and "plus1" or msos] then cells.boss:SetText(boss) end
+		if w > BOSS_TEXT_W_BY[(lc and "lc") or (p1 and "plus1") or msos] then cells.boss:SetText(boss) end
 	else
 		cells.boss:SetText(boss)
 	end
 
 	-- Spec chip: legacy rows without a valid spec stay blank (never inferred as MS); hidden when the toggle is OFF
-	W.PaintSpecChip(row.SpecChip, (msos and not p1) and SpecTier.Norm(entry.spec) or nil)
+	W.PaintSpecChip(row.SpecChip, (msos and not p1 and not lc) and SpecTier.Norm(entry.spec) or nil)
 	W.PaintCountChip(row.CountChip, p1 and CountKind(entry) or nil)   -- legacy rows without p1c stay blank
+	PaintReasonChip(row.ReasonChip, lc and entry.lcr or nil)          -- AD-86: rows without lcr stay blank
 
 	row.dayRule:SetShown(prev ~= nil and SplitDate(DisplayDate(prev)) ~= day)
 	row.reassignBar:SetShown(entry.reassigned and true or false)

@@ -17,7 +17,7 @@ PRM.ACTIONS = {
 	ROSTER_EDIT = "roster.edit", STANDBY_EDIT = "standby.edit", DKP_ADJUST = "dkp.adjust", DKP_DECAY = "dkp.decay",
 	LOOT_AWARD = "loot.award", BID_RUN = "bid.run", TIMER_RUN = "timer.run", HISTORY_DELETE = "history.delete",
 	PRICE_EDIT = "price.edit", SETTINGS_EDIT = "settings.edit", ROLES_EDIT = "roles.edit",
-	INFO_EDIT = "info.edit",
+	INFO_EDIT = "info.edit", LC_EDIT = "lc.edit",
 	TEAM_TRANSFER = "team.transfer", TEAM_COMPACT = "team.compact", TEAM_DISSOLVE = "team.dissolve", TEAM_RENAME = "team.rename",
 	ANY_OFFICER = "any.officer",      -- pseudo-action: "is an officer of the team" (context-derived core.IsOfficer)
 }
@@ -29,6 +29,7 @@ local A = PRM.ACTIONS
 Roles.MATRIX = {
 	[A.ROSTER_EDIT]    = { CREATOR = true, CO_LEADER = true },
 	[A.INFO_EDIT]      = { CREATOR = true, CO_LEADER = true },
+	[A.LC_EDIT]        = { CREATOR = true, CO_LEADER = true, MASTER_LOOTER = true },   -- AD-86 §3.1
 	[A.STANDBY_EDIT]   = { CREATOR = true, CO_LEADER = true },
 	[A.DKP_ADJUST]     = { CREATOR = true, CO_LEADER = true },
 	[A.DKP_DECAY]      = { CREATOR = true, CO_LEADER = true },

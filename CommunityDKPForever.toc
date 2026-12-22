@@ -106,6 +106,10 @@ Modules/LootDrop/Announce.lua
 Modules/LootDrop/Tracker.lua
 Modules/LootDrop/Window.lua
 Modules/LootDrop/LootTest.lua
+Modules/LootCouncil/Core.lua
+Modules/LootCouncil/Session.lua
+Modules/LootCouncil/ResponseUI.lua
+Modules/LootCouncil/VotingUI.lua
 Modules/exportDKP.lua
 Modules/Repair.lua
 Modules/RaidTimer.lua

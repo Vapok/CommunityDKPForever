@@ -521,7 +521,7 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 			local p1 = IsP1()
 			if string.find(arg1, "!standby") == 1 and p1 then
 				local who = ...
-				if who and SendChatMessage then SendChatMessage(L["PLUS1_BLOCKED"] or "Not used in MS > OS +1.", "WHISPER", nil, who) end   -- AD-85 §9
+				if who then CommDKP:SendChat(L["PLUS1_BLOCKED"] or "Not used in MS > OS +1.", "WHISPER", nil, who) end   -- AD-85 §9 (SendChat: PRM-004)
 			elseif core.StandbyActive and string.find(arg1, "!standby") == 1 and CommDKP.PRM and CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetExecContext()) then
 				CommDKP_Standby_Handler(arg1, ...)		-- AD-43 §7A.1 K-1: a team opt-in is heard during an auction
 			elseif (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "！dkp") == 1) then

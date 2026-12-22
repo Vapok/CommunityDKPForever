@@ -203,9 +203,9 @@ function Store:UpgradeTeam(team)
 	return true, moved
 end
 
--- AD-75: true for an op a v1.x fold cannot walk past (COMPACT, or a v2 CHECKPOINT carrying x.v).
+-- AD-75: true for an op a v1.x fold cannot walk past (COMPACT, TEAMINFO, LCMEMBER (AD-86), or a v2 CHECKPOINT carrying x.v).
 function Store.IsV2Artifact(op)
-	return type(op) == "table" and (op.ok == "COMPACT" or op.ok == "TEAMINFO"
+	return type(op) == "table" and (op.ok == "COMPACT" or op.ok == "TEAMINFO" or op.ok == "LCMEMBER"
 		or (op.ok == "CHECKPOINT" and type(op.x) == "table" and op.x.v ~= nil))
 end
 

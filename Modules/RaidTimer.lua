@@ -314,7 +314,8 @@ function CommDKP:StartRaidTimer(pause, syncTimer, syncSecondCount, syncMinuteCou
 			CommDKP.ConfigTab2.RaidTimerContainer.BonusHeader:Show();
 			CommDKP.ConfigTab2.RaidTimerContainer.Bonus:SetText("|cff00ff00"..totalAwarded.."|r");
 
-			if IsInRaid() and CommDKP:CheckRaidLeader() and core.RaidInProgress then
+			if IsInRaid() and CommDKP:CheckRaidLeader() and core.RaidInProgress
+				and not (CommDKP.RollRules and CommDKP.RollRules.IsPlusOne(core.DB.modes)) then   -- AD-85 Δ7: no hidden DKP in +1
 				AwardRaid(core.DB.DKPBonus.IntervalBonus, L["TIMEINTERVALBONUS"])
 			end
 		end

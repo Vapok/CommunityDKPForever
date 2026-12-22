@@ -147,6 +147,82 @@ function TI:Save(idx, fields, done)
 end
 
 ------------------------------------------------
+-- AD-86 §3.2: Loot Council membership (read model + authoring). The "lcm:<idx>:<name>" registers are the store.
+------------------------------------------------
+local lcRev = 0                                                -- bumped by NoteChanged
+local councilCache = {}                                        -- [idx] = { rev, lww, list }
+
+-- Sorted promoted names (on == true). The list is cached and shared: callers must not modify it.
+-- Never creates the __gsync store.
+function TI.CouncilList(idx)
+	idx = tostring(idx)
+	local st = GS.Journal:Peek()
+	local lww = st and type(st.lww) == "table" and st.lww or nil
+	local hit = councilCache[idx]
+	if hit and hit.rev == lcRev and hit.lww == lww then return hit.list end
+	local list = {}
+	if lww then
+		local prefix = "lcm:" .. idx .. ":"
+		for g, e in pairs(lww) do
+			if type(g) == "string" and g:sub(1, #prefix) == prefix then
+				local v = type(e) == "table" and e.v
+				if type(v) == "table" and v.on == true and type(v.n) == "string" then list[#list + 1] = v.n end
+			end
+		end
+		sort(list)
+	end
+	councilCache[idx] = { rev = lcRev, lww = lww, list = list }
+	return list
+end
+TI.Council = TI.CouncilList                                    -- the AD-86 §3.2 name
+
+local function CouncilRecord(idx, name)
+	local st = GS.Journal:Peek()
+	local e = st and type(st.lww) == "table" and st.lww[GS.Adapter.CouncilGroup(idx, name)]
+	local v = type(e) == "table" and e.v
+	return type(v) == "table" and v or nil
+end
+
+local function Canonical(name)
+	local Store = CommDKP.PRM and CommDKP.PRM.Store
+	return Store and Store.CanonicalName(name) or nil
+end
+
+function TI.IsPromoted(idx, name)
+	local n = Canonical(name)
+	local rec = n and CouncilRecord(idx, n)
+	return rec ~= nil and rec.on == true
+end
+
+-- The guild team's roster row for name (case-insensitive fallback), or nil.
+function TI.RosterRow(idx, name)
+	local n = Canonical(name)
+	if not n then return nil end
+	local rows = CommDKP:GetGMTeamBucket(CommDKP_DKPTable, tostring(idx))
+	if not rows then return nil end
+	return CommDKP:Index_FindPlayer(rows, n) or CommDKP:Index_FindRowCI(rows, "player", n)
+end
+
+-- done(ok, why) runs exactly once, synchronously. Returns true. Promote needs the name on the team roster; demote
+-- also accepts an existing record, so a member who left the roster can still be removed.
+function TI:SetCouncil(idx, name, on, done)
+	done = done or NOP
+	idx = tostring(idx)
+	if type(on) ~= "boolean" then done(false, "lc"); return true end
+	if not (IsInGuild and IsInGuild()) then done(false, "noguild"); return true end
+	if core.IsOfficer ~= true then done(false, "role"); return true end
+	if not TeamRow(idx) then done(false, "no_team"); return true end
+	local row = TI.RosterRow(idx, name)
+	local canon = Canonical(row and row.player or name)
+	local rec = not on and canon and CouncilRecord(idx, canon)
+	if not (canon and (row or rec)) then done(false, "roster"); return true end
+	if rec then canon = rec.n or canon end
+	local ok, why = GS.Adapter:AuthorCouncil(idx, canon, on)
+	done(ok == true, why)
+	return true
+end
+
+------------------------------------------------
 -- §3 refresh notification (coalesced: one per frame)
 ------------------------------------------------
 local queued = false
@@ -159,6 +235,7 @@ local function Flush()
 end
 
 function TI:NoteChanged()
+	lcRev = lcRev + 1                                          -- before the coalesce: readers see it at once
 	if queued then return end
 	queued = true
 	if C_Timer and C_Timer.After then

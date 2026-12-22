@@ -789,8 +789,8 @@ function S.Commit(stage, header)
 		if sx.kind == "W" then
 			local old, new = st.lww, MapOf(sx.rows)
 			if type(old) == "table" then
-				for g, e in pairs(old) do                        -- AD-77 D-77.8: LWW-register merge for tinfo:* (CRDT-safe)
-					if type(g) == "string" and g:sub(1, 6) == "tinfo:" and type(e) == "table" then
+				for g, e in pairs(old) do                        -- AD-77 D-77.8 / AD-86 §3.2: LWW-register merge (tinfo:*, lcm:*; CRDT-safe)
+					if type(g) == "string" and (g:sub(1, 6) == "tinfo:" or g:sub(1, 4) == "lcm:") and type(e) == "table" then
 						local n = new[g]
 						if type(n) ~= "table" or StampBeats(e, n) then new[g] = e end
 					end

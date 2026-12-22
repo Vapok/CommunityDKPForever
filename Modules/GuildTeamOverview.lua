@@ -1,7 +1,8 @@
 --[[
 	CDKP-073 (AD-77 §5.3; UX §3): the Guild Mode `Team Overview` pane (ConfigTab8.GuildPane): a 28 px single-line gold
 	team-name bar and the Raiding Schedule card (shared with Community via PRM.TeamInfoCards, fed by GS.TeamInfo).
-	No scroll region (heights 223 / 176 / 98 < 482). Every write goes through GS.TeamInfo:Save. Insecure frames only.
+	In Loot Council mode the shared Council card sits under it (AD-86 §3.4).
+	No scroll region (the pane is fixed at 482). Writes go through GS.TeamInfo:Save / SetCouncil. Insecure frames only.
 	Loads after Modules/GuildSync/TeamInfo.lua (and after PRM/TeamInfoCards.lua, TeamTab.lua); the hooks below are
 	post-hooks with no new wrap of PRM.SwitchContext / CommDKP:SetUIMode.
 --]]
@@ -21,6 +22,7 @@ local STRIP_H, STRIP_GAP, RAIL_W = 28, 8, 3
 local NAME_X = 15
 local GOLD = "FFD100"
 local DISCARD_SECONDS = 4
+local COUNCIL_ROWS = 5                                         -- AD-86 §3.4: then "+%d more" (the pane does not scroll)
 
 local function Lk(key, fallback) return L[key] or fallback end
 
@@ -83,6 +85,42 @@ function GT:Build(tab)
 	return pane
 end
 
+-- AD-86 §3.4: the Loot Council card under Raiding Schedule, only in Loot Council mode. The card is the shared
+-- PRM.TeamInfoCards one; officers are the automatic members, so only promoted names are listed.
+local function ApplyCouncil(pane, idx, TI, Cards)
+	local RR = CommDKP.RollRules
+	local on = RR and RR.IsLootCouncil and core.DB and RR.IsLootCouncil(core.DB.modes)
+	if not (on and Cards.BuildCouncilCard and Cards.FillCouncil) then
+		if pane.Council then pane.Council:Hide() end
+		return
+	end
+	local card = pane.Council
+	if not card then
+		card = Cards.BuildCouncilCard(pane)
+		card:ClearAllPoints()
+		card:SetPoint("TOPLEFT", pane.Schedule, "BOTTOMLEFT", 0, -STRIP_GAP)
+		pane.Council = card
+	end
+	local promoted = {}
+	for i, name in ipairs(TI.CouncilList(idx)) do
+		local row = TI.RosterRow(idx, name)
+		promoted[i] = { name = name, class = row and row.class }
+	end
+	local model = { auto = {}, autoLine = Lk("LC_GUILD_AUTO", "Guild officers (auto)"), promoted = promoted }
+	local opts = {
+		canEdit = core.IsOfficer == true and not (GS.Journal and GS.Journal.readOnly),
+		maxRows = COUNCIL_ROWS,
+		onPromote = function(name, done) return TI:SetCouncil(idx, name, true, done) end,
+		onDemote = function(name, done) return TI:SetCouncil(idx, name, false, done) end,
+		resolve = function(name)
+			local row = TI.RosterRow(idx, name)
+			return row and row.player or nil
+		end,
+	}
+	card:Show()
+	Cards.FillCouncil(card, "g:" .. idx, model, opts)
+end
+
 function GT:Apply()
 	local tab = CommDKP.ConfigTab8
 	if not tab then return end
@@ -122,6 +160,7 @@ function GT:Apply()
 		Cards.Notify(card, "warn", fmt:format(prevName or ""), DISCARD_SECONDS)
 	end
 	GT.lastName = name
+	ApplyCouncil(pane, idx, TI, Cards)
 
 	tab:SetHeight(PANE_H)
 	pane:Show()
@@ -157,6 +196,11 @@ end
 if hooksecurefunc and PRM and PRM.TeamTab and type(PRM.TeamTab.Apply) == "function" then
 	hooksecurefunc(PRM.TeamTab, "Apply", Safe(function() GT:Apply() end))
 end
+
+-- AD-86: re-fill when the looting mode enters or leaves Loot Council (same lazy registry as CommunityDKP.lua)
+CommDKP.PlusOneView = CommDKP.PlusOneView or { appliers = {} }
+if not CommDKP.PlusOneView.Register then function CommDKP.PlusOneView:Register(name, fn) self.appliers[name] = fn end end
+CommDKP.PlusOneView:Register("guildcouncil", Safe(function() GT:Apply() end))
 
 ------------------------------------------------
 -- Calendar detail handlers (AD-78 §3.1): no community / officers / motd for Guild teams

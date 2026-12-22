@@ -188,6 +188,7 @@ GS.KINDS = {
 	ROSTER_ADD = true, ROSTER_DEL = true, SET_MODES = true, SET_MIN = true, SET_MAX = true,
 	PRICES = true, PRICE = true, TEAMS = true, BASE = true, IMPORT = true,
 	TEAM_INFO = true, -- AD-77: per-team raiding schedule (LWW register "tinfo:<idx>"); not importable / star / large
+	LC_MEMBER = true, -- AD-86 §3.2: Loot Council member (LWW register "lcm:<idx>:<name>"); not importable / star / large
 }
 GS.IMPORTABLE = {
 	AWARD = true, DECAY = true, LOOT = true, DEL_HIST = true, DEL_LOOT = true,
@@ -351,6 +352,24 @@ function GS.CheckTeamInfo(t, x)
 	return nil
 end
 
+local LCM_D_KEYS = { n = true, on = true }
+
+-- AD-86 §3.2: pure LC_MEMBER payload check. nil = ok, "lcm" = refused. Fail-closed without PRM.TeamInfo.
+-- Authority (officer only) is GS.Trust's job, not the validator's.
+function GS.CheckLCMember(t, x)
+	if type(t) ~= "string" or not t:match("^%d+$") then return "lcm" end
+	if type(x) ~= "table" or not ExactKeys(x, TINFO_X_KEYS) then return "lcm" end
+	if x.ct ~= t or x.tt ~= t then return "lcm" end
+	local d = x.d
+	if type(d) ~= "table" or not ExactKeys(d, LCM_D_KEYS) then return "lcm" end
+	if type(d.on) ~= "boolean" then return "lcm" end
+	local TI = CommDKP.PRM and CommDKP.PRM.TeamInfo
+	if not (TI and TI.IsCleanText) then return "lcm" end
+	local ok, clean = pcall(TI.IsCleanText, d.n, MAX_NAME, MAX_NAME, false)
+	if not ok or clean ~= true then return "lcm" end
+	return nil
+end
+
 -- Pure. ok, why per §11.4 (shape + caps; checks the format of h, never its value).
 function J.Validate(op)
 	if type(op) ~= "table" then return false, "op" end
@@ -397,6 +416,10 @@ function J.Validate(op)
 	end
 	if k == "TEAM_INFO" then
 		why = GS.CheckTeamInfo(t, x)
+		if why then return false, why end
+	end
+	if k == "LC_MEMBER" then
+		why = GS.CheckLCMember(t, x)
 		if why then return false, why end
 	end
 	return true
@@ -542,7 +565,8 @@ function J:SetLWW(group, op, v)
 	local st = self:Get()
 	if not (st and not J.readOnly) then return end
 	local e = { L = op.L, c = op.c, s = op.s }
-	if v ~= nil and (LWW_VALUE[group] or group:sub(1, 5) == "pmin:" or group:sub(1, 5) == "pmax:" or group:sub(1, 6) == "tinfo:") then
+	if v ~= nil and (LWW_VALUE[group] or group:sub(1, 5) == "pmin:" or group:sub(1, 5) == "pmax:" or group:sub(1, 6) == "tinfo:"
+		or group:sub(1, 4) == "lcm:") then
 		e.v = Copy(v)
 	end
 	st.lww[group] = e

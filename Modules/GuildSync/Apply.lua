@@ -465,6 +465,11 @@ function P.TEAM_INFO(self, ctx, x, op)
 	Dirty(ctx).teamInfo = true
 end
 
+-- AD-86 §3.2: same shape as TEAM_INFO. The "lcm:*" register is written by ApplyOne; no DKP table is touched.
+function P.LC_MEMBER(self, ctx, x, op)
+	Dirty(ctx).teamInfo = true
+end
+
 -------------------------------------------------
 -- 4.3 Large unit helper (used by the Adapter's slice queue)
 -------------------------------------------------

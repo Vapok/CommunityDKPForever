@@ -53,6 +53,7 @@ end
 function A:DedupeKey(k, x)
 	if type(x) ~= "table" then return nil end
 	if k == "TEAM_INFO" then return nil end                  -- AD-77 D-77.6: LWW is the only dedupe (A -> B -> A re-save)
+	if k == "LC_MEMBER" then return nil end                  -- AD-86 §3.2: same (promote -> demote -> promote)
 	local H = CommDKP.PRM and CommDKP.PRM.Hash
 	if INDEX_TABLE[k] then
 		local d = x.d
@@ -282,6 +283,42 @@ function A:AuthorOnce(prefix, data, targetTeam)
 end
 
 ------------------------------------------------
+-- AD-86 §3.2 Loot Council membership: one LWW register per team per member; the register is the store
+------------------------------------------------
+function A.CouncilGroup(idx, name)
+	return "lcm:" .. tostring(idx) .. ":" .. name:lower()
+end
+
+-- The register value of an LC_MEMBER op.
+function A.CouncilValue(op)
+	local d = op.x.d
+	return { on = d.on, n = d.n, a = op.a, ts = op.ts }
+end
+
+-- Authors one promote (on = true) / demote (on = false) for guild team idx. Returns true, or false, why.
+-- name is the canonical member name; the roster check belongs to the caller.
+function A:AuthorCouncil(idx, name, on)
+	local PRM, J, E = CommDKP.PRM, GS.Journal, GS.Engine
+	if PRM and PRM.routing then return false, "routing" end
+	if not (IsInGuild and IsInGuild()) then return false, "noguild" end
+	if core.IsOfficer ~= true then return false, "role" end
+	if J.readOnly then return false, "readonly" end
+	if not J:Ready() then return false, "notready" end
+	local ok, key = self:CanPublishSettings("save")          -- AD-68 gate, non-printing variant
+	if not ok then return false, key == "GSYNC_PUB_NOTOFFICER" and "role" or "notready" end
+	idx = tostring(idx)
+	local x = { ct = idx, tt = idx, d = { n = name, on = on } }
+	local op, why, text = J:Author("LC_MEMBER", idx, x, { hlc = true })
+	if not op then return false, why or "author" end
+	J:SetLWW(A.CouncilGroup(idx, op.x.d.n), op, A.CouncilValue(op))
+	self.writeSeq = (self.writeSeq or 0) + 1
+	if E and E.BroadcastOp then E:BroadcastOp(op, text) end
+	if E and E.ScheduleHead then E:ScheduleHead("authored") end
+	NoteTeamInfoChanged()
+	return true
+end
+
+------------------------------------------------
 -- §13.5 receiver side
 ------------------------------------------------
 local reported = {}
@@ -366,7 +403,7 @@ local function ApplyOne(op, ctx)
 		return
 	end
 	local key, info = A:DedupeKey(k, op.x)
-	local isSetting = (k == "SET_MODES" or k == "SET_MIN" or k == "SET_MAX" or k == "TEAM_INFO")
+	local isSetting = (k == "SET_MODES" or k == "SET_MIN" or k == "SET_MAX" or k == "TEAM_INFO" or k == "LC_MEMBER")
 	if key and not isSetting and A:Seen(key, info, ctx) then   -- settings: LWW is the only dedupe (R-46T3-1)
 		J:MarkApplied(op)                                -- already applied (IMPORT + original op, or a repeat)
 		return
@@ -413,6 +450,10 @@ local function ApplyOne(op, ctx)
 		local g = "tinfo:" .. tostring(x.ct)
 		if not J:LWWBeats(g, op) then J:MarkApplied(op); return end
 		lwwSet[1] = { g, GS.TeamInfo and GS.TeamInfo.ValueOf and GS.TeamInfo.ValueOf(op) or nil }
+	elseif k == "LC_MEMBER" then                         -- AD-86 §3.2: per-member LWW; never touches DKP tables
+		local g = A.CouncilGroup(x.ct, x.d.n)
+		if not J:LWWBeats(g, op) then J:MarkApplied(op); return end
+		lwwSet[1] = { g, A.CouncilValue(op) }
 	elseif k == "ROSTER_ADD" or k == "ROSTER_DEL" then
 		local rows, groups = FilterRoster({ k = k, x = { d = d, ct = x.ct, tt = x.tt }, L = op.L, c = op.c, s = op.s })
 		if #rows == 0 then J:MarkApplied(op); return end
@@ -438,7 +479,7 @@ local function ApplyOne(op, ctx)
 	for _, e in ipairs(lwwSet) do J:SetLWW(e[1], op, e[2]) end
 	if key then A:Mark(key, info) end
 	J:MarkApplied(op)
-	if k == "TEAM_INFO" or k == "TEAMS" then NoteTeamInfoChanged() end
+	if k == "TEAM_INFO" or k == "TEAMS" or k == "LC_MEMBER" then NoteTeamInfoChanged() end
 end
 
 ------------------------------------------------

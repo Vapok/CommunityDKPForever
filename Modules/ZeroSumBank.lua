@@ -50,6 +50,13 @@ local function ZeroSumRecipients(inRaid)
 	return list, credited
 end
 
+-- AD-88 D-88.4: read-only view. A missing or malformed bank is empty; nothing is written back.
+local EMPTY_BANK = {}
+local function ReadBank()
+	local bank = core.DB.modes.ZeroSumBank
+	return type(bank) == "table" and bank or EMPTY_BANK
+end
+
 local function ZeroSumDistribution(origin)
 	-- D-38.12 A1 (BR-38.72): accept only in the context and Guild Mode team the confirmation was opened in. Fail closed:
 	-- no DKP, history, lifetime total or bank change, and nothing is sent.
@@ -121,6 +128,7 @@ local function ZeroSumDistribution(origin)
 			end
 	
 			table.wipe(VerifyTable)
+			if type(core.DB.modes.ZeroSumBank) ~= "table" then core.DB.modes.ZeroSumBank = {} end   -- AD-88: a confirmed commit, not an open
 			table.wipe(core.DB.modes.ZeroSumBank)
 			core.DB.modes.ZeroSumBank.balance = 0
 			core.ZeroSumBank.LootFrame.LootList:SetText("")
@@ -136,9 +144,9 @@ function CommDKP:ZeroSumBank_Update()
 	local zsb = core.ZeroSumBank
 	if not (zsb and zsb.LootFrame) then return end           -- D-38.12 (BR-38.65): never builds or shows the window
 	if zsb.IncludeStandby then zsb.IncludeStandby:SetChecked(core.DB.modes.ZeroSumStandby == true) end   -- D-38.13 (BR-38.76): display only
-	local bank = core.DB.modes.ZeroSumBank
-	zsb.Boss:SetText(core.DB.bossargs.LastKilledBoss.." in "..core.DB.bossargs.CurrentRaidZone)
-	zsb.Balance:SetText(bank.balance)
+	local bank, args = ReadBank(), core.DB.bossargs or {}
+	zsb.Boss:SetText(args.LastKilledBoss and args.CurrentRaidZone and (args.LastKilledBoss.." in "..args.CurrentRaidZone) or "")
+	zsb.Balance:SetText(bank.balance or 0)
 
 	-- D-38.12 (BR-38.69): rebuild the whole list every time; an empty bank clears the previous context's items
 	local lines = {}
@@ -169,8 +177,6 @@ function CommDKP:ZeroSumBank_Create()
 	-- Balance card + Loot Banked card, anchored to f.Content (BR-9.4.4).
 	local content
 	f, content = CommDKP:CreateForeverWindow("CommDKP_DKPZeroSumBankFrame", 335, 360, L["ZEROSUMBANK"], { group = "bidding" })
-
-	if not core.DB.modes.ZeroSumBank then core.DB.modes.ZeroSumBank = 0 end
 
 	f:SetPoint("TOP", UIParent, "TOP", 400, -50);               -- fallback only; docked on show (ToggleBidWindow)
 	f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing(); self.userMoved = true end)
@@ -220,7 +226,7 @@ function CommDKP:ZeroSumBank_Create()
 	f.Distribute:SetText(L["DISTRIBUTEDKP"]);
 	W.StyleButton(f.Distribute, "primary")
 	f.Distribute:SetScript("OnClick", function (self)
-		if core.DB.modes.ZeroSumBank.balance > 0 or tonumber(f.Balance:GetText()) > 0 then
+		if (tonumber(ReadBank().balance) or 0) > 0 or (tonumber(f.Balance:GetText()) or 0) > 0 then
 			local PRM = CommDKP.PRM
 			local ctx = PRM:GetActiveContext()
 			local isTeam = PRM:IsPRMContext(ctx)
@@ -310,4 +316,19 @@ function CommDKP:ZeroSumBank_Create()
 	end
 
 	return f
+end
+
+-- AD-88: standalone view-only open (minimap menu). No Bidding window needed; no SavedVariables write, no send.
+function CommDKP:ZeroSumBank_Open()
+	core.ZeroSumBank = core.ZeroSumBank or CommDKP:ZeroSumBank_Create()
+	local zsb, bw = core.ZeroSumBank, core.BiddingWindow
+	if not zsb:IsShown() then
+		if not zsb.userMoved and bw and bw:IsShown() then      -- same dock as ToggleBidWindow
+			zsb:ClearAllPoints()
+			zsb:SetPoint("TOPLEFT", bw, "TOPRIGHT", 4, 0)
+		end
+		CommDKP:ZeroSumBank_Update()
+		zsb:Show()
+	end
+	CommDKP:FocusWindow(zsb)
 end

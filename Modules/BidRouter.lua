@@ -1,6 +1,7 @@
 --[[
 	Bid router (AD-87, CDKP-085 chunk 87B): the only copy of the mode and role routing that reopens a loot window,
-	shared by /dkp bid, the timer bar Bid button and the minimap menu. View-only: no frames, events, sends or
+	shared by /dkp bid, the timer bar Bid button and the minimap menu, which also gets the officers' Zero Sum Bank
+	row (AD-88). View-only: no frames, events, sends or
 	SavedVariables writes of its own. Every other module is looked up at call time.
 	Load order: after Modules/LootCouncil/VotingUI.lua, before Modules/exportDKP.lua.
 --]]
@@ -47,6 +48,10 @@ local function AuctionLoaded()                     -- never in Loot Council mode
 		and CommDKP.HasLoadedBidItem ~= nil and CommDKP:HasLoadedBidItem()
 end
 
+local function CanOpenBank()                       -- AD-88: officers of the viewed context, Zero Sum only
+	return core.DB.modes.mode == "Zero Sum" and CommDKP:CanManage("loot.award") == true
+end
+
 -- AD-87 §2.2: routing
 
 -- "council" | "response" | "auction" | "bid" | "idle" | nil (nothing to bid on)
@@ -85,6 +90,7 @@ local ACTIONS = {
 	response = function() CommDKP.LootCouncil:ShowResponse() end,
 	auction  = function() CommDKP:ShowLoadedBidWindow() end,
 	bid      = OpenBid,
+	zsbank   = function() CommDKP:ZeroSumBank_Open() end,
 	idle     = function()                                         -- moved from init.lua
 		if core.IsOfficer and core.BidAuctioneer then CommDKP:ToggleBidWindow() else OpenBid() end
 	end,
@@ -109,6 +115,7 @@ function BR:Rows()
 	if AuctionLoaded() then rows[#rows + 1] = { id = "auction", text = L.MENU_AUCTION or "Auction Window" } end
 	if live then rows[#rows + 1] = { id = "response", text = L.LC_RESP_TITLE or "Loot Response" } end
 	if CanVote() then rows[#rows + 1] = { id = "council", text = L.LC_VOTE_TITLE or "Council Voting" } end
+	if CanOpenBank() then rows[#rows + 1] = { id = "zsbank", text = L.ZEROSUMBANK or "Zero Sum Bank" } end
 	return rows
 end
 
@@ -116,5 +123,5 @@ function BR:RunRow(id)                                            -- re-checked:
 	for _, row in ipairs(self:Rows()) do
 		if row.id == id then return Go(id) end
 	end
-	Go(nil)
+	if id ~= "zsbank" then Go(nil) end                        -- AD-88 D-88.6: a stale bank row is a silent no-op
 end

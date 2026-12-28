@@ -2,6 +2,35 @@
 
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [2.0.1] - 2026-12-28
+
+> **Update officers first.** Officers should update before everyone else, and everyone should update so both sides get the repair fixes.
+> If you see the Guild Sync restore message after updating, check recent DKP and loot history. An award you already re-entered by hand may now appear twice, so delete the duplicate.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Fixed
+
+- **Awards could disappear during a repair.** A Guild Sync repair could silently remove a recent award from an officer's data. That loss could later spread to other players, including the officer who made the award. Repairs now keep every change your history holds.
+- **Repairs that can't finish explain why.** Instead of timing out in silence, a repair that can't finish now tells you why in chat, such as too much data or the officer being busy. A failed repair never changes your data.
+- **No false timeouts in combat.** Combat and lockdowns no longer cause a repair to time out. A repair waits for combat to end, and every waiting step has a limit, so nothing waits forever.
+- **Repair stalls after a comparison.** A rare stall while your data was being compared could leave a repair stuck until `/reload`. It now retries on its own.
+
+### Changed
+
+- **Another officer takes over.** If an officer can't send repair data, for example because their own history has a gap, another online officer is asked instead. Failed attempts no longer favor the same officer, so the request goes to whoever can serve it.
+- **Officers get a reason.** An officer who can't serve a repair gets one chat line, with the reason and what to do. A one-off hiccup stays silent.
+
+### Added
+
+- **Missing changes are restored at login.** If your saved data is missing a change that your own history still holds, the change is restored at login. Officers get a chat line when this happens, asking them to check for a duplicate. Awards that no journal still holds must be entered again by hand.
+
+### Upgrade Notes
+
+- **Officers update first, then everyone else.** Versions before 2.0.1 keep the old repair behavior, so both sides need the update to get the full benefit.
+- **Check for duplicates after the restore message.** If an officer re-entered or corrected a missing award by hand before updating, the restore can add it a second time. Delete the extra copy in DKP or Loot History.
+
+---
+
 ## [2.0.0] - 2026-12-22
 
 > **Full release.** Adds two new looting modes, Loot Council and MS > OS +1, for six looting modes in total. Also adds Main Spec / Off Spec bidding, Team Overview with team messages and Raiding Schedules, and a faster, smoother addon.

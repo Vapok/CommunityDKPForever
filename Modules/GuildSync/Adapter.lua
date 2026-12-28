@@ -1035,6 +1035,7 @@ function A:ScheduleDigestCheck(ref, dg, by, e, base)
 			if token ~= A.checkToken then return end
 			if Position(cleanVV, base) ~= "equal" then return end   -- F-59.R1: local vv moved during the compute
 			if Mismatch(fresh) then
+				if J:HasGap() then return end              -- AD-90 I-90.3: my extra changes explain it; the next CP re-checks
 				J:SetDiverged(base and "base" or "cp", by)
 			else
 				J:ClearDiverged()

@@ -635,6 +635,23 @@ function J:HeldVV()
 	return out
 end
 
+-- AD-90: true when a verified op is held above the contiguous head. Pure read.
+function J:HasGap()
+	local st = Peek(self)
+	if not (st and type(st.log) == "table" and type(st.vv) == "table") then return false end
+	for c, ch in pairs(st.log) do
+		if type(ch) == "table" then
+			local ve = st.vv[c]
+			local top = type(ve) == "table" and type(ve.s) == "number" and ve.s or 0
+			for s, op in pairs(ch) do
+				if type(s) == "number" and s > top and type(op) == "table"
+					and not (type(st.q) == "table" and st.q[c .. SEP .. s] ~= nil) then return true end
+			end
+		end
+	end
+	return false
+end
+
 function J:SetDiverged(why, by)
 	local st = self:Get()
 	if not (st and not J.readOnly) or st.div ~= nil then return end
@@ -688,17 +705,14 @@ function J:PlanCut(header)
 		end
 		plan.gc[c] = ref.s
 	end
-	-- R: verified ops held above the cut (own ops the officer lacks, foreign ops it lacks). Forked chains are discarded.
-	local held = self:HeldVV()
+	-- R: every verified op held above the cut, contiguous or not (AD-90). Forked chains are discarded.
 	local R = plan.R
 	for c, ch in pairs(st.log) do
 		if type(ch) == "table" and not plan.forked[c] then
 			local top = header.vv[c] and header.vv[c].s or 0
-			if held[c] and held[c].s > top then
-				for s, op in pairs(ch) do
-					if type(s) == "number" and s > top and type(op) == "table" and st.q[c .. SEP .. s] == nil then
-						R[#R + 1] = op
-					end
+			for s, op in pairs(ch) do
+				if type(s) == "number" and s > top and type(op) == "table" and st.q[c .. SEP .. s] == nil then
+					R[#R + 1] = op
 				end
 			end
 		end

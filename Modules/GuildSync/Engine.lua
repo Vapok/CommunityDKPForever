@@ -376,11 +376,11 @@ function E:ScheduleCP()
 			E.cpTries = (E.cpTries or 0) + 1
 			if E.cpTries <= 20 then E:ScheduleCP() else E.cpTries = 0 end
 		end
-		if CommDKP:IsMessagingRestricted() then return Rearm() end
+		if CommDKP:IsMessagingRestricted() or j:HasGap() then return Rearm() end     -- AD-90 I-90.4: no CP while a gap is open
 		local accepted = GS.Digest.Request(GS.GM(function(dg)      -- AD-59 §3.6: async digest
 			local j2 = J()
 			if not (IsMeOfficer() and j2:Ready()) then E.cpTries = 0; return end
-			if CommDKP:IsMessagingRestricted() then return Rearm() end
+			if CommDKP:IsMessagingRestricted() or j2:HasGap() then return Rearm() end   -- AD-90: a gap may open during the compute
 			if E:Send("CP", { vv = j2:VV(), dg = dg, e = j2:Get().epoch }, "BULK") then
 				E.lastCPAt, E.cpTries = GetTime(), 0
 			else

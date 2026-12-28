@@ -28,6 +28,8 @@ A.digests = A.digests or {}
 A.replay = A.replay or setmetatable({}, { __mode = "k" })   -- AD-60 §8.3: ops being replayed above a snapshot cut (never a field on the op)
 
 function A:ResetDedupe() self.digests = {} end
+A.restore = A.restore or setmetatable({}, { __mode = "k" })   -- AD-90 §4.5: ops queued by RestoreUnapplied
+A.restored = A.restored or 0                                  -- restored ops that actually changed data
 A.lastOwn = A.lastOwn or {}
 A.lastNotice = A.lastNotice or {}
 A.dirty = A.dirty or {}
@@ -393,6 +395,7 @@ end
 
 local function ApplyOne(op, ctx)
 	local J = GS.Journal
+	local mine = A.restore[op]; A.restore[op] = nil       -- AD-90 §4.5
 	if J:IsApplied(op) then return end
 	J:Observe(op.L)
 	local k = op.k == "IMPORT" and op.x.ik or op.k
@@ -462,7 +465,16 @@ local function ApplyOne(op, ctx)
 	end
 
 	local x2 = { ct = x.ct, tt = x.tt, tl = tl, g = x.g, d = d }
+	local all, fresh = ctx.dirty, nil                   -- AD-90 §4.5: a restore counts only what its applier changed
+	if mine then fresh = {}; ctx.dirty = fresh end
 	local ok, err = xpcall(fn, geterrorhandler(), P, ctx, x2, op)
+	if fresh then
+		ctx.dirty = all
+		for f, v in pairs(fresh) do all[f] = v end
+		local changed
+		if k == "ROSTER_ADD" then changed = fresh.classGraph else changed = next(fresh) ~= nil end   -- roster alone: row existed
+		if ok and changed then A.restored = A.restored + 1 end
+	end
 	if not ok and not reported[k] then
 		reported[k] = true
 		Trace("gsync: apply %s failed: %s", tostring(k), tostring(err))
@@ -553,6 +565,47 @@ function A:ApplyVerified(list, opts)
 			if cbs then for i = 1, #cbs do pcall(cbs[i]) end end
 		end,
 	})
+end
+
+------------------------------------------------
+-- AD-90 §4.4-4.5: replay held changes that are missing from the tables (login restore)
+------------------------------------------------
+-- Returns the number queued (not the number that changes anything).
+function A:RestoreUnapplied()
+	local J = GS.Journal
+	if not J:Ready() then return 0 end
+	local held = J:Unapplied()
+	if #held == 0 then return 0 end
+	-- Changes already queued, or received this session, are on the normal apply path: not missing from the data.
+	local queued = {}
+	for i = self.qHead, self.qTail do
+		local op = self.queue[i]
+		if op then queued[tostring(op.c) .. SEP .. tostring(op.s)] = true end
+	end
+	local list = {}
+	for _, op in ipairs(held) do
+		local key = tostring(op.c) .. SEP .. tostring(op.s)
+		if not queued[key] and not J.arrived[key] then list[#list + 1] = op end
+	end
+	if #list == 0 then return 0 end
+	Trace("gsync: restoring %d held change(s) missing from the tables", #list)
+	for _, op in ipairs(list) do self.restore[op] = true end
+	self:ApplyVerified(list, { replay = true, onDone = function() A:RestoreNotice() end })
+	return #list
+end
+
+-- Officer-only, at most once per session, and only when a restored change altered data.
+function A:RestoreNotice()
+	local n = self.restored
+	self.restored = 0
+	if n == 0 or self.restoreNoticed then return end
+	local PRM, officer = CommDKP.PRM, nil
+	if PRM and PRM.routing then officer = core.GMIsOfficer else officer = core.IsOfficer end
+	if officer ~= true then return end
+	self.restoreNoticed = true
+	local L = core.L
+	local fmt = L and rawget(L, "GSYNC_RESTORED") or "Guild Sync: restored %d change(s) that were missing from your data."
+	CommDKP:Print(fmt:format(n))
 end
 
 ------------------------------------------------

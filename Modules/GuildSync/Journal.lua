@@ -14,6 +14,7 @@ GS.Journal = GS.Journal or {}
 local J = GS.Journal
 
 J.readOnly = false      -- true once a store written by a newer schema is seen; no writes, sends or applies
+J.arrived = J.arrived or {}   -- AD-90: session only; "c\31s" of ops Put stored or released this session (the normal apply path owns them)
 
 local SEP = "\31"       -- unit separator joining composite keys
 
@@ -600,13 +601,18 @@ function J:Put(op, state)
 			if state == "quarantine" or st.q[key] == nil then return false end
 			st.log[op.c][op.s] = Copy(op)
 			st.q[key] = nil
+			self.arrived[key] = true
 			return true
 		end
-		if state ~= "quarantine" then st.q[key] = nil end
+		if state ~= "quarantine" then
+			if st.q[key] ~= nil then self.arrived[key] = true end
+			st.q[key] = nil
+		end
 		return true
 	end
 	st.log[op.c][op.s] = Copy(op)
 	if state == "quarantine" then st.q[key] = Now() else st.q[key] = nil end
+	self.arrived[key] = true
 	return true
 end
 
@@ -650,6 +656,26 @@ function J:HasGap()
 		end
 	end
 	return false
+end
+
+-- AD-90 I-90.5: verified ops above the floor that were never applied (or were undone). Pure read.
+function J:Unapplied()
+	local st = Peek(self)
+	local out = {}
+	if not (st and type(st.log) == "table" and type(st.applied) == "table" and type(st.applied.o) == "table") then return out end
+	for c, ch in pairs(st.log) do
+		if type(ch) == "table" then
+			local fl = type(st.floor) == "table" and st.floor[c]
+			local floorS = type(fl) == "table" and type(fl.s) == "number" and fl.s or 0
+			for s, op in pairs(ch) do
+				if type(s) == "number" and s > floorS and type(op) == "table" then
+					local key = c .. SEP .. s
+					if st.applied.o[key] ~= true and not (type(st.q) == "table" and st.q[key] ~= nil) then out[#out + 1] = op end
+				end
+			end
+		end
+	end
+	return out
 end
 
 function J:SetDiverged(why, by)

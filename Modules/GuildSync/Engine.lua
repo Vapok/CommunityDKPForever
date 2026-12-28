@@ -1039,8 +1039,16 @@ if CreateFrame and not E.frame then
 				local W = GS.SnapWire
 				if W and W.Start then W:Start() end
 			end)
-			After(60, function() if J():Ready() then J():Prune() end end)
-			After(20, function() local t = Tr(); if t and J():Ready() then t:Recheck() end end)      -- §12.5 (R-46R-1 M-4)
+			local function Restore()                                   -- AD-90 §4.4
+				local A = GS.Adapter
+				if A and A.RestoreUnapplied then A:RestoreUnapplied() end
+			end
+			After(60, function() if J():Ready() then Restore(); J():Prune() end end)     -- restore before Prune drops the evidence
+			After(20, function()
+				local t = Tr()
+				if t and J():Ready() then t:Recheck() end               -- §12.5 (R-46R-1 M-4)
+				if J():Ready() then Restore() end
+			end)
 			local me = CommDKP.PRM.Store.CanonicalName(CommDKP:GetPlayerName()) or ""      -- hash jitter: no shared PRNG draw (7a)
 			local jitter = (tonumber(CommDKP.PRM.Hash.H32_SHA(me .. "|boot|" .. tostring(GetTime())), 16) or 0) % (C.BOOTSTRAP_JITTER + 1)
 			After(C.BOOTSTRAP_WAIT + jitter, function()

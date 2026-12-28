@@ -205,6 +205,16 @@ function CommDKP:IsGuildMemberOnline(name)
 	return false
 end
 
+-- AD-91 §7.2 (BR-91.22): true = on the guild roster, false = not on it (or the player has no guild),
+-- nil = the roster has not loaded yet. Callers that grant anything must require == true.
+function CommDKP:IsGuildMember(name)
+	if not IsInGuild() then return false end
+	local R = CommDKP:GuildRoster_Get()
+	if not R.built or R.count == 0 then return nil end
+	local n = CommDKP:ResolveRosterName(name)
+	return n ~= nil and R.byName[n] ~= nil
+end
+
 -- AD-9.4: every .toc ## SavedVariables global that is passed through InitializeGuild
 -- (InitializeCommDKPDB: CommDKP_DB, CommDKP_DKPTable, CommDKP_Loot, CommDKP_DKPHistory, CommDKP_MinBids,
 --  CommDKP_MaxBids, CommDKP_Whitelist, CommDKP_Standby, CommDKP_Archive, CommDKP_Profiles).

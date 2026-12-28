@@ -25,15 +25,15 @@ function CommDKP:ValidateSender(sender)                -- AD-55 §4.4.1 (CDKP-05
   local result, definitive
   if rankIndex == 1 then
     result, definitive = true, true
+  elseif not rankIndex then
+    result, definitive = false, true   -- AD-91 §7.2 (BR-91.22): not a guild member, the whitelist cannot grant it
   elseif #wl > 0 then
     result, definitive = false, true
     for i = 1, #wl do if CommDKP:SamePlayer(wl[i], who) then result = true; break end end
-  elseif rankIndex then
+  else
     local f = CommDKP:GetRankOfficerFlag(rankIndex)
     if f == nil then result, definitive = false, false  -- AD-34.4: unresolved fails closed, NOT memoized
     else result, definitive = f, true end
-  else
-    result, definitive = false, true
   end
   local R = CommDKP:GuildRoster_Get()
   if memoOK and definitive and R.built and R.count > 0 then CommDKP:SenderMemo_Put(sender, wl, result) end

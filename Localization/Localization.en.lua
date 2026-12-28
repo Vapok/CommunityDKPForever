@@ -1712,6 +1712,12 @@ core.L = {
   GSYNC_REPAIR_WHY_SENDER = "the sender is no longer an officer",
   GSYNC_REPAIR_WHY_SIZE = "too much data",
   GSYNC_REPAIR_WHY_CHAIN = "your journal did not line up",
+  -- AD-89 §8.1 (CDKP-087): officer lines, why a repair was not sent
+  GSYNC_SERVE_GAP = "Guild Sync: a player needs repair data, but you cannot send it because your own change history is missing entries. Type /reload while other officers and guild members are online to fetch them. If this message comes back, the missing entries may only be on the computer of someone who is offline.",
+  GSYNC_SERVE_BIG = "Guild Sync: repair data for another player could not be sent because it is too large. Please report this on the CommunityDKP Forever CurseForge or GitHub page.",
+  GSYNC_SERVE_CHG = "Guild Sync: repairs for other players keep stopping because your DKP data is changing. If you can, pause awards and edits for a few minutes. The repair will be tried again automatically.",
+  GSYNC_SERVE_BUSY = "Guild Sync: repairs for other players keep stopping because you are in combat or a boss fight. They will be tried again automatically afterwards.",
+  GSYNC_SERVE_ERR = "Guild Sync: repair data for other players could not be sent. Type /reload. If it keeps happening, report it on the CommunityDKP Forever CurseForge or GitHub page.",
 
   -- CDKP-044 (AD-48): Loot Drops window, loot announcements card, /dkp loottest
   LOOTWIN_TITLE = "Loot Drops",

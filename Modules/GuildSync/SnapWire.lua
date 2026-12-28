@@ -58,10 +58,24 @@ local function CombatOrRestricted()
 	return (InCombatLockdown and InCombatLockdown()) or CommDKP:IsMessagingRestricted()
 end
 
-local function Quiescent()
+local function L_(key, fallback)
+	local L = core.L
+	return (L and L[key]) or fallback
+end
+
+local function Say(key, fallback, ...)
+	local fmt = L_(key, fallback)
+	if select("#", ...) > 0 then fmt = fmt:format(...) end
+	CommDKP:Print(fmt)
+end
+
+local function Applying()
 	local A, E = GS.Adapter, GS.Engine
-	if A and (A.applyPending or 0) > 0 then return false end
-	if E and (E.ingestPending or 0) > 0 then return false end
+	return (A and (A.applyPending or 0) > 0) or (E and (E.ingestPending or 0) > 0) or false
+end
+
+local function Quiescent()
+	if Applying() then return false end
 	if InCombatLockdown and InCombatLockdown() then return false end
 	return true
 end
@@ -75,14 +89,20 @@ local function PruneRounds(now)
 	W.rounds = keep
 end
 
-function W:Eligible()
+-- AD-89 §6.1: hard conditions keep this client silent.
+local function HardOK()
 	if core.IsOfficer ~= true then return false end
 	local J = GS.Journal
 	if not (J and J:Ready()) or J.readOnly then return false end
 	local PRM = CommDKP.PRM
 	if PRM and PRM.routing then return false end
-	local st = J:Get()
-	if not st then return false end
+	return J:Get() ~= nil
+end
+
+-- AD-89 §6.1: why an officer cannot serve right now (decline code), nil when free.
+local function ServeBlock()
+	if CombatOrRestricted() then return "busy" end
+	local st = GS.Journal:Get()
 	if st.div ~= nil then
 		local by = st.div.by
 		local ok = type(by) == "string" and GS.Trust:IsOfficer(by)
@@ -90,14 +110,18 @@ function W:Eligible()
 			local cb, cm = Canon(by), Canon(CommDKP:GetPlayerName())
 			ok = cb ~= nil and cm ~= nil and cm < cb      -- D-60.6: the lower name serves
 		end
-		if not ok then return false end
+		if not ok then return "self" end
 	end
-	if self.round then return false end
 	local now = GetTime()
-	if now < self.serveNextAt then return false end
+	if W.blocked and now < W.blocked.till then return "big" end
+	if W.round or now < W.serveNextAt then return "queue" end
 	PruneRounds(now)
-	if #self.rounds >= C.MAX_ROUNDS_HOUR then return false end
-	return true
+	if #W.rounds >= C.MAX_ROUNDS_HOUR then return "queue" end
+	return nil
+end
+
+function W:Eligible()
+	return HardOK() and ServeBlock() == nil
 end
 
 -- Still allowed to run the active round? (demotion / routing / read-only)
@@ -131,6 +155,56 @@ local ABANDON = {
 	slow = "err", dgtimeout = "err", badid = "err", sendfail = "err", hdrsend = "err", err = "err",
 }
 
+------------------------------------------------
+-- AD-89 §6.6 officer chat lines
+------------------------------------------------
+W.told = W.told or {}        -- [key] = printed this session
+W.streak = W.streak or {}    -- [code] = Finish count with no complete in between
+
+local LINES = {
+	gap = { "GSYNC_SERVE_GAP", "Guild Sync: a player needs repair data, but you cannot send it because your own change history is missing entries. Type /reload while other officers and guild members are online to fetch them. If this message comes back, the missing entries may only be on the computer of someone who is offline." },
+	big = { "GSYNC_SERVE_BIG", "Guild Sync: repair data for another player could not be sent because it is too large. Please report this on the CommunityDKP Forever CurseForge or GitHub page." },
+	chg = { "GSYNC_SERVE_CHG", "Guild Sync: repairs for other players keep stopping because your DKP data is changing. If you can, pause awards and edits for a few minutes. The repair will be tried again automatically." },
+	busy = { "GSYNC_SERVE_BUSY", "Guild Sync: repairs for other players keep stopping because you are in combat or a boss fight. They will be tried again automatically afterwards." },
+	err = { "GSYNC_SERVE_ERR", "Guild Sync: repair data for other players could not be sent. Type /reload. If it keeps happening, report it on the CommunityDKP Forever CurseForge or GitHub page." },
+}
+
+local function Tell(key)
+	if W.told[key] then return end
+	W.told[key] = true
+	Say(LINES[key][1], LINES[key][2])
+end
+
+local ScanGap                -- defined with GapFreeScan below
+
+-- The gap line waits for a second scan: a hole normally fills within seconds. One recheck at a time.
+local function NoteGap()
+	if W.told.gap or W.gapPending then return end
+	W.gapPending = true
+	local function recheck()
+		if not HardOK() then W.gapPending = nil; return end
+		if Applying() then After(C.GAP_RECHECK, recheck); return end
+		ScanGap(function(res)
+			if res == "chg" then After(C.GAP_RECHECK, recheck); return end
+			W.gapPending = nil
+			if res == "gap" then Tell("gap") end
+		end)
+	end
+	After(C.GAP_RECHECK, recheck)
+end
+
+-- Persistent causes print at once, repeating ones on the second time. "offer" sends nothing but counts as err.
+local function OfficerLine(why, code)
+	if why == "complete" then W.streak = {}; return end
+	if why == "gap" then NoteGap(); return end
+	if why == "demoted" then return end
+	if why == "offer" then code = "err" end
+	if code == "big" then Tell("big"); return end
+	if not (code and LINES[code]) then return end
+	W.streak[code] = (W.streak[code] or 0) + 1
+	if W.streak[code] >= 2 then Tell(code) end
+end
+
 local function Finish(round, why)
 	if W.round ~= round then return end
 	CommDKP:Slice_Cancel("gsync.snap.cap")
@@ -148,6 +222,7 @@ local function Finish(round, why)
 	local code = ABANDON[why]
 	if why == "demoted" then code = core.IsOfficer ~= true and "role" or "err" end
 	if code then SendSnak({ sid = round.sid, w = code }) end
+	OfficerLine(why, code)
 end
 
 local function Live(round) return W.round == round and round.state ~= "done" end
@@ -189,10 +264,9 @@ local function RestartOrAbort(round)
 	return false
 end
 
-local function GapFreeScan(round, st, deadline)
+local function GapFreeScan(vv, st, deadline)
 	local ist = GS.Journal:Get()
 	local applied = ist.applied and ist.applied.o or {}
-	local vv = round.cut.vv
 	local ok, err = pcall(function()
 		local k = st.key
 		while true do
@@ -214,6 +288,37 @@ local function GapFreeScan(round, st, deadline)
 	if err == "gap" then return "gap" end
 	st.key, st.cnt = nil, 0           -- table changed under the iterator: rescan
 	return "yield"
+end
+
+-- AD-89 §6.1: pre-offer hole scan. cb(nil | "gap" | "chg" | "err"); callers share a running scan.
+local function ScanDone(res)
+	local cbs = W.scanCbs or {}
+	W.scanCbs = nil
+	for i = 1, #cbs do cbs[i](res) end
+end
+
+local function ScanStep(job, deadline)
+	local st = job.state
+	if GetTime() - st.t0 > C.SCAN_MAX then st.res = "chg"; return true end
+	if Applying() then return false end
+	-- vv is read on every tick: a change applied between ticks must not look like a hole
+	local r = GapFreeScan(GS.Journal:VV(), st, deadline)
+	if r == "yield" then return false end
+	st.res = r == "gap" and "gap" or nil
+	return true
+end
+
+function ScanGap(cb)
+	if W.scanCbs and CommDKP:Slice_IsRunning("gsync.snap.gap") then
+		W.scanCbs[#W.scanCbs + 1] = cb
+		return
+	end
+	W.scanCbs = { cb }
+	CommDKP:Slice_Run("gsync.snap.gap", GS.GM(ScanStep), {
+		state = { t0 = GetTime(), cnt = 0 },
+		onDone = GS.GM(function(job) ScanDone(job.state.res) end),
+		onError = GS.GM(function() ScanDone("err") end),
+	})
 end
 
 -- AD-89 §6.3: a capture tick that only waits. True when the round was released.
@@ -259,14 +364,18 @@ local function Pass1Step(job, deadline)
 		st.phase, st.key, st.cnt = "gapfree", nil, 0
 	end
 	if st.phase == "gapfree" then
-		local r = GapFreeScan(round, st, deadline)
+		local r = GapFreeScan(round.cut.vv, st, deadline)
 		if r == "gap" then Trace("snap: not gap-free"); Finish(round, "gap"); return true end
 		if r == "yield" then return false end
 		st.phase = "digest"
 	end
 	if st.phase == "digest" then
 		if not st.dgAt then st.dgAt = GetTime() end
-		if GetTime() - st.dgAt > C.HDR_BUILD_MAX then Finish(round, "dgtimeout"); return true end
+		if GetTime() - st.dgAt > C.HDR_BUILD_MAX then
+			if CombatOrRestricted() then round.sawCombat = true end       -- same tick: this limit fires before CAPTURE_MAX
+			Finish(round, round.sawCombat and "busy" or "dgtimeout")
+			return true
+		end
 		if not st.dgReq then
 			st.teams = D.TeamList()
 			if D.Request(function(dg) if Live(round) and round.p1 == st then st.dg = dg end end, { fresh = true }) then
@@ -319,7 +428,11 @@ local function Pass1Step(job, deadline)
 		round.late = { n = 0, told = {} }
 		if not E:SendEncoded("SHDR", text, "BULK", GS.GM(function(_, sent, total)
 			if Live(round) and sent >= total then OpenWindow(round) end
-		end)) then Finish(round, "hdrsend"); return true end
+		end)) then
+			round.hdrSent = nil                       -- nothing left: not counted, W.ended kept
+			Finish(round, "hdrsend")
+			return true
+		end
 		WatchHeader(round, C.HDR_SEND_MAX + ceil(#text / E.C.REFILL_BYTES))
 		return true
 	end
@@ -491,10 +604,29 @@ end
 ------------------------------------------------
 -- §6.1 election and dispatch
 ------------------------------------------------
+-- AD-89 §6.2: at most one pending decline, sent after normal offers and before the player's limit.
+local function QueueDecline(q, code, at)
+	if W.decl or CommDKP:IsMessagingRestricted() then return end       -- never queued in lockdown
+	local decl = { q = q }
+	W.decl = decl
+	local due = at + C.DECLINE_DELAY + Spread(Me() .. q .. "|n") * C.OFFER_SPREAD
+	After(max(0, due - GetTime()), function()
+		if W.decl ~= decl then return end            -- cancelled by an officer's SOFF or decline
+		W.decl = nil
+		if not HardOK() or CommDKP:IsMessagingRestricted() then return end
+		local now = GetTime()
+		if W.lastDecl and now - W.lastDecl < C.DECLINE_GAP then return end
+		if SendSnak({ q = q, w = code }) then W.lastDecl = now end
+	end)
+end
+
+-- Runs when both the offer timer has fired and the hole scan has answered.
 local function Offer(pend)
-	if W.pend ~= pend then return end            -- cancelled by an overheard SOFF
+	if W.pend ~= pend or not (pend.due and pend.scanned) then return end   -- or cancelled by an overheard SOFF
 	W.pend = nil
-	if not W:Eligible() then return end
+	if not HardOK() then return end
+	local code = ServeBlock() or pend.scan
+	if code then QueueDecline(pend.q, code, pend.at); return end
 	local E = GS.Engine
 	local round = { sid = NewId(), state = "capture", requesters = pend.requesters, q = pend.q }
 	W.round = round
@@ -504,15 +636,28 @@ local function Offer(pend)
 		Finish(round, "offer")
 		return
 	end
+	W.decl = nil
 	round.t0 = GetTime()                         -- never reset by a capture restart
 	StartPass1(round)
+end
+
+-- d.no: officers that recently failed this player (at most AVOID_MAX read).
+local function Avoided(no)
+	if type(no) ~= "table" then return false end
+	local me = CommDKP:GetPlayerName()
+	for i = 1, C.AVOID_MAX do
+		if type(no[i]) == "string" and CommDKP:SamePlayer(no[i], me) then return true end
+	end
+	return false
 end
 
 local function OnSREQ(d, canon)
 	if type(d) ~= "table" or type(d.q) ~= "string" or #d.q > 16 or not d.q:match("^%x+$") then return end
 	if d.r ~= "div" and d.r ~= "empty" then return end
-	if not W:Eligible() then return end
+	if not HardOK() then return end
 	local now = GetTime()
+	local code = ServeBlock()
+	if code then QueueDecline(d.q, code, now); return end      -- W.lastReq stays: the retry is honored
 	local last = W.lastReq[canon]
 	if last and now - last < C.SREQ_MIN_GAP then return end
 	local n = 0
@@ -522,28 +667,42 @@ local function OnSREQ(d, canon)
 	if n > 512 then return end
 	W.lastReq[canon] = now
 	local pend = W.pend
-	if not pend then
-		pend = { requesters = {}, q = d.q }
-		W.pend = pend
-		local delay
-		if type(d.to) == "string" and CommDKP:SamePlayer(d.to, CommDKP:GetPlayerName()) then
-			delay = C.OFFER_TO_DELAY
-		else
-			delay = C.OFFER_DELAY + Spread(Me() .. d.q) * C.OFFER_SPREAD
-		end
-		After(delay, function() Offer(pend) end)
+	if pend then
+		pend.requesters[canon] = true
+		return
 	end
-	pend.requesters[canon] = true
+	pend = { requesters = { [canon] = true }, q = d.q, at = now }
+	W.pend = pend
+	local delay
+	local avoided = Avoided(d.no)
+	if not avoided and type(d.to) == "string" and CommDKP:SamePlayer(d.to, CommDKP:GetPlayerName()) then
+		delay = C.OFFER_TO_DELAY
+	else
+		delay = C.OFFER_DELAY + Spread(Me() .. d.q) * C.OFFER_SPREAD
+		if avoided then delay = delay + C.AVOID_DELAY end
+	end
+	After(delay, function() pend.due = true; Offer(pend) end)
+	ScanGap(function(res)
+		if res == "gap" then NoteGap() end       -- whether or not a decline goes out
+		pend.scanned, pend.scan = true, res
+		Offer(pend)
+	end)
 end
 
 local function OnSOFF(d, canon)
 	if type(d) ~= "table" or not GS.Trust:IsOfficer(canon) then return end
-	W.pend = nil                                 -- any officer offer covers the requesters heard so far
+	W.pend, W.decl = nil, nil                    -- any officer offer covers the requesters heard so far
 	local round = W.round
 	if round and round.state == "capture" then
 		local me = Canon(CommDKP:GetPlayerName())
 		if me and canon < me then Finish(round, "crossed") end      -- the lower name continues
 	end
+end
+
+-- AD-89 §6.2: another officer declined the same request, so ours would add nothing.
+local function OnSNAK(d, canon)
+	if type(d) ~= "table" or not W.decl or d.q ~= W.decl.q or not GS.Trust:IsOfficer(canon) then return end
+	if type(d.w) == "string" and #d.w <= 8 and d.w:match("^%l+$") then W.decl = nil end
 end
 
 -- AD-89 §6.4 (F9): tell a player whose reply missed the window, once per player and at most 8 per round.
@@ -587,16 +746,6 @@ end
 W.nextAt = W.nextAt or 0
 W.lastSreq = W.lastSreq or 0
 
-local function L_(key, fallback)
-	local L = core.L
-	return (L and L[key]) or fallback
-end
-
-local function Say(key, fallback, ...)
-	local fmt = L_(key, fallback)
-	if select("#", ...) > 0 then fmt = fmt:format(...) end
-	CommDKP:Print(fmt)
-end
 
 local WHY = {
 	timeout = { "GSYNC_REPAIR_WHY_TIMEOUT", "timed out" },
@@ -990,6 +1139,7 @@ function W:On(kind, d, canon)
 	if kind == "SREQ" then OnSREQ(d, canon)
 	elseif kind == "SOFF" then OnSOFF(d, canon)
 	elseif kind == "SACK" then OnSACK(d, canon)
+	elseif kind == "SNAK" then OnSNAK(d, canon)
 	end
 	local r = self.req
 	if kind == "SREQ" then

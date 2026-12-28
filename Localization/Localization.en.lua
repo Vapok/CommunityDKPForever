@@ -1705,6 +1705,7 @@ core.L = {
   GSYNC_REPAIR_START = "Guild Sync: your DKP data is missing or does not match the guild's. It is being repaired automatically from an online officer.",
   GSYNC_REPAIR_RECV = "Guild Sync: receiving repair data from %s (about %d min). You can keep playing.",
   GSYNC_REPAIR_DONE = "Guild Sync: your DKP data was repaired from %s.",
+  GSYNC_RESTORED = "Guild Sync: restored %d change(s) that were missing from your data. Check recent DKP and loot history: if an officer already re-entered or corrected one by hand, delete the duplicate.",
   GSYNC_REPAIR_FAIL = "Guild Sync: the repair from %s did not finish (%s). Your data was not changed. It will retry automatically when an officer is online.",
   GSYNC_REPAIR_WAIT = "Guild Sync: no officer is online to repair your DKP data. It will be repaired automatically when an officer is online.",
   GSYNC_REPAIR_WHY_TIMEOUT = "timed out",

@@ -14,6 +14,7 @@ GS.Journal = GS.Journal or {}
 local J = GS.Journal
 
 J.readOnly = false      -- true once a store written by a newer schema is seen; no writes, sends or applies
+J.arrived = J.arrived or {}   -- AD-90: session only; "c\31s" of ops Put stored or released this session (the normal apply path owns them)
 
 local SEP = "\31"       -- unit separator joining composite keys
 
@@ -600,13 +601,18 @@ function J:Put(op, state)
 			if state == "quarantine" or st.q[key] == nil then return false end
 			st.log[op.c][op.s] = Copy(op)
 			st.q[key] = nil
+			self.arrived[key] = true
 			return true
 		end
-		if state ~= "quarantine" then st.q[key] = nil end
+		if state ~= "quarantine" then
+			if st.q[key] ~= nil then self.arrived[key] = true end
+			st.q[key] = nil
+		end
 		return true
 	end
 	st.log[op.c][op.s] = Copy(op)
 	if state == "quarantine" then st.q[key] = Now() else st.q[key] = nil end
+	self.arrived[key] = true
 	return true
 end
 
@@ -628,6 +634,43 @@ function J:HeldVV()
 				local fl = st.floor and st.floor[c]
 				if type(fl) == "table" and type(fl.s) == "number" and fl.s >= top and type(ve.h) == "string" then
 					out[c] = { s = top, h = ve.h }
+				end
+			end
+		end
+	end
+	return out
+end
+
+-- AD-90: true when a verified op is held above the contiguous head. Pure read.
+function J:HasGap()
+	local st = Peek(self)
+	if not (st and type(st.log) == "table" and type(st.vv) == "table") then return false end
+	for c, ch in pairs(st.log) do
+		if type(ch) == "table" then
+			local ve = st.vv[c]
+			local top = type(ve) == "table" and type(ve.s) == "number" and ve.s or 0
+			for s, op in pairs(ch) do
+				if type(s) == "number" and s > top and type(op) == "table"
+					and not (type(st.q) == "table" and st.q[c .. SEP .. s] ~= nil) then return true end
+			end
+		end
+	end
+	return false
+end
+
+-- AD-90 I-90.5: verified ops above the floor that were never applied (or were undone). Pure read.
+function J:Unapplied()
+	local st = Peek(self)
+	local out = {}
+	if not (st and type(st.log) == "table" and type(st.applied) == "table" and type(st.applied.o) == "table") then return out end
+	for c, ch in pairs(st.log) do
+		if type(ch) == "table" then
+			local fl = type(st.floor) == "table" and st.floor[c]
+			local floorS = type(fl) == "table" and type(fl.s) == "number" and fl.s or 0
+			for s, op in pairs(ch) do
+				if type(s) == "number" and s > floorS and type(op) == "table" then
+					local key = c .. SEP .. s
+					if st.applied.o[key] ~= true and not (type(st.q) == "table" and st.q[key] ~= nil) then out[#out + 1] = op end
 				end
 			end
 		end
@@ -688,17 +731,14 @@ function J:PlanCut(header)
 		end
 		plan.gc[c] = ref.s
 	end
-	-- R: verified ops held above the cut (own ops the officer lacks, foreign ops it lacks). Forked chains are discarded.
-	local held = self:HeldVV()
+	-- R: every verified op held above the cut, contiguous or not (AD-90). Forked chains are discarded.
 	local R = plan.R
 	for c, ch in pairs(st.log) do
 		if type(ch) == "table" and not plan.forked[c] then
 			local top = header.vv[c] and header.vv[c].s or 0
-			if held[c] and held[c].s > top then
-				for s, op in pairs(ch) do
-					if type(s) == "number" and s > top and type(op) == "table" and st.q[c .. SEP .. s] == nil then
-						R[#R + 1] = op
-					end
+			for s, op in pairs(ch) do
+				if type(s) == "number" and s > top and type(op) == "table" and st.q[c .. SEP .. s] == nil then
+					R[#R + 1] = op
 				end
 			end
 		end

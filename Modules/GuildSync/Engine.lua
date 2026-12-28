@@ -376,11 +376,11 @@ function E:ScheduleCP()
 			E.cpTries = (E.cpTries or 0) + 1
 			if E.cpTries <= 20 then E:ScheduleCP() else E.cpTries = 0 end
 		end
-		if CommDKP:IsMessagingRestricted() then return Rearm() end
+		if CommDKP:IsMessagingRestricted() or j:HasGap() then return Rearm() end     -- AD-90 I-90.4: no CP while a gap is open
 		local accepted = GS.Digest.Request(GS.GM(function(dg)      -- AD-59 §3.6: async digest
 			local j2 = J()
 			if not (IsMeOfficer() and j2:Ready()) then E.cpTries = 0; return end
-			if CommDKP:IsMessagingRestricted() then return Rearm() end
+			if CommDKP:IsMessagingRestricted() or j2:HasGap() then return Rearm() end   -- AD-90: a gap may open during the compute
 			if E:Send("CP", { vv = j2:VV(), dg = dg, e = j2:Get().epoch }, "BULK") then
 				E.lastCPAt, E.cpTries = GetTime(), 0
 			else
@@ -1039,8 +1039,16 @@ if CreateFrame and not E.frame then
 				local W = GS.SnapWire
 				if W and W.Start then W:Start() end
 			end)
-			After(60, function() if J():Ready() then J():Prune() end end)
-			After(20, function() local t = Tr(); if t and J():Ready() then t:Recheck() end end)      -- §12.5 (R-46R-1 M-4)
+			local function Restore()                                   -- AD-90 §4.4
+				local A = GS.Adapter
+				if A and A.RestoreUnapplied then A:RestoreUnapplied() end
+			end
+			After(60, function() if J():Ready() then Restore(); J():Prune() end end)     -- restore before Prune drops the evidence
+			After(20, function()
+				local t = Tr()
+				if t and J():Ready() then t:Recheck() end               -- §12.5 (R-46R-1 M-4)
+				if J():Ready() then Restore() end
+			end)
 			local me = CommDKP.PRM.Store.CanonicalName(CommDKP:GetPlayerName()) or ""      -- hash jitter: no shared PRNG draw (7a)
 			local jitter = (tonumber(CommDKP.PRM.Hash.H32_SHA(me .. "|boot|" .. tostring(GetTime())), 16) or 0) % (C.BOOTSTRAP_JITTER + 1)
 			After(C.BOOTSTRAP_WAIT + jitter, function()

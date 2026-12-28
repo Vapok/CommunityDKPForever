@@ -12,13 +12,13 @@ Addon-specific domain rules and architecture invariants for **CommunityDKP Forev
 
 ## Branch & Version Policy (effective 2026-12-10; v1 EOL 2026-12-22)
 - **`v1` (`release/v1.2.5`, final `v1.2.5`)**: **EOL / retired (2026-12-22).** No further bug fixes, features, or backports. `v1.2.5` is the final 1.x release.
-- **`v2` (`main`, currently `v2.0.0`)**: **Single active release line.** All future updates (bug fixes, features, or otherwise) target `v2.x` (`main`) only. Do not create or target any `release/v1.*` branch.
+- **`v2` (`main`, currently `v2.0.1`)**: **Single active release line.** All future updates (bug fixes, features, or otherwise) target `v2.x` (`main`) only. Do not create or target any `release/v1.*` branch.
 
 ## Tickets & Specs Locations
 - **Open work**: new tickets go in `../Harness/projects/CommunityDKPForever/tickets/backlog.md` (ticket index: `../Harness/projects/CommunityDKPForever/tickets/INDEX.md`).
-- **Shipped tickets**: `../Harness/projects/CommunityDKPForever/tickets/archive/` (`v1_0_0_backlog.md`, `v1_1_0_backlog.md`, `v1_1_1_backlog.md`, `v1_2_0_backlog.md`, `v1_2_1_backlog.md`, `v1_2_2_backlog.md`, `v1_2_3_backlog.md`, `v2_0_0_alpha1_backlog.md`, `v2_0_0_backlog.md`; the full pre-split snapshot is `../Harness/projects/CommunityDKPForever/tickets/archive/INDEX_v1_1_0_snapshot.md`).
+- **Shipped tickets**: `../Harness/projects/CommunityDKPForever/tickets/archive/` (`v1_0_0_backlog.md`, `v1_1_0_backlog.md`, `v1_1_1_backlog.md`, `v1_2_0_backlog.md`, `v1_2_1_backlog.md`, `v1_2_2_backlog.md`, `v1_2_3_backlog.md`, `v2_0_0_alpha1_backlog.md`, `v2_0_0_backlog.md`, `v2_0_1_backlog.md`; the full pre-split snapshot is `../Harness/projects/CommunityDKPForever/tickets/archive/INDEX_v1_1_0_snapshot.md`).
 - **Active specs**: `../Harness/projects/CommunityDKPForever/specs/` (index: `../Harness/projects/CommunityDKPForever/specs/INDEX.md`).
-- **Shipped specs**: `../Harness/projects/CommunityDKPForever/specs/archive/` (`v1_0_0/`, `v1_1_0/`, `v1_1_1/`, `v1_2_0/`, `v1_2_1/`, `v1_2_2/`, `v1_2_3/`, `v2_0_0_alpha/`, `v2_0_0/`).
+- **Shipped specs**: `../Harness/projects/CommunityDKPForever/specs/archive/` (`v1_0_0/`, `v1_1_0/`, `v1_1_1/`, `v1_2_0/`, `v1_2_1/`, `v1_2_2/`, `v1_2_3/`, `v2_0_0_alpha/`, `v2_0_0/`, `v2_0_1/`).
 
 ## Module Map
 Load order is `CommunityDKPForever.toc`: new `.lua` files must be listed there, and the order matters (see each file header). Libraries load via `embeds.xml`.

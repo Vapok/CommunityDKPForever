@@ -37,7 +37,8 @@ local ENVELOPE_VERSION = 1
 
 E.DROP = { HEAD = true, NEED = true, BATCH = true, CP = true }     -- OP is never dropped (CommGate defers it)
 E.PRIO = { HEAD = "NORMAL", META = "NORMAL", NEED = "NORMAL", OP = "NORMAL", BATCH = "BULK", CP = "BULK",
-	SREQ = "NORMAL", SOFF = "NORMAL", SACK = "NORMAL", SHDR = "BULK", SCHK = "BULK" }      -- AD-60 §4.1 (not in E.DROP: CommGate defers)
+	SREQ = "NORMAL", SOFF = "NORMAL", SACK = "NORMAL", SHDR = "BULK", SCHK = "BULK",
+	SNAK = "NORMAL" }      -- AD-60 §4.1, AD-89 §4.1 (not in E.DROP: CommGate defers)
 E.peers = E.peers or {}
 E.hints = E.hints or {}
 E.reannounce = false
@@ -310,7 +311,7 @@ function E:BuildHead()
 end
 
 -- AD-60 snapshot kinds: dispatch only (SnapWire owns validation).
-for _, kind in ipairs({ "SREQ", "SOFF", "SHDR", "SACK", "SCHK" }) do
+for _, kind in ipairs({ "SREQ", "SOFF", "SHDR", "SACK", "SCHK", "SNAK" }) do
 	E.H[kind] = function(self, d, canon)
 		local W = GS.SnapWire
 		if W and W.On then W:On(kind, d, canon) end

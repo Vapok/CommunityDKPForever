@@ -745,6 +745,7 @@ end
 ------------------------------------------------
 W.nextAt = W.nextAt or 0
 W.lastSreq = W.lastSreq or 0
+W.avoid = W.avoid or {}      -- AD-89 §7.5: [canon] = GetTime() of that officer's last failure toward me
 
 
 local WHY = {
@@ -763,7 +764,11 @@ local WHY = {
 	queue = { "GSYNC_REPAIR_WHY_QUEUE", "the officer is busy with other repairs" },
 	err = { "GSYNC_REPAIR_WHY_ERR", "the officer could not send the data" },
 }
-WHY.big, WHY.role = WHY.size, WHY.sender
+WHY.big, WHY.role, WHY.late = WHY.size, WHY.sender, WHY.cmp
+local LATE_SILENT = 2          -- consecutive `late` results retried silently; later ones are ordinary failures
+-- Failures that are the officer's doing (§7.5). Not `late`, `chain`, `cmp` or `send`.
+local AVOIDS = { timeout = true, silent = true, check = true, sender = true, size = true,
+	gap = true, big = true, chg = true, busy = true, self = true, queue = true, role = true, err = true }
 local NOTICE = { gap = true, big = true, chg = true, busy = true, self = true, queue = true, role = true, err = true, late = true }
 local SNAP_JOBS = { "gsync.snap.cmp", "gsync.snap.rx", "gsync.snap.verify" }
 
@@ -801,8 +806,23 @@ end
 local function Restricted() return CommDKP:IsMessagingRestricted() end
 
 -- A heard decline ends the attempt only here: another officer may still offer.
-local function AwaitOffer(r, state)
-	Await(state, C.OFFER_WAIT, Restricted, function() W:Fail(r.decl and "declined" or "nooff") end)
+-- avoiding: the request carries `no`, so a listed officer answers AVOID_DELAY later.
+local function AwaitOffer(r, state, avoiding)
+	Await(state, C.OFFER_WAIT + (avoiding and C.AVOID_DELAY or 0), Restricted,
+		function() W:Fail(r.decl and "declined" or "nooff") end)
+end
+
+-- Officers that failed me within AVOID_TTL, most recent first. Expired entries are removed.
+local function LiveAvoid()
+	local out, now = {}, GetTime()
+	for name, at in pairs(W.avoid) do
+		if now - at >= C.AVOID_TTL then W.avoid[name] = nil else out[#out + 1] = name end
+	end
+	table.sort(out, function(a, b)
+		if W.avoid[a] ~= W.avoid[b] then return W.avoid[a] > W.avoid[b] end
+		return a < b
+	end)
+	return out
 end
 
 -- True when an officer HEAD was heard within OFFICER_SEEN.
@@ -834,7 +854,17 @@ function W:Fail(why)
 	local officer, reason, decl = r.officer, r.reason, r.decl
 	Drop(r)
 	local now = GetTime()
-	if why == "late" then self.nextAt = now + 60; return end              -- silent, short retry, no backoff step
+	if why == "late" then
+		r.lates = (r.lates or 0) + 1
+		if r.lates <= LATE_SILENT then self.nextAt = now + 60; return end  -- silent, short retry, no backoff step
+	else
+		r.lates = 0
+	end
+	if why == "declined" then
+		if decl then self.avoid[decl.officer] = now end
+	elseif officer and AVOIDS[why] then
+		self.avoid[officer] = now
+	end
 	r.fails = (r.fails or 0) + 1
 	self.nextAt = now + min(C.REQ_COOLDOWN * 2 ^ (r.fails - 1), C.REQ_BACKOFF_MAX)
 	r.lastFail = why
@@ -860,8 +890,9 @@ end
 -- Successful swap (called after S.Commit returned true).
 function W:CommitDone()
 	local r = self.req
+	if r.officer then self.avoid[r.officer] = nil end
 	Drop(r)
-	r.fails, r.nooffs, r.lastFail = 0, 0, nil
+	r.fails, r.nooffs, r.lates, r.lastFail = 0, 0, 0, nil
 	self.nextAt = GetTime() + C.REQ_COOLDOWN
 	self.hadDiv, self.startPrinted = false, false
 end
@@ -870,7 +901,7 @@ end
 local function Equal(r)
 	local reason = r.reason
 	Drop(r)
-	r.fails, r.nooffs, r.lastFail = 0, 0, nil
+	r.fails, r.nooffs, r.lates, r.lastFail = 0, 0, 0, nil
 	W.nextAt = GetTime() + C.REQ_COOLDOWN
 	if reason == "empty" then W.emptyDone = true end
 end
@@ -907,15 +938,32 @@ local function SendReq(r)
 	local st = J:Get()
 	if not st or J.readOnly or (PRM and PRM.routing) then Drop(r); return end
 	local d = { q = r.rid, r = r.reason, e = st.epoch }
-	if st.div and type(st.div.by) == "string" and GS.Trust:IsOfficer(st.div.by) then d.to = Canon(st.div.by) end
-	local env = E:BuildEnvelope("SREQ", d)
-	local text = env and E:Encode(env)
+	local avoid = LiveAvoid()                           -- AD-89 §7.5
+	if st.div and type(st.div.by) == "string" and GS.Trust:IsOfficer(st.div.by) then
+		local to = Canon(st.div.by)
+		if to and not W.avoid[to] then d.to = to end
+	end
+	if #avoid > 0 then d.no = { unpack(avoid, 1, min(#avoid, C.AVOID_MAX)) } end
+	local function encode()
+		local env = E:BuildEnvelope("SREQ", d)
+		return env and E:Encode(env)
+	end
+	local text = encode()
+	while text and #text > E.C.MAX_CTL and (d.no or d.to) do       -- oldest names go first, then `to`
+		if d.no then
+			table.remove(d.no)
+			if #d.no == 0 then d.no = nil end
+		else
+			d.to = nil
+		end
+		text = encode()
+	end
 	if not text or #text > E.C.MAX_CTL or not E:SendEncoded("SREQ", text, "NORMAL") then W:Fail("send"); return end
 	W.lastSreq = GetTime()
 	r.state = "requested"
 	r.q = r.rid
 	Bump(r)
-	AwaitOffer(r, "requested")
+	AwaitOffer(r, "requested", d.no ~= nil)
 end
 
 function W:Arm(reason)
@@ -925,11 +973,12 @@ function W:Arm(reason)
 	Later(Spread(Me() .. r.rid) * C.REQ_JITTER, function() if r.state == "armed" then SendReq(r) end end)
 end
 
-local function Join(r, q)
+local function Join(r, d)
+	local q = d.q
 	r.state = "joined"
 	r.q = type(q) == "string" and #q <= 16 and q:match("^%x+$") and q or nil
 	Bump(r)
-	AwaitOffer(r, "joined")
+	AwaitOffer(r, "joined", type(d.no) == "table" and d.no[1] ~= nil)
 end
 
 function W:CheckTrigger(src)
@@ -960,7 +1009,7 @@ function W:OnDiverged(why, by)
 	if not self.hadDiv then                                   -- a new episode: backoff and per-episode prints restart
 		self.hadDiv, self.startPrinted = true, false
 		self.declSaid = nil
-		r.fails, r.nooffs = 0, 0
+		r.fails, r.nooffs, r.lates = 0, 0, 0
 		self.nextAt = min(self.nextAt, self.lastSreq + C.REQ_COOLDOWN)
 	end
 	self:CheckTrigger("div")
@@ -1007,10 +1056,13 @@ end
 -- §5.2 offer / header / compare / ack
 ------------------------------------------------
 local function OnOffer(r, d, canon)
-	if r.state ~= "armed" and r.state ~= "requested" and r.state ~= "joined" then return end
+	-- AD-89 §7.6 crossed offers: the lower name continues (the officers' own rule), so follow it.
+	local crossed = r.state == "offered" and canon < r.officer
+	if not crossed and r.state ~= "armed" and r.state ~= "requested" and r.state ~= "joined" then return end
 	if type(d) ~= "table" or type(d.sid) ~= "string" or #d.sid > 16 or not d.sid:match("^%x+$") then return end
 	if not GS.Trust:IsOfficer(canon) then return end
 	r.officer, r.sid, r.state = canon, d.sid, "offered"
+	r.heard = nil                                       -- replies heard for another offer do not count
 	r.cap = d.nk == 1                                   -- AD-89: this officer sends SNAK if it gives up
 	Bump(r)
 	Await("offered", r.cap and C.HDR_WAIT_NK or C.HDR_WAIT, CombatOrRestricted,
@@ -1240,7 +1292,7 @@ function W:On(kind, d, canon)
 	end
 	local r = self.req
 	if kind == "SREQ" then
-		if r.state == "armed" and not CommDKP:IsSelf(canon) and type(d) == "table" then Join(r, d.q) end
+		if r.state == "armed" and not CommDKP:IsSelf(canon) and type(d) == "table" then Join(r, d) end
 	elseif kind == "SOFF" then OnOffer(r, d, canon)
 	elseif kind == "SHDR" then OnHeader(r, d, canon)
 	elseif kind == "SACK" then OnAck(r, d, canon)

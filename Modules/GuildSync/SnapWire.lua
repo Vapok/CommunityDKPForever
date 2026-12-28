@@ -753,14 +753,25 @@ local WHY = {
 	sender = { "GSYNC_REPAIR_WHY_SENDER", "the sender is no longer an officer" },
 	size = { "GSYNC_REPAIR_WHY_SIZE", "too much data" },
 	chain = { "GSYNC_REPAIR_WHY_CHAIN", "your journal did not line up" },
+	silent = { "GSYNC_REPAIR_WHY_SILENT", "the officer stopped responding; they may be in a boss fight or offline" },
+	cmp = { "GSYNC_REPAIR_WHY_CMP", "your data could not be checked in time" },
+	-- AD-89 §8.2: officer notice codes (SNAK)
+	gap = { "GSYNC_REPAIR_WHY_GAP", "the officer's own change history is incomplete" },
+	chg = { "GSYNC_REPAIR_WHY_CHG", "the officer's data was changing" },
+	busy = { "GSYNC_REPAIR_WHY_BUSY", "the officer is in combat" },
+	self = { "GSYNC_REPAIR_WHY_SELF", "the officer's own data needs a repair" },
+	queue = { "GSYNC_REPAIR_WHY_QUEUE", "the officer is busy with other repairs" },
+	err = { "GSYNC_REPAIR_WHY_ERR", "the officer could not send the data" },
 }
+WHY.big, WHY.role = WHY.size, WHY.sender
+local NOTICE = { gap = true, big = true, chg = true, busy = true, self = true, queue = true, role = true, err = true, late = true }
 local SNAP_JOBS = { "gsync.snap.cmp", "gsync.snap.rx", "gsync.snap.verify" }
 
 -- Back to idle. Drops the stage and every snapshot job; live tables and the journal are not touched (§8.4).
 local function Drop(r)
 	for i = 1, #SNAP_JOBS do CommDKP:Slice_Cancel(SNAP_JOBS[i]) end
 	r.gen = (r.gen or 0) + 1
-	r.state, r.rid, r.sid, r.officer, r.header, r.want, r.stage, r.reason, r.heard, r.cmp, r.recvPrinted = "idle"
+	r.state, r.rid, r.sid, r.officer, r.header, r.want, r.stage, r.reason, r.heard, r.cmp, r.recvPrinted, r.q, r.cap, r.decl, r.hdrAt = "idle"
 end
 
 -- Timer bound to the current generation: any Drop / transition that bumps r.gen cancels it.
@@ -772,25 +783,72 @@ end
 
 local function Bump(r) r.gen = (r.gen or 0) + 1 end
 
--- Failure path (§8.4, §5.3, §9.2). why: nooff | timeout | check | sender | size | chain | late | send
+-- AD-89 §7.1: bounded wait whose clock stops while paused(). Caller has already called Bump(r);
+-- Later() binds to r.gen, so any transition cancels it.
+local function Await(state, limit, paused, fn)
+	local r, left = W.req, limit
+	local function arm()
+		local step = min(left, C.WAIT_TICK)
+		Later(step, function()
+			if r.state ~= state then return end
+			if not paused() then left = left - step end
+			if left <= 0 then fn() else arm() end
+		end)
+	end
+	arm()
+end
+
+local function Restricted() return CommDKP:IsMessagingRestricted() end
+
+-- A heard decline ends the attempt only here: another officer may still offer.
+local function AwaitOffer(r, state)
+	Await(state, C.OFFER_WAIT, Restricted, function() W:Fail(r.decl and "declined" or "nooff") end)
+end
+
+-- True when an officer HEAD was heard within OFFICER_SEEN.
+local function OfficerSeen()
+	local E = GS.Engine
+	local now = GetTime()
+	for _, h in pairs(E and E.officerHeads or {}) do
+		if now - h.at < C.OFFICER_SEEN then return true end
+	end
+	return false
+end
+
+local function SayDeclined(decl)
+	W.declSaid = W.declSaid or {}
+	local key = decl.officer .. "|" .. decl.code
+	if W.declSaid[key] then return end
+	W.declSaid[key] = true
+	local info = WHY[decl.code]
+	Say("GSYNC_REPAIR_DECLINED",
+		"Guild Sync: %s is online but cannot send repair data right now (%s). Your data was not changed. It will retry automatically.",
+		CommDKP:StripRealm(decl.officer) or decl.officer, L_(info[1], info[2]))
+end
+
+-- Failure path (§8.4, §5.3, §9.2; AD-89 §7.3).
+-- why: nooff | declined | timeout | silent | cmp | check | sender | size | chain | late | send | SNAK code
 function W:Fail(why)
 	local r = self.req
 	if r.state == "idle" then return end
-	local officer, reason = r.officer, r.reason
+	local officer, reason, decl = r.officer, r.reason, r.decl
 	Drop(r)
 	local now = GetTime()
 	if why == "late" then self.nextAt = now + 60; return end              -- silent, short retry, no backoff step
 	r.fails = (r.fails or 0) + 1
 	self.nextAt = now + min(C.REQ_COOLDOWN * 2 ^ (r.fails - 1), C.REQ_BACKOFF_MAX)
 	r.lastFail = why
+	r.declCode = why == "declined" and decl and decl.code or nil
 	local info = WHY[why]
-	if officer and info then
+	if why == "declined" then
+		if decl then SayDeclined(decl) end
+	elseif officer and info then
 		Say("GSYNC_REPAIR_FAIL",
 			"Guild Sync: the repair from %s did not finish (%s). Your data was not changed. It will retry automatically when an officer is online.",
 			CommDKP:StripRealm(officer) or officer, L_(info[1], info[2]))
 	elseif why == "nooff" then
 		r.nooffs = (r.nooffs or 0) + 1
-		if reason == "div" and r.nooffs >= 2 and not self.waitPrinted then
+		if reason == "div" and r.nooffs >= 2 and not self.waitPrinted and not OfficerSeen() then
 			self.waitPrinted = true
 			Say("GSYNC_REPAIR_WAIT",
 				"Guild Sync: no officer is online to repair your DKP data. It will be repaired automatically when an officer is online.")
@@ -855,8 +913,9 @@ local function SendReq(r)
 	if not text or #text > E.C.MAX_CTL or not E:SendEncoded("SREQ", text, "NORMAL") then W:Fail("send"); return end
 	W.lastSreq = GetTime()
 	r.state = "requested"
+	r.q = r.rid
 	Bump(r)
-	Later(C.OFFER_WAIT, function() if r.state == "requested" then W:Fail("nooff") end end)
+	AwaitOffer(r, "requested")
 end
 
 function W:Arm(reason)
@@ -866,10 +925,11 @@ function W:Arm(reason)
 	Later(Spread(Me() .. r.rid) * C.REQ_JITTER, function() if r.state == "armed" then SendReq(r) end end)
 end
 
-local function Join(r)
+local function Join(r, q)
 	r.state = "joined"
+	r.q = type(q) == "string" and #q <= 16 and q:match("^%x+$") and q or nil
 	Bump(r)
-	Later(C.OFFER_WAIT, function() if r.state == "joined" then W:Fail("nooff") end end)
+	AwaitOffer(r, "joined")
 end
 
 function W:CheckTrigger(src)
@@ -899,6 +959,7 @@ function W:OnDiverged(why, by)
 	local r = self.req
 	if not self.hadDiv then                                   -- a new episode: backoff and per-episode prints restart
 		self.hadDiv, self.startPrinted = true, false
+		self.declSaid = nil
 		r.fails, r.nooffs = 0, 0
 		self.nextAt = min(self.nextAt, self.lastSreq + C.REQ_COOLDOWN)
 	end
@@ -918,11 +979,13 @@ function W:Start()
 	After(C.WATCH, watch)
 end
 
--- An officer HEAD was heard (§5.3): the first one after a `nooff` shortens the wait, never below the cooldown.
+-- An officer HEAD was heard (§5.3): the first one after a `nooff` (or a busy / queue decline, AD-89 §7.3)
+-- shortens the wait, never below the cooldown.
 function W:OnOfficerHeard()
 	self.officerHeard = true
 	local r = self.req
-	if r.state == "idle" and r.lastFail == "nooff" then
+	local passing = r.lastFail == "declined" and (r.declCode == "busy" or r.declCode == "queue")
+	if r.state == "idle" and (r.lastFail == "nooff" or passing) then
 		r.lastFail = nil
 		local delay = Spread(Me() .. "|hd") * C.REQ_JITTER
 		local t = max(GetTime() + delay, self.lastSreq + C.REQ_COOLDOWN)
@@ -948,8 +1011,30 @@ local function OnOffer(r, d, canon)
 	if type(d) ~= "table" or type(d.sid) ~= "string" or #d.sid > 16 or not d.sid:match("^%x+$") then return end
 	if not GS.Trust:IsOfficer(canon) then return end
 	r.officer, r.sid, r.state = canon, d.sid, "offered"
+	r.cap = d.nk == 1                                   -- AD-89: this officer sends SNAK if it gives up
 	Bump(r)
-	Later(C.HDR_WAIT, function() if r.state == "offered" then W:Fail("timeout") end end)
+	Await("offered", r.cap and C.HDR_WAIT_NK or C.HDR_WAIT, CombatOrRestricted,
+		function() W:Fail(r.cap and "silent" or "timeout") end)
+end
+
+-- AD-89 §4.2: a notice can only end or annotate the current attempt (I-89.2).
+local function OnNotice(r, d, canon)
+	if type(d) ~= "table" or type(d.w) ~= "string" or #d.w > 8 or not d.w:match("^%l+$") then return end
+	if (d.sid == nil) == (d.q == nil) then return end
+	local id = d.sid or d.q
+	if type(id) ~= "string" or #id > 16 or not id:match("^%x+$") then return end
+	local code = NOTICE[d.w] and d.w or "err"
+	if d.q then                                                     -- decline
+		if (r.state ~= "requested" and r.state ~= "joined") or d.q ~= r.q or not GS.Trust:IsOfficer(canon) then return end
+		r.decl = { officer = canon, code = code == "late" and "err" or code }
+		return
+	end
+	local st = r.state                                              -- abandon / late: bound officer and sid only
+	if st ~= "offered" and st ~= "comparing" and st ~= "acked" and st ~= "staging" then return end
+	if canon ~= r.officer or d.sid ~= r.sid then return end
+	if code == "late" and (st ~= "staging" or type(d.to) ~= "string"
+		or not CommDKP:SamePlayer(d.to, CommDKP:GetPlayerName())) then return end
+	W:Fail(code)
 end
 
 local function CmpStep(job, deadline)
@@ -1008,6 +1093,15 @@ local function SendAck(r)
 		local set = S.MaskDecode(r.heard[i], n)
 		if set and S.MaskSuperset(set, r.want) then skip = true; break end
 	end
+	-- AD-89 §7.7: a 2.0.0 officer sends no late notice; its window has closed unless others asked for enough.
+	if not r.cap and GetTime() - r.hdrAt > C.SACK_WINDOW then
+		local union = {}
+		for i = 1, #(r.heard or {}) do
+			local set = S.MaskDecode(r.heard[i], n)
+			if set then union = S.MaskOr(union, set) end
+		end
+		if not S.MaskSuperset(union, r.want) then W:Fail("late"); return end
+	end
 	if not skip then
 		local env = E:BuildEnvelope("SACK", { sid = r.sid, w = S.MaskEncode(r.want, n) })
 		local text = env and E:Encode(env)
@@ -1028,7 +1122,7 @@ local function SendAck(r)
 		if CommDKP:IsMessagingRestricted() or (InCombatLockdown and InCombatLockdown()) then
 			r.lastActive = now
 		elseif now - r.lastActive >= C.IDLE then
-			W:Fail("timeout"); return
+			W:Fail(r.cap and "silent" or "timeout"); return
 		end
 		Later(10, idle)
 	end
@@ -1049,7 +1143,9 @@ local function OnHeader(r, d, canon)
 	local st = GS.Journal:Get()
 	if not st or not S.ValidateHeader(d, st.epoch, r.sid) then W:Fail("check"); return end
 	r.header, r.state, r.cmp = d, "comparing", { phase = "digest" }
+	r.hdrAt = GetTime()
 	Bump(r)
+	Await("comparing", C.CMP_MAX, CombatOrRestricted, function() W:Fail("cmp") end)
 	CommDKP:Slice_Run("gsync.snap.cmp", GS.GM(CmpStep), { state = { r = r }, onError = function() W:Fail("check") end })
 end
 
@@ -1090,6 +1186,7 @@ end
 local function StartVerify(r)
 	r.state = "verifying"
 	Bump(r)
+	Await("verifying", C.VERIFY_MAX, CombatOrRestricted, function() W:Fail("cmp") end)
 	CommDKP:Slice_Run("gsync.snap.verify", GS.GM(VerifyJob), {
 		state = { r = r },
 		onDone = function(job) if not job.state.abort then Commit(r) end end,
@@ -1133,7 +1230,7 @@ local function OnChunk(r, d, canon)
 	end
 end
 
--- Dispatch entry for SREQ / SOFF / SHDR / SACK / SCHK: officer side first, then the requester side.
+-- Dispatch entry for SREQ / SOFF / SHDR / SACK / SCHK / SNAK: officer side first, then the requester side.
 function W:On(kind, d, canon)
 	if type(canon) ~= "string" then return end
 	if kind == "SREQ" then OnSREQ(d, canon)
@@ -1143,10 +1240,11 @@ function W:On(kind, d, canon)
 	end
 	local r = self.req
 	if kind == "SREQ" then
-		if r.state == "armed" and not CommDKP:IsSelf(canon) and type(d) == "table" then Join(r) end
+		if r.state == "armed" and not CommDKP:IsSelf(canon) and type(d) == "table" then Join(r, d.q) end
 	elseif kind == "SOFF" then OnOffer(r, d, canon)
 	elseif kind == "SHDR" then OnHeader(r, d, canon)
 	elseif kind == "SACK" then OnAck(r, d, canon)
 	elseif kind == "SCHK" then OnChunk(r, d, canon)
+	elseif kind == "SNAK" then OnNotice(r, d, canon)
 	end
 end

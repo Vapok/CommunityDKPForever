@@ -22,7 +22,7 @@ W.round = W.round or nil         -- active officer round (session memory only)
 
 local C = W.C
 local S = GS.Snapshot
-local ceil, max = math.ceil, math.max
+local ceil, max, min = math.ceil, math.max, math.min
 local SEP = "\31"
 
 local function Trace(fmt, ...)
@@ -52,6 +52,10 @@ local function NewId()
 	local PRM = CommDKP.PRM
 	local h = PRM and PRM.Hash and PRM.Hash.H32_SHA(Me() .. "|" .. tostring(GetTime()) .. "|" .. idCounter) or "0"
 	return (tostring(h) .. "00000000"):sub(1, 8):lower()
+end
+
+local function CombatOrRestricted()
+	return (InCombatLockdown and InCombatLockdown()) or CommDKP:IsMessagingRestricted()
 end
 
 local function Quiescent()
@@ -109,6 +113,24 @@ end
 ------------------------------------------------
 -- round lifecycle
 ------------------------------------------------
+-- AD-89 §4.1: one-part notice (I-89.3). Not in E.DROP, so CommGate holds it until a lockdown ends.
+local function SendSnak(d)
+	local E = GS.Engine
+	local env = E:BuildEnvelope("SNAK", d)
+	local text = env and E:Encode(env)
+	if not text or #text > E.C.MAX_CTL then return false end
+	return E:SendEncoded("SNAK", text, "NORMAL")
+end
+
+-- AD-89 §6.5: abandon code per Finish cause. No entry (complete, nowant, crossed, offer) sends nothing.
+local ABANDON = {
+	gap = "gap",
+	hdr = "big", chains = "big", rowmax = "big", stagemax = "big", outmax = "big", encode = "big",
+	writes = "chg", writes2 = "chg", mismatch = "chg",
+	busy = "busy", hold = "busy",
+	slow = "err", dgtimeout = "err", badid = "err", sendfail = "err", hdrsend = "err", err = "err",
+}
+
 local function Finish(round, why)
 	if W.round ~= round then return end
 	CommDKP:Slice_Cancel("gsync.snap.cap")
@@ -117,8 +139,15 @@ local function Finish(round, why)
 	round.parts, round.out = nil, nil
 	local now = GetTime()
 	W.serveNextAt = now + C.SERVE_COOLDOWN
-	W.rounds[#W.rounds + 1] = now
+	if round.hdrSent then                        -- only these count toward MAX_ROUNDS_HOUR
+		W.rounds[#W.rounds + 1] = now
+		W.ended = { sid = round.sid, at = now, n = #round.ids, sacks = round.sacks, late = round.late }
+	end
+	if why == "hdr" or why == "chains" then W.blocked = { till = now + C.BLOCK_TTL } end
 	Trace("snap: round %s ended (%s)", tostring(round.sid), tostring(why))
+	local code = ABANDON[why]
+	if why == "demoted" then code = core.IsOfficer ~= true and "role" or "err" end
+	if code then SendSnak({ sid = round.sid, w = code }) end
 end
 
 local function Live(round) return W.round == round and round.state ~= "done" end
@@ -187,6 +216,31 @@ local function GapFreeScan(round, st, deadline)
 	return "yield"
 end
 
+-- AD-89 §6.3: a capture tick that only waits. True when the round was released.
+local function CaptureExpired(round)
+	if CombatOrRestricted() then round.sawCombat = true end
+	if GetTime() - round.t0 <= C.CAPTURE_MAX then return false end
+	Finish(round, round.sawCombat and "busy" or "slow")
+	return true
+end
+
+-- AD-89 §6.4: the reply window runs from the moment the header has left this client. Idempotent.
+local function OpenWindow(round)
+	if not Live(round) or round.state ~= "window" or round.windowEnd then return end
+	round.windowEnd = GetTime() + C.SACK_WINDOW
+	After(C.SACK_WINDOW, function() W:StartPass2(round) end)
+end
+
+-- Bound for a send-complete signal that never arrives. Restricted time does not count.
+local function WatchHeader(round, left)
+	if not Live(round) or round.state ~= "window" or round.windowEnd then return end
+	local step = min(left, C.WAIT_TICK)
+	After(step, function()
+		if not CommDKP:IsMessagingRestricted() then left = left - step end
+		if left <= 0 then OpenWindow(round) else WatchHeader(round, left) end
+	end)
+end
+
 local function Pass1Step(job, deadline)
 	local round = job.state.round
 	if not Live(round) then return true end
@@ -195,7 +249,7 @@ local function Pass1Step(job, deadline)
 	local A, E, D, J = GS.Adapter, GS.Engine, GS.Digest, GS.Journal
 	if st.phase ~= "quiesce" and A.writeSeq ~= round.seq0 then return RestartOrAbort(round) end
 	if st.phase == "quiesce" then
-		if not Quiescent() then return false end
+		if not Quiescent() then return CaptureExpired(round) end
 		local ist = J:Get()
 		round.seq0 = A.writeSeq
 		round.cut = { e = ist.epoch, L = ist.lamport, vv = J:VV() }
@@ -218,9 +272,9 @@ local function Pass1Step(job, deadline)
 			if D.Request(function(dg) if Live(round) and round.p1 == st then st.dg = dg end end, { fresh = true }) then
 				st.dgReq = true
 			end
-			return false
+			return CaptureExpired(round)
 		end
-		if not st.dg then return false end
+		if not st.dg then return CaptureExpired(round) end
 		round.dg, round.teams = st.dg, st.teams
 		round.ids = S.SectionIds(st.teams)
 		round.sec = {}
@@ -260,11 +314,13 @@ local function Pass1Step(job, deadline)
 		local text = env and E:Encode(env)
 		if not text or #text > C.HDR_MAX then Finish(round, "hdr"); return true end
 		round.p1 = nil
-		round.state = "window"
+		round.state, round.windowEnd, round.hdrSent = "window", nil, true
 		round.sacks, round.want, round.nsacks = {}, {}, 0
-		round.windowEnd = GetTime() + C.SACK_WINDOW
-		if not E:SendEncoded("SHDR", text, "BULK") then Finish(round, "hdrsend"); return true end
-		After(C.SACK_WINDOW, function() W:StartPass2(round) end)
+		round.late = { n = 0, told = {} }
+		if not E:SendEncoded("SHDR", text, "BULK", GS.GM(function(_, sent, total)
+			if Live(round) and sent >= total then OpenWindow(round) end
+		end)) then Finish(round, "hdrsend"); return true end
+		WatchHeader(round, C.HDR_SEND_MAX + ceil(#text / E.C.REFILL_BYTES))
 		return true
 	end
 	return false
@@ -273,7 +329,9 @@ end
 local function StartPass1(round)
 	round.attempt, round.p1 = 0, { phase = "quiesce" }
 	round.state = "capture"
-	CommDKP:Slice_Run("gsync.snap.cap", GS.GM(Pass1Step), { state = { round = round } })
+	CommDKP:Slice_Run("gsync.snap.cap", GS.GM(Pass1Step), {
+		state = { round = round }, onError = GS.GM(function() Finish(round, "err") end),
+	})
 end
 
 ------------------------------------------------
@@ -339,7 +397,8 @@ local function Pass2Step(job, deadline)
 	local st = round.p2
 	if not st.ready then
 		if not Quiescent() then
-			if GetTime() - st.t0 > C.HDR_BUILD_MAX then Finish(round, "p2wait"); return true end
+			if CombatOrRestricted() then round.sawCombat = true end
+			if GetTime() - st.t0 > C.HDR_BUILD_MAX then Finish(round, round.sawCombat and "busy" or "slow"); return true end
 			return false
 		end
 		st.ready = true
@@ -374,14 +433,23 @@ function W:StartPass2(round)
 	for i = 1, #round.ids do if round.want[i] then want[#want + 1] = i end end
 	if #want == 0 then Finish(round, "nowant"); return end
 	round.state = "build"
-	round.parts, round.out = {}, {}
+	round.parts, round.out, round.sawCombat = {}, {}, false
 	round.p2 = { phase = "pack", want = want, wi = 1, bytes = 0, t0 = GetTime() }
-	CommDKP:Slice_Run("gsync.snap.cap", GS.GM(Pass2Step), { state = { round = round } })
+	CommDKP:Slice_Run("gsync.snap.cap", GS.GM(Pass2Step), {
+		state = { round = round }, onError = GS.GM(function() Finish(round, "err") end),
+	})
 end
 
 ------------------------------------------------
 -- §6.4 streaming and pacing
 ------------------------------------------------
+-- AD-89 §6.5: waiting on lockdown or page budget is bounded (long: both sides of a boss fight pause together).
+local function Hold(round, now)
+	round.holdAt = round.holdAt or now
+	if now - round.holdAt > C.STREAM_HOLD_MAX then Finish(round, "hold"); return end
+	After(5, function() W:Pump(round) end)
+end
+
 function W:Pump(round)
 	if not Live(round) or round.state ~= "stream" then return end
 	if not StillServing() then Finish(round, "demoted"); return end
@@ -389,9 +457,9 @@ function W:Pump(round)
 	local E = GS.Engine
 	if round.i > round.T then Finish(round, "complete"); return end
 	local now = GetTime()
-	if CommDKP:IsMessagingRestricted() then After(5, function() W:Pump(round) end); return end
+	if CommDKP:IsMessagingRestricted() then Hold(round, now); return end
 	if now < round.nextSend then After(round.nextSend - now, function() W:Pump(round) end); return end
-	if E:PageBudgetLeft() < C.PAGE_RESERVE then After(5, function() W:Pump(round) end); return end
+	if E:PageBudgetLeft() < C.PAGE_RESERVE then Hold(round, now); return end
 	local i = round.i
 	local text = round.out[i]
 	local gap = ceil(#text / E.C.REFILL_BYTES)
@@ -411,7 +479,7 @@ function W:Pump(round)
 		After(5, function() W:Pump(round) end)
 		return
 	end
-	round.failSends = 0                          -- consecutive failures only
+	round.failSends, round.holdAt = 0, nil       -- consecutive failures only
 	E:NotePage()
 	round.nextSend = now + gap
 	round.i = i + 1
@@ -430,12 +498,13 @@ local function Offer(pend)
 	local E = GS.Engine
 	local round = { sid = NewId(), state = "capture", requesters = pend.requesters, q = pend.q }
 	W.round = round
-	local env = E:BuildEnvelope("SOFF", { sid = round.sid, q = pend.q })
+	local env = E:BuildEnvelope("SOFF", { sid = round.sid, q = pend.q, nk = 1 })     -- nk: I send SNAK if I give up
 	local text = env and E:Encode(env)
 	if not text or #text > E.C.MAX_CTL or not E:SendEncoded("SOFF", text, "NORMAL") then
 		Finish(round, "offer")
 		return
 	end
+	round.t0 = GetTime()                         -- never reset by a capture restart
 	StartPass1(round)
 end
 
@@ -477,15 +546,37 @@ local function OnSOFF(d, canon)
 	end
 end
 
+-- AD-89 §6.4 (F9): tell a player whose reply missed the window, once per player and at most 8 per round.
+local LATE_MAX = 8
+local function TellLate(sid, late, canon)
+	if late.told[canon] or late.n >= LATE_MAX then return end
+	late.told[canon] = true
+	late.n = late.n + 1
+	SendSnak({ sid = sid, w = "late", to = canon })
+end
+
 local function OnSACK(d, canon)
+	if type(d) ~= "table" or type(d.sid) ~= "string" then return end
 	local round = W.round
-	if not round or round.state ~= "window" or type(d) ~= "table" or d.sid ~= round.sid then return end
-	if GetTime() > round.windowEnd or round.sacks[canon] or round.nsacks >= 512 then return end
-	local set = S.MaskDecode(d.w, #round.ids)
-	if not set then return end
-	round.sacks[canon] = true
-	round.nsacks = round.nsacks + 1
-	round.want = S.MaskOr(round.want, set)
+	if round and d.sid == round.sid then
+		if not round.hdrSent or round.sacks[canon] then return end
+		local set = S.MaskDecode(d.w, #round.ids)
+		if not set then return end
+		if round.state == "window" and (not round.windowEnd or GetTime() <= round.windowEnd) then
+			if round.nsacks >= 512 then return end
+			round.sacks[canon] = true
+			round.nsacks = round.nsacks + 1
+			round.want = S.MaskOr(round.want, set)
+			OpenWindow(round)                    -- a reply proves the header was delivered
+		elseif not S.MaskSuperset(round.want, set) then   -- else the stream already covers this player
+			TellLate(round.sid, round.late, canon)
+		end
+		return
+	end
+	local ended = W.ended
+	if ended and d.sid == ended.sid and not ended.sacks[canon] and S.MaskDecode(d.w, ended.n) then
+		TellLate(ended.sid, ended.late, canon)
+	end
 end
 
 ------------------------------------------------
@@ -495,7 +586,6 @@ end
 ------------------------------------------------
 W.nextAt = W.nextAt or 0
 W.lastSreq = W.lastSreq or 0
-local min = math.min
 
 local function L_(key, fallback)
 	local L = core.L

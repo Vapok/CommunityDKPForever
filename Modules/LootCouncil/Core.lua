@@ -381,6 +381,21 @@ function LC:IsPromoted(name, ctx, team)
 	return (idx and TI.IsPromoted(idx, name)) and true or false
 end
 
+-- The record is on, whether or not the player is still in the guild (AD-91 §13). For display and the
+-- add/remove choice only: never grants authority, that is IsPromoted.
+function LC:IsListed(name, ctx)
+	if not IsPlayerArg(name) then return false end
+	ctx = Ctx(ctx)
+	if IsTeamCtx(ctx) then return self:IsPromoted(name, ctx) end
+	local TI = CommDKP.GuildSync and CommDKP.GuildSync.TeamInfo
+	local idx = TI and GuildIdx()
+	if not idx then return false end
+	for _, listed in ipairs(TI.CouncilList(idx)) do
+		if CommDKP:SamePlayer(listed, name) then return true end
+	end
+	return false
+end
+
 function LC:IsCouncil(who, ctx, team)
 	ctx = Ctx(ctx)
 	who = who or CommDKP:GetPlayerName()
@@ -388,6 +403,7 @@ function LC:IsCouncil(who, ctx, team)
 end
 
 local function ReportFailure(why)
+	if why == "guest" then return end                          -- TI:SetCouncil already printed it
 	local text
 	if why == "role" then text = LK("CTEAM_INFO_NOEDIT", "Could not save: you can no longer edit this team.")
 	elseif why == "roster" then text = LK("LC_NOT_ROSTER", "Not on roster.")

@@ -1342,10 +1342,17 @@ end
 ---------------------------------------
 -- AD-70 §8.5 (UX §4): "Waiting for team data" panel over the row region while a Community Team member has no full copy.
 ---------------------------------------
--- the viewed Community Team's id while it is still waiting for its data, else nil
+-- the viewed Community or Guest Team's id while it is still waiting for its data, else nil
 local function WaitingTeam()
 	local teamId = PRMTeam()
-	local Trust = teamId and CommDKP.PRM.Trust
+	if not teamId then return nil end
+	local PRM = CommDKP.PRM
+	if PRM.IsForeign and PRM.IsForeign(teamId) then        -- CDKP-091: before Trust, which knows no foreign team
+		local team = PRM:ResolveTeam(teamId)
+		if team and team.asOf == nil then return teamId end
+		return nil
+	end
+	local Trust = PRM.Trust
 	if Trust and Trust:IsWaiting(teamId) then return teamId end
 	return nil
 end
@@ -1379,18 +1386,39 @@ local function BuildWaitPanel()
 	return panel
 end
 
+local function PaintWaitArt(panel, receiving)
+	local art = CommDKP.PRM.ContextBar and CommDKP.PRM.ContextBar.PipArt
+	if not art then return end
+	if receiving then art.DrawCell(panel, panel.Glyph, 0.500, 0.625, "D9AD33", true)
+	else art.DrawCell(panel, panel.Glyph, 0.875, 1.000, "F0A23B", false) end
+end
+
+-- CDKP-091 (UX §2.4): a Guest Team before its first sync. Receiving once a round names its officer.
+local function PaintGuestWait(panel, teamId)
+	local PRM = CommDKP.PRM
+	local team = PRM:ResolveTeam(teamId)
+	local ui = PRM.TeamProviderSync and PRM.TeamProviderSync(teamId) or {}
+	local receiving = ((ui.auto or ui.manual) and ui.officer) and true or false
+	local guild = W.StripEscapes(team.guild or "")
+
+	PaintWaitArt(panel, receiving)
+	panel.Title:SetText(receiving and L["GUEST_RECV_TITLE"] or L["GUEST_WAIT_TITLE"])
+	local body = receiving and L["GUEST_RECV_BODY"] or L["GUEST_WAIT_BODY"]:format(guild)
+	panel.Body:SetText(L["GUEST_LABEL"]:format(W.StripEscapes(team.meta and team.meta.name or ""), guild) .. "\n" .. body)
+	panel.Guide:SetText("")
+	panel.Status:SetText(receiving and L["GUEST_RECV_STATUS"]:format(W.SafeText(ui.officer)) or L["GUEST_WAIT_STATUS"])
+	panel.Status:SetTextColor(W.Colour(receiving and "D9AD33" or "textMuted"))
+end
+
 -- Receiving, last attempt failed, or waiting
 local function PaintWaitVariant(panel, teamId)
 	local PRM = CommDKP.PRM
+	if PRM.IsForeign and PRM.IsForeign(teamId) then return PaintGuestWait(panel, teamId) end
 	local ui = PRM.Pull and PRM.Pull:UIState(teamId) or {}
 	local receiving = PRM.Trust:DisplayState(teamId) == "SYNCING"
 	local team = PRM:ResolveTeam(teamId)
 
-	local art = PRM.ContextBar and PRM.ContextBar.PipArt
-	if art then
-		if receiving then art.DrawCell(panel, panel.Glyph, 0.500, 0.625, "D9AD33", true)
-		else art.DrawCell(panel, panel.Glyph, 0.875, 1.000, "F0A23B", false) end
-	end
+	PaintWaitArt(panel, receiving)
 
 	if receiving then
 		panel.Title:SetText(L["CTSYNC_PANEL_TITLE_RECV"] or "Receiving team data")

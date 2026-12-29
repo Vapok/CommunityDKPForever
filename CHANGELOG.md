@@ -2,6 +2,39 @@
 
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.1.0-alpha.1] - 2026-12-29
+
+> **Pre-release for live testing.** This build comes before `v2.1.0`. Guests and the officers who run Guest Passes both need this version.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Added
+
+- **Guild Guest Pass.** A player outside your guild can view one of your guild's teams and take part in its raids. Guild members stay in Guild Mode as before, and no separate copy of the team is made for them.
+- **Guest Access for officers.** Open **Guest Access** from a guild team's Team Overview. You can send a direct invite to a character, or share a Guest Join Code that the player redeems. Either way, an officer approves before the player gets any data. Up to three officers can handle requests, so the team keeps working when one of them is offline.
+  - Invited players see the team name and the guild name together, such as `Thursday Kara · <Guild Name>`.
+  - A player can decline, or press **Never** to stop invites from that officer.
+  - **Pass holders** lists everyone who has a pass for the team. A holder whose roster row was removed by an older version shows an **End Pass** button.
+- **Guest Team view.** A guest finds the team in their Community Teams list, marked with a **Guild Guest** badge and the guild's name. It shows the roster, standings, DKP and loot history, prices, looting mode and Raiding Schedule, plus the team's raids on the WoW Calendar.
+  - The Team Overview lists every guild officer, with a button to whisper any of them for an update.
+  - **Sync Now** asks any officer who can serve the team, and the sync time shows how old the data is.
+- **Live raid participation.** Guests take part in the team's live raids. They can bid, roll and send Loot Council responses, and they see Loot Drops and bid windows like members do. Officers see each guest once, with a **Guest** tag on their bid or award.
+- **Guest Team cleanup.** Removing a guest from the roster asks you to confirm, and it names the guests who will lose their pass. A guest can delete their own Guest Team to leave it. A guest who joins the guild has their pass end automatically.
+
+### Changed
+
+- **Only guild members count as officers in a guild raid.** Loot Council members must be guild members too. Guests can send Loot Council responses, but they never vote and never see other players' responses.
+- **Ended passes are refused in DKP modes.** A player whose pass ended while they stay on the roster is refused in DKP raids. Under MS > OS +1 they can still raid as a regular player.
+- **Unanswered guest requests stop after 7 days.** The guest is told once in chat that no officer answered, and the request is removed.
+
+### Upgrade Notes
+
+- Guest Passes need this version on both sides. Older versions don't show Guest Teams and ignore the new messages.
+- Your existing teams, DKP, loot history and settings are not changed by this update.
+- The first guest sync for a large guild can take a few minutes. The Guest Team shows that data is still arriving until it finishes.
+
+---
+
 ## [2.0.1] - 2026-12-28
 
 > **Update officers first.** Officers should update before everyone else, and everyone should update so both sides get the repair fixes.

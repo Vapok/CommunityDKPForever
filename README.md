@@ -84,6 +84,15 @@ The roster `Rank` column and the bidder lists in `Bidding` and `Submit Bid` show
 
 Team data keeps itself up to date. Grouped teammates sync in the background, and the dot in the team bar shows how fresh your copy is. Out of a group, your addon asks officers it can see are online. **Sync Now** in the team bar asks any reachable officer. The [Community Teams Syncing](https://github.com/Vapok/CommunityDKPForever/wiki/Community-Teams-Syncing) page explains each status.
 
+### Guild Guest Pass
+
+Guild Mode is for your guild's members. If someone raids with your guild's team but isn't in the guild, an officer can give them a **Guest Pass** for that one team. Guild members stay in Guild Mode as before, and nobody gets a separate copy of the team.
+
+- **Granting a pass.** Officers open **Guest Access** from the team's Team Overview. They can send a direct invite, or share a Guest Join Code that the player redeems. An officer always approves the request, and up to three officers can handle them.
+- **What guests see.** The team appears in their Community Teams list with a **Guild Guest** badge and the guild's name, such as `Thursday Kara · <Guild Name>`. They see the roster, standings, DKP and loot history, prices, looting mode and Raiding Schedule. Officer notes and every edit, award and auction control stay hidden.
+- **Raid nights.** Guests take part in the team's live raids. They can bid, roll and send Loot Council responses. Only council members vote.
+- **Ending a pass.** Removing a guest from the roster, deleting their Guest Team, or joining the guild ends the pass. Deleting a Guest Team leaves the team's roster as it is.
+
 ### Team Overview, team message and Raiding Schedule
 
 Every Community Team and every guild has a **Team Overview** tab at the top of the side rail, above Filters. It shows the team's message of the day, its Raiding Schedule and its officers.

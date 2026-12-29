@@ -93,6 +93,7 @@ Modules/Guest/OfficerUI.lua
 Modules/Guest/OfficerDialogs.lua
 Modules/Guest/GuestDialogs.lua
 Modules/Guest/GuestOverview.lua
+Modules/Guest/GuestCalendar.lua
 Modules/GuildTeamOverview.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua

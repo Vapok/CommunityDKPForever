@@ -529,8 +529,23 @@ function CommDKP:ShowPlayerHistoryTooltip(owner, player)
 		end
 		if profileEntry then                                                             -- AD-24 G4 (BR-17.4)
 			GameTooltip:AddDoubleLine(" ", " ", 1.0, 1.0, 1.0);
-			GameTooltip:AddLine("  |cff00ff00"..L["LIFETIMEEARNED"]..": "..CommDKP_round(profileEntry.lifetime_gained, rounding).."|r", 1.0, 1.0, 1.0, true);
-			GameTooltip:AddLine("  |cffff0000"..L["LIFETIMESPENT"]..": "..CommDKP_round(profileEntry.lifetime_spent, rounding).."|r", 1.0, 1.0, 1.0, true);
+			-- AD-92 (CDKP-092): the three shown totals always add up to the shown DKP; Adjustments is the remainder
+			-- of the rounded values. Zero is normalized so "-0" never shows.
+			local function Num(v)
+				v = CommDKP_round(tonumber(v), rounding)
+				if v == 0 then return 0 end
+				return v
+			end
+			local function Line(key, v, plus)
+				local hex = (v > 0 and "ff00ff00") or (v < 0 and "ffff0000") or "ffffffff"
+				GameTooltip:AddLine("  |c"..hex..L[key]..": "..((plus and v > 0) and "+" or "")..v.."|r", 1.0, 1.0, 1.0, true)
+			end
+			local earned, spent = Num(profileEntry.lifetime_gained), Num(profileEntry.lifetime_spent)
+			local total = Num(profileEntry.dkp)
+			Line("LIFETIMEEARNED", earned)
+			Line("LIFETIMESPENT", spent)
+			Line("LIFETIMEADJUSTMENTS", Num(total - earned - spent), true)
+			GameTooltip:AddLine("  |cffffd100"..L["LIFETIMETOTAL"]..": "..total.."|r", 1.0, 1.0, 1.0, true)
 		end
 	else
 		GameTooltip:AddLine("No DKP Entries", 1.0, 1.0, 1.0, true);

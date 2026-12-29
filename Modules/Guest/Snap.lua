@@ -19,6 +19,8 @@ Snap.WEEK = 604800
 Snap.HIST_CAP = 2500                       -- the shipped row cap, applied by the guest to its own copy
 Snap.MAX_ENCODED = 3 * 1024 * 1024         -- per team; above it stored bid lists are left out, never rows
 Snap.PAGE_RAW = 6000                       -- raw bytes per compressed page when measuring
+Snap.HI_MAX = 104                          -- sections listed one by one in HI (it has to fit one page)
+Snap.BLOCK_WEEKS = 26                      -- older history goes in HI as one digest per block
 
 local floor, sort, concat = math.floor, table.sort, table.concat
 local MAX_STR, MAX_DEPTH, MAX_NODES = 16384, 6, 4096
@@ -421,6 +423,105 @@ function Snap.Stale(secs, held, floorWeek)
 		if secs[id] == nil and not Below(id, floorWeek) then gone[id] = true end
 	end
 	return Snap.Order(gone)
+end
+
+------------------------------------------------
+-- HI: the newest sections one by one, older history as block digests (both ends)
+------------------------------------------------
+local function Block(week)
+	return floor(week / Snap.BLOCK_WEEKS)
+end
+
+-- { [block] = { ids in send order } } for the history weeks below `cut`. A block whose weeks are all below
+-- `from` is there with no ids.
+local function Blocks(secs, from, cut)
+	local out = {}
+	for _, id in ipairs(Snap.Order(secs)) do
+		local _, week = Snap.ParseId(id)
+		if week and week < cut then
+			local b = Block(week)
+			out[b] = out[b] or {}
+			if week >= from then out[b][#out[b] + 1] = id end
+		end
+	end
+	return out
+end
+
+local function Digest(ids, sumOf)
+	local parts = {}
+	for i, id in ipairs(ids) do parts[i] = id .. "=" .. tostring(sumOf(id)) .. ";" end
+	return PRM.Hash.H32_SHA(concat(parts))
+end
+
+-- The HI fields for the guest's held { [id] = sum } and stored floor: { sums, cut, lo, old }.
+-- cut, lo and old are nil when every section fits in sums.
+function Snap.HiSums(held, floorWeek)
+	held = ArrayOf(held)
+	local order, sums, count, cut = Snap.Order(held), {}, 0, nil
+	local i, over = 1, false
+	while i <= #order and not over do
+		local _, week = Snap.ParseId(order[i])
+		local last = i
+		while week and order[last + 1] and select(2, Snap.ParseId(order[last + 1])) == week do last = last + 1 end
+		if count + last - i + 1 > Snap.HI_MAX then
+			over = true                        -- a week is never split
+		else
+			for j = i, last do sums[order[j]] = held[order[j]] end
+			count, cut, i = count + last - i + 1, week or cut, last + 1
+		end
+	end
+	if not over then return { sums = sums } end
+
+	local lo, old = floorWeek or 0, {}
+	for b, ids in pairs(Blocks(held, lo, cut)) do
+		old[b] = Digest(ids, function(id) return held[id] end)
+	end
+	return { sums = sums, cut = cut, lo = lo, old = old }
+end
+
+-- What the officer sends for a HI: need (ids in send order), changed (the guest holds something the officer
+-- does not: a stale listed id, or a block whose digest differs). "Same" needs neither.
+function Snap.HiNeeds(secs, hi, floorWeek)
+	hi = ArrayOf(hi)
+	local held, cut = ArrayOf(hi.sums), hi.cut
+	if not cut then
+		return Snap.Needs(secs, held, floorWeek), #Snap.Stale(secs, held, floorWeek) > 0
+	end
+
+	local function Listed(map)                 -- the fixed sections and the weeks from cut on
+		local out = {}
+		for id, v in pairs(map) do
+			local _, week = Snap.ParseId(id)
+			if not week or week >= cut then out[id] = v end
+		end
+		return out
+	end
+	local newer, listed = Listed(secs), Listed(held)
+	local send = {}
+	for _, id in ipairs(Snap.Needs(newer, listed, floorWeek)) do send[id] = true end
+	local changed = #Snap.Stale(newer, listed, floorWeek) > 0
+
+	local from = math.max(hi.lo or 0, floorWeek or 0)
+	local old = ArrayOf(hi.old)
+	local mine, all = Blocks(secs, from, cut), Blocks(secs, 0, cut)
+	local function Compare(b)
+		local ids = mine[b] or {}
+		if old[b] ~= Digest(ids, function(id) return secs[id].sum end) then
+			changed = true
+			for _, id in ipairs(ids) do send[id] = true end
+		end
+	end
+	for b, ids in pairs(all) do
+		if old[b] == nil then                  -- the guest holds nothing of this block
+			for _, id in ipairs(ids) do send[id] = true end
+		else
+			Compare(b)
+		end
+	end
+	for b in pairs(old) do
+		if not all[b] and (b + 1) * Snap.BLOCK_WEEKS > from then Compare(b) end
+	end
+	return Snap.Order(send), changed
 end
 
 ------------------------------------------------

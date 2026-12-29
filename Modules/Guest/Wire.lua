@@ -33,6 +33,7 @@ local CLOCK_SKEW = 600
 local MAX_EXACT = 9007199254740992
 local MAX_NAME, MAX_LABEL, MAX_SHORT = 64, 64, 32
 local MAX_SUMS, MAX_DLT_ROWS = 1024, 10
+local MAX_BLOCKS = 64
 local TOKEN_CHARS = "[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]"
 local TOKEN_PATTERN = "^" .. TOKEN_CHARS:rep(4) .. "%-" .. TOKEN_CHARS:rep(4) .. "$"
 
@@ -144,6 +145,17 @@ local function Sums(v)
 	return out
 end
 
+local function Digests(v)                                     -- { [26-week block] = 8 hex }
+	if type(v) ~= "table" then return nil end
+	local out, n = {}, 0
+	for block, hash in pairs(v) do
+		n = n + 1
+		if n > MAX_BLOCKS or not Int(block) or not GuildHashText(hash) then return nil end
+		out[block] = hash
+	end
+	return out
+end
+
 local function Sections(v)
 	if type(v) ~= "table" then return nil end
 	local out, n = {}, 0
@@ -181,7 +193,7 @@ local KINDS = {
 	GRANT = { req = { g = Stamp, team = Label, guild = Label, off = Officers } },
 	GOK = { req = { g = Stamp } },
 	CLOSED = { req = { g = Stamp } },
-	HI = { req = { g = Stamp, asL = Int, fmt = Int }, opt = { sums = Sums, live = Flag } },
+	HI = { req = { g = Stamp, asL = Int, fmt = Int }, opt = { sums = Sums, live = Flag, cut = Int, lo = Int, old = Digests } },
 	HIA = { req = { st = OneOf("ok", "same", "busy", "unhealthy", "unknown", "nopass") },
 		opt = { ver = Int, busy = Busy } },
 	MAN = { req = { secs = Sections, asL = Int }, opt = { floor = Int, asOf = Stamp, n = Int, bl = Int } },

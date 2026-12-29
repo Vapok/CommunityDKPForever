@@ -317,6 +317,14 @@ function Announce.SendWire(payload, cbKey)
 	return ok
 end
 
+-- AD-91 §7.3: the guild team index a Guest Team is keyed by; only a guild (or unclaimed) announcement carries it.
+local function GuildTeamIndex(cid)
+	if cid ~= nil and cid ~= "g" then return nil end
+	local P = CommDKP.PRM
+	local ok, idx = Ctx.In(P and P.GM_CTX, CommDKP.GetCurrentTeamIndex, CommDKP)
+	if ok and idx ~= nil then return tostring(idx) end
+end
+
 function Announce.Produce(snap, kind, me)
 	local session = LD.session
 	if not session then return nil end
@@ -333,6 +341,7 @@ function Announce.Produce(snap, kind, me)
 	local payload = { v = LD.WIRE_VERSION, k = section.key, n = section.name, h = header, i = links, a = kind }
 	if snap.cid ~= nil then payload.x = snap.cid end          -- additive optional field: absent when no raid claim
 	if (snap.more or 0) > 0 and type(snap.src) == "string" then payload.s = snap.src end   -- AD-51 W-1: multi-corpse only
+	payload.t = GuildTeamIndex(snap.cid)                     -- additive too: older clients drop unknown fields
 	Announce.SendWire(payload, section.key)
 	Chat:Queue(section.key, lines)
 	return section
@@ -393,6 +402,17 @@ local function QualityFromLink(link)
 	return nil                                   -- MakeRow keeps its default (1)
 end
 
+-- AD-91 §7.3: a Guest Team has no roles, so its officers are the ones pinned on this character's Pass.
+-- nil = not a Guest Team section (the role check applies).
+local function PinnedSkipper(cid, sender)
+	local P, G = CommDKP.PRM, CommDKP.Guest
+	if not (cid and P and P.IsForeign and G and G.Store and P.IsForeign(cid)) then return nil end
+	local c = G.Store:Char()
+	local pass = c and c.pass and c.pass[cid]
+	local name = P.Store.CanonicalName(sender)
+	return name ~= nil and pass ~= nil and type(pass.pin) == "table" and pass.pin[name] == true
+end
+
 local function Handle(prefix, msg, dist, sender)
 	if prefix ~= PREFIX then return end
 	if not VALID_DIST[dist] then return end
@@ -411,7 +431,9 @@ local function Handle(prefix, msg, dist, sender)
 		if not sec then return end                                                   -- unknown section: nothing to skip
 		local ctx, usable = Ctx.Resolve(sec)
 		if not usable then return end                                                -- fail closed: cannot read that team's roles
-		if CommDKP:CanManage("any.officer", sender, ctx) ~= true then return end     -- officer-authenticated, not announcer
+		local pinned = PinnedSkipper(sec.cid, sender)
+		if pinned == false then return end
+		if pinned == nil and CommDKP:CanManage("any.officer", sender, ctx) ~= true then return end   -- officer-authenticated, not announcer
 		local row = Model.OnSkip(session, t.k, t.r, t.i)
 		if row then RefreshWindow() end
 		return
@@ -423,7 +445,10 @@ local function Handle(prefix, msg, dist, sender)
 		local _, pIcon, _, key = ParseLinkInfo(link)
 		items[i] = { link = link, itemKey = key or link:match("|Hitem:(%d+)"), icon = pIcon or LD.FALLBACK_ICON, quality = QualityFromLink(link) }
 	end
-	local section = Model.AddSection(session, { key = t.k, name = t.n, announcer = sender, kind = "ML", items = items, cid = t.x, src = t.s }, Now())   -- AD-67: trust proved the sender is the current ML; legacy RL/PL labels are not shown
+	local Live = CommDKP.Guest and CommDKP.Guest.Live           -- AD-91 §7.3: a host's "g" is my Guest Team
+	local cid = t.x
+	if Live then cid = Live:MapCid(sender, t.x, t.t) end
+	local section = Model.AddSection(session, { key = t.k, name = t.n, announcer = sender, kind = "ML", items = items, cid = cid, src = t.s }, Now())   -- AD-67: trust proved the sender is the current ML; legacy RL/PL labels are not shown
 	if not section then return end
 	Filter.Expect(sender, Model.BuildChatLines(t.h, t.i))
 	RequestShow()

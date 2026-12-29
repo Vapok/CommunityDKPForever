@@ -545,7 +545,9 @@ function Model.ValidateWire(t)
 	-- AD-51 W-1: optional primary-source field; an invalid value drops the field only, never the message
 	local s = (IsStr(t.s, 1, 4 * LD.MAX_NAME + 64) and not t.s:find("|H", 1, true)) and StripEsc(t.s) or nil
 	if s and (#s > LD.MAX_NAME or s == "") then s = nil end
-	return { v = t.v, k = t.k, n = name, h = t.h, a = t.a, i = items, x = Model.ValidCid(t.x) and t.x or nil, s = s }
+	-- AD-91 §7.3: optional sender team index for guests; same rule, an invalid value drops the field only
+	local team = (IsStr(t.t, 1, 3) and t.t:match("^%d+$")) and t.t or nil
+	return { v = t.v, k = t.k, n = name, h = t.h, a = t.a, i = items, x = Model.ValidCid(t.x) and t.x or nil, s = s, t = team }
 end
 
 ------------------------------------------------

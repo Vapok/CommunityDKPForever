@@ -485,6 +485,8 @@ local function ProcessBidderData(data, sender)
   if CommDKP.LootCouncil and CommDKP.LootCouncil.OnBidder and CommDKP.LootCouncil:OnBidder(data, sender) then return end
   if not (core.BidInProgress and core.IsOfficer) then return end
   if data == nil or data == "pass" then return end  -- TODO: surface passes to the auctioneer at some point.
+  -- AD-91 §7.6: HostLive:Classify; an ended Guest Pass is refused in DKP modes (the bidder is told)
+  if CommDKP:ClassifyAndRefuse(sender, data) then return end
   CommDKP_CHAT_MSG_WHISPER(data, sender);
 end
 

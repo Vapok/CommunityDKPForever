@@ -294,6 +294,26 @@ local function Plus1_OnRoll(name, roll, low, high)
   CommDKP:BidScrollFrame_Request()
 end
 
+-- AD-91 §7.6: the one check behind the three bidder entry points. True = a DKP mode refuses a bidder whose Guest Pass
+-- ended (even with a roster row) and the bidder has been told. text = the bid message, nil for a captured /roll.
+function CommDKP:ClassifyAndRefuse(name, text)
+  local Host = CommDKP.Guest and CommDKP.Guest.HostLive
+  if not (Host and core.BidInProgress) or type(name) ~= "string" then return false end
+  if issecretvalue and (issecretvalue(name) or (text ~= nil and issecretvalue(text))) then return false end
+  if core.AuctionPlus1 or CommDKP.RollRules.IsNonDKP(core.DB.modes) then return false end   -- AC-91.34: the PUG path
+  if text ~= nil then
+    if type(text) ~= "string" or text:find("!bid", 1, true) ~= 1 or not CommDKP:CanManage("bid.run") then return false end
+    if CommDKP.SpecTier.ParseBid(text).kind == "cancel" then return false end   -- a withdrawal is not an entry
+  end
+  name = BidderName(name)
+  if Host:Classify(name) ~= "ended" then return false end
+  -- NotifyRefused (91-27b) returns true when it sent NAC; otherwise the shipped whisper
+  if not (Host.NotifyRefused and Host:NotifyRefused(name, "ended")) then
+    CommDKP:SendChat(L["INVALIDPLAYER"], "WHISPER", nil, name)
+  end
+  return true
+end
+
 local function Roll_OnEvent(self, event, arg1, ...)
   if event == "CHAT_MSG_SYSTEM" and core.BidInProgress then
     -- CDKP-003: system text can be a Secret Value in restricted contexts; never pattern-match it.
@@ -304,6 +324,7 @@ local function Roll_OnEvent(self, event, arg1, ...)
 
     for name, roll, low, high in string.gmatch(arg1, pattern) do
       name = BidderName(name)                          -- AD-13.3 / AD-42 §4.2
+      if CommDKP:ClassifyAndRefuse(name) then return end   -- AD-91 §7.6
       if core.AuctionPlus1 then Plus1_OnRoll(name, roll, low, high); return end   -- AD-84 §8.3
       local tbl = CommDKP:GetTable(CommDKP_DKPTable, true)
       local row = RosterRow(tbl, name)                 -- AD-63 §3.2
@@ -689,6 +710,8 @@ do
   local function WithStack(e) return (debugstack and (tostring(e) .. "\n" .. debugstack(2))) or e end
   CommDKP_CHAT_MSG_WHISPER = function(...)
     local n, args = select("#", ...), { ... }
+    -- AD-91 §7.6: here, ahead of the ack wrapper, because the handler body is pinned; `!dkp <n>` re-enters through it
+    if type(args[1]) == "string" and CommDKP:ClassifyAndRefuse(args[2], args[1]) then return end
     paint.scope = paint.scope + 1
     local ok, err = xpcall(function() return inner(unpack(args, 1, n)) end, WithStack)
     paint.scope = paint.scope - 1
@@ -939,6 +962,7 @@ local function ApplyBidRowWidths(f, msos, style, p1)
   for i = 1, #rows do
     local r = rows[i]
     local s1, s2 = r.Strings[1], r.Strings[2]
+    r.cdkpNameW = nil                                            -- AD-91: the widths below replace any chip-narrowed one
     s2:ClearAllPoints()
     r.Spec:ClearAllPoints()
     r.P1:ClearAllPoints()
@@ -1958,6 +1982,61 @@ local function MetaFor(entry, sig)
   return m
 end
 
+-- AD-91 §8: the `Guest` chip after a guest bidder's name. Pooled with the row, created on the first guest paint.
+local GUEST_ACCENT = { 0x8B / 255, 0xDB / 255, 0xD2 / 255, 1 }   -- #8BDBD2
+local CHIP_W, CHIP_GAP = 36, 4
+
+local function GuestChip(row)
+  local chip = row.GuestChip
+  if chip then return chip end
+  chip = CreateFrame("Frame", nil, row)
+  chip:SetSize(CHIP_W, 14)
+  chip.cdkpNoTint = true
+  CommDKP:CreatePixelBorder(chip, GUEST_ACCENT)
+  chip.Text = chip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  chip.Text:SetPoint("CENTER", chip, "CENTER", 0, 0)
+  chip.Text:SetTextColor(GUEST_ACCENT[1], GUEST_ACCENT[2], GUEST_ACCENT[3], 1)
+  chip.Text:SetText(L["GUEST_CHIP"])
+  -- hover only: clicks still reach the row underneath
+  chip:EnableMouse(false)
+  if chip.SetMouseMotionEnabled then chip:SetMouseMotionEnabled(true) end
+  chip:SetScript("OnEnter", function(self)
+    if not row.player then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(L["GUEST_CHIP_TT"]:format(row.player))
+    GameTooltip:AddLine(L["GUEST_CHIP_TT_SUB"], 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  chip:SetScript("OnLeave", function(self)
+    if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+  end)
+  row.GuestChip = chip
+  return chip
+end
+
+-- The name cell gives up the chip's width while a guest is on the row, so a long name truncates before the chip.
+local function PaintGuestChip(row, guest, defaultLayout)
+  local s1 = row.Strings[1]
+  if not guest then
+    if row.cdkpNameW then s1:SetWidth(row.cdkpNameW); row.cdkpNameW = nil end
+    if row.GuestChip then row.GuestChip:Hide() end
+    return
+  end
+  if not row.cdkpNameW then
+    row.cdkpNameW = s1:GetWidth()
+    s1:SetWidth(row.cdkpNameW - CHIP_W - CHIP_GAP)
+    if defaultLayout then                                      -- that column hangs off the name cell: keep it in place
+      row.Strings[2]:ClearAllPoints()
+      row.Strings[2]:SetPoint("LEFT", row, "LEFT", 20 + row.cdkpNameW - 9, 0)
+    end
+  end
+  local chip = GuestChip(row)
+  local text = (s1.GetStringWidth and s1:GetStringWidth()) or 0
+  chip:ClearAllPoints()
+  chip:SetPoint("LEFT", s1, "LEFT", math.min(text, row.cdkpNameW - CHIP_W - CHIP_GAP) + CHIP_GAP, 0)
+  chip:Show()
+end
+
 function CommDKP:BidScrollFrame_Update()
   if paint.scope > 0 then paint.req = true; return end        -- AD-63 §3.4: inside a bid event, coalesced at scope exit
   paint.pending, paint.dirty, paint.req = false, false, false  -- any synchronous paint satisfies an owed one
@@ -1986,6 +2065,8 @@ function CommDKP:BidScrollFrame_Update()
     local msos = WindowMsOs()
     local bw = core.BiddingWindow
     local p1 = WindowP1()                                        -- AD-84 §9.4
+    local Host = CommDKP.Guest and CommDKP.Guest.HostLive        -- AD-91: a team auction has no guests
+    if Host and core.AuctionCtx and CommDKP.PRM:IsPRMContext(core.AuctionCtx) then Host = nil end
     if bw.cdkpLayoutMs ~= msos or (bw.cdkpLayoutP1 or false) ~= p1 then ApplyBidHeaders(bw) end   -- AD-73: relayout only on a change, never per paint
     local tieP1                                                  -- AD-84 §8.2: p1 of the top (rank, p1) bracket
     if isRoll then
@@ -2046,9 +2127,11 @@ function CommDKP:BidScrollFrame_Update()
             row:Show()
             row.index = index
             row.player = entry.player
-            row.Strings[1]:SetText(entry.player..((p1 and rank == "") and "" or (" "..muted.."("..rank..")|r")))
+            local guest = Host ~= nil and Host:Classify(entry.player) == "guest"
+            row.Strings[1]:SetText(entry.player..(((p1 or guest) and rank == "") and "" or (" "..muted.."("..rank..")|r")))
             row.Strings[1]:SetTextColor(c.r, c.g, c.b, 1)
             row.Strings[1].rowCounter:SetText(index)
+            PaintGuestChip(row, guest, not (p1 or msos))
             row.Strings[2]:SetTextColor(1, 1, 1, 1)
             if msos then                                               -- AD-73 §10.2: change-gated chip, pooled with the row
               p.specPaints = (p.specPaints or 0) + 1

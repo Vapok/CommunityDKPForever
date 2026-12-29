@@ -209,11 +209,16 @@ end
 ------------------------------------------------
 -- Paint one instance (§2.5)
 ------------------------------------------------
-local function PaintInstance(inst, f, mode, geom, stale, waiting)
+local function PaintInstance(inst, f, mode, geom, stale, waiting, foreign)
 	local strip = inst.strip
-	local modes = core.DB and core.DB.modes
+	local modes
+	if foreign then
+		modes = foreign.db and foreign.db.modes      -- AD-91: that team's record, not core.DB
+	else
+		modes = core.DB and core.DB.modes
+	end
 	if waiting then modes = nil end                  -- O-65.4: no team settings yet: "waiting for settings"
-	local canEdit = CommDKP:CanManage("settings.edit") == true
+	local canEdit = not foreign and CommDKP:CanManage("settings.edit") == true   -- AD-91: never for a foreign team
 	stale = stale == true
 
 	-- CDKP-081 (O-81.9) / AD-86: Guild Mode + MS > OS +1 or Loot Council appends " · <Team>" at tiers 1-2 (data is per team). Teams: none.
@@ -309,6 +314,15 @@ local function PaintTeams(f)
 	local tray = CB and CB.TrayDot and CB.TrayDot:IsShown()
 	t.strip:ClearAllPoints()
 	t.strip:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -12 - (tray and 18 or 0), -9)
+	-- AD-91: a foreign team has no Trust state (the sync pip reports its age); before its first sync (no asOf) the
+	-- stored modes are only defaults.
+	local foreign = PRM.IsForeign(teamId) and PRM:ResolveTeam(teamId) or nil
+	local stale, waiting = false, false
+	if foreign then
+		waiting = not foreign.asOf
+	else
+		stale, waiting = TeamsStale(teamId), TeamsWaiting(teamId)
+	end
 	PaintInstance(t, f, "team", function(win)
 		return LS.TeamsGeometry({
 			winW = win:GetWidth(), pickerW = bar.Picker:GetWidth(), badgeW = bar.Badge:GetWidth(),
@@ -318,7 +332,7 @@ local function PaintTeams(f)
 			syncGap = bar.PipLabel:IsShown() and 10 or 6,
 			trayDot = tray,
 		})
-	end, TeamsStale(teamId), TeamsWaiting(teamId))
+	end, stale, waiting, foreign)
 	-- AD-70 §8.3: the result text gets only the room the strip left over
 	if t.stripRight then CB:FitSyncResult(t.stripRight - (t.strip:IsShown() and t.strip:GetWidth() or 0)) end
 end

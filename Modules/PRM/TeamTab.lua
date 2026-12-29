@@ -1046,7 +1046,10 @@ end
 
 local function ApplyTeam(tab, teamId, team, ctx)
 	local pane = tab.TeamPane
-	if not teamId then
+	-- AD-91 §8: a foreign (provider-only) team gets the provider's overview instead of these cards; nil hides it again.
+	local foreign = teamId ~= nil and PRM.IsForeign(teamId)
+	if PRM.TeamProviderOverview then PRM.TeamProviderOverview(tab, foreign and teamId or nil) end
+	if foreign or not teamId then
 		pane:Hide()
 		return
 	end

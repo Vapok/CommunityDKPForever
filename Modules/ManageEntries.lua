@@ -13,6 +13,39 @@ local function P1Key(key)             -- AD-85 §6 Δ9 / AD-86 §2.2: non-DKP `_
 end
 local MANAGE_COL = 165                    -- UX §12.3.4: three equal 165 px button columns, 8 px gutter
 
+-- CDKP-091 (AD-91 §2.4): Passes belong to guild teams only; a Community Team roster never touches them.
+local function GuestPass()
+	if CommDKP.PRM and CommDKP.PRM.routing then return nil end
+	return CommDKP.Guest and CommDKP.Guest.Pass
+end
+
+local function HoldsPass(idx, name)
+	local Pass = GuestPass()
+	local status = Pass and Pass:Status(idx, name)
+	return status == "active" or status == "invited"
+end
+
+local function Tint(role, text)
+	local r, g, b = W.Colour(role)
+	return string.format("|cff%02x%02x%02x%s|r", r * 255 + 0.5, g * 255 + 0.5, b * 255 + 0.5, text)
+end
+
+-- AC-91.44: the Remove Entries lines naming the selected holders and pending invitees, or "".
+function CommDKP:GuestRemovalLines()
+	if not GuestPass() then return "" end
+	local idx = CommDKP:GetCurrentTeamIndex()
+	local names = {}
+	for _, sel in ipairs(core.SelectedData) do
+		if HoldsPass(idx, sel.player) and CommDKP:IsGuildMember(sel.player) ~= true then names[#names + 1] = sel.player end
+	end
+	if #names == 0 then return "" end
+	local list = table.concat(names, ", ", 1, math.min(#names, 4))
+	if #names > 4 then list = list..", "..L["GUEST_MORE"]:format(#names - 4) end
+	local text = "\n\n"..Tint("warning", L["GUEST_REMOVE_ENDS"]:format(list, CommDKP:GetTeamName(idx)))
+		.."\n"..L["GUEST_REMOVE_NO_RESTORE"]
+	return (text:gsub("%%", "%%%%"))      -- StaticPopup formats its text
+end
+
 local function Remove_Entries()
 	if CommDKP:PRMDenies("roster.edit") then return end
 	CommDKP:StatusVerify_Update()
@@ -20,6 +53,7 @@ local function Remove_Entries()
 	local c;
 	local deleted = {};
 	local parts = {};
+	local removedNames = {}
 	-- AD-56 §7.4: buckets hoisted once
 	local rows = CommDKP:GetTable(CommDKP_DKPTable, true)
 	local hist = CommDKP:GetTable(CommDKP_DKPHistory, true)
@@ -109,6 +143,7 @@ local function Remove_Entries()
 
 			tremove(rows, pos)
 			CommDKP:Index_NoteRemove(rows, path)
+			removedNames[#removedNames + 1] = path.player
 			tinsert(deleted, { player=path.player, deleted=true, dkp=path.dkp, lifetime_gained=path.lifetime_gained, lifetime_spent=path.lifetime_spent, edited=curTime })   -- AD-36.8.2 (BR-28.23)
 			profiles[path.player] = nil;
 
@@ -129,6 +164,9 @@ local function Remove_Entries()
 	if #deleted >0 then
 		CommDKP.Sync:SendData("CommDKPDelUsers", deleted)
 	end
+	-- self-contained (suites extract this function): Passes belong to guild teams only
+	local Pass = not (CommDKP.PRM and CommDKP.PRM.routing) and CommDKP.Guest and CommDKP.Guest.Pass
+	if Pass and #removedNames > 0 then Pass:OnRosterRemoved(CommDKP:GetCurrentTeamIndex(), removedNames) end
 end
 
 local function AddRaidToDKPTable()
@@ -1056,6 +1094,7 @@ function CommDKP:ConfirmRemoveEntries()
 		if CommDKP.PRM.routing then
 			text = text.."\n"..(L["ROSTER_REMOVE_ARCHIVE"] or "The entry and balance are archived; adding again restores them.")
 		end
+		if self.GuestRemovalLines then text = text..self:GuestRemovalLines() end
 
 		local captured = CommDKP.PRM:GetActiveContext()      -- AD-43 §13.4
 		StaticPopupDialogs["REMOVE_ENTRIES"] = {
@@ -1463,8 +1502,13 @@ function CommDKP:ManageEntries()
 		CommDKP.ConfigTab3.CleanList:SetScript("OnClick", 
 			function()
 				local captured = CommDKP.PRM:GetActiveContext()      -- AD-43 §13.4
+				local text = CommDKP:NameTeamInConfirm(L["PURGECONFIRM"], nil, true)   -- AD-42 §7.2: names a Community Team
+				local Pass = GuestPass()
+				if Pass and #Pass:List(CommDKP:GetCurrentTeamIndex()) > 0 then      -- BR-91.26
+					text = text.."\n\n"..Tint("positive", L["GUEST_PURGE_KEPT"])
+				end
 				StaticPopupDialogs["PURGE_CONFIRM"] = {
-					text = CommDKP:NameTeamInConfirm(L["PURGECONFIRM"], nil, true),   -- AD-42 §7.2: names a Community Team
+					text = text,
 					button1 = L["YES"],
 					button2 = L["NO"],
 					OnAccept = function()
@@ -1477,7 +1521,8 @@ function CommDKP:ManageEntries()
 						while i <= #CommDKP:GetTable(CommDKP_DKPTable, true) do
 							local search = CommDKP:TableStrFind(CommDKP:GetTable(CommDKP_DKPHistory, true), CommDKP:GetTable(CommDKP_DKPTable, true)[i].player, "players")
 
-							if CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp == 0 and not search then
+							if CommDKP:GetTable(CommDKP_DKPTable, true)[i].dkp == 0 and not search
+								and not HoldsPass(CommDKP:GetCurrentTeamIndex(), CommDKP:GetTable(CommDKP_DKPTable, true)[i].player) then
 								c = CommDKP:GetCColors(CommDKP:GetTable(CommDKP_DKPTable, true)[i].class)
 								name = CommDKP:GetTable(CommDKP_DKPTable, true)[i].player;
 

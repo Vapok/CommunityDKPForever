@@ -1,7 +1,7 @@
 --[[
 	Guild Guest Pass store (AD-91 §2.1-§2.3, CDKP-091 chunk 91-06).
 	CommDKP_DB.__gpass: officer-only records of who holds a Pass, who asked for one and each team's Guest Join Code.
-	Not journal ops. No wire and no roster writes here: PassSync (§3) replicates through Pass:Merge.
+	Not journal ops. No wire here: PassSync (§3) replicates through Pass:Merge. The one roster write is AddRow.
 	Every public function runs under Guild Mode, so core.IsOfficer and GetTable are the Guild Team's.
 --]]
 
@@ -71,7 +71,7 @@ end
 ------------------------------------------------
 -- §2.1 store
 ------------------------------------------------
-local SUBTABLES = { "p", "q", "c", "alias" }
+local SUBTABLES = { "p", "q", "c", "alias", "due" }
 
 local function Malformed()
 	Pass.readOnly = true
@@ -422,11 +422,110 @@ local function EndPass(idx, name)
 	local old = Find("p", i, n)
 	if not (old and old.st == "ACT") then return false, "state" end
 	if RosterRow(i, n) then return false, "rostered" end
-	if not (Pass.Healthy and Pass:Healthy()) then return false, "unhealthy" end
+	if not (Pass.Healthy and Pass:Healthy(i)) then return false, "unhealthy" end
 	local L = NextL()
 	local r = Next(old, i, n, me, "REV", L, L)
 	r.why = "roster"
 	return Commit(r, "p")
+end
+
+-- The guest accepted grant g. A retried ACC on an ACT pass writes nothing and succeeds.
+local function Accept(idx, name, g, cl)
+	local i, n, me = Actor(idx, name)
+	if not i then return false, n end
+	local old = Find("p", i, n)
+	if not (old and old.g == g) then return false, "closed" end
+	if old.st == "ACT" then return true end
+	if old.st ~= "INV" then return false, "closed" end
+	local ok, why = NotMember(n)
+	if not ok then return false, why end
+	local r = Next(old, i, n, me, "ACT", old.g, NextL())
+	if IsText(cl, MAX_SHORT) then r.cl = cl end
+	return Commit(r, "p")
+end
+
+-- The guest deleted their Guest Team. true without a write when grant g is not the live one (AC-91.36).
+local function SelfDelete(idx, name, g)
+	local i, n, me = Actor(idx, name)
+	if not i then return false, n end
+	local old = Find("p", i, n)
+	if not (old and old.st == "ACT" and old.g == g) then return true end
+	local r = Next(old, i, n, me, "END", old.g, NextL())
+	r.why = "self"
+	return Commit(r, "p")
+end
+
+local function JoinedGuild(idx, name)
+	local i, n, me = Actor(idx, name)
+	if not i then return false, n end
+	local member = CommDKP:IsGuildMember(n)
+	if member == nil then return false, "notready" end
+	local old = Find("p", i, n)
+	if not (member and old and (old.st == "INV" or old.st == "ACT")) then return false, "state" end
+	local r = Next(old, i, n, me, "END", old.g, NextL())
+	r.why = "joined"
+	return Commit(r, "p")
+end
+
+------------------------------------------------
+-- §2.4 roster paths
+------------------------------------------------
+-- Removals wait in b.due until guild membership is known. g is the stamp of the removal itself, so a grant made
+-- after it still wins.
+local function FlushDue()
+	local due = Records("due")
+	local me = Me()
+	if not (due and me and next(due) and Ready()) then return end
+	local keys = {}
+	for key in pairs(due) do keys[#keys + 1] = key end
+	table.sort(keys)
+	for _, key in ipairs(keys) do
+		local d = due[key]
+		local n = type(d) == "table" and IsIdx(d.t) and IsTime(d.g, math.huge) and FullName(d.n)
+		local member
+		if n then member = CommDKP:IsGuildMember(n) end
+		if not n or member ~= nil then
+			due[key] = nil
+			if n and member == false then
+				local r = Next(Find("p", d.t, n), d.t, n, me, "REV", d.g, d.g)
+				r.why = "roster"
+				Merge(r, "p")
+			end
+		end
+	end
+end
+
+local function RosterRemoved(idx, names)
+	if not (core.Initialized and core.IsOfficer == true and type(names) == "table") then return end
+	idx = tostring(idx)
+	Bucket(false)
+	if Pass.readOnly or not (IsIdx(idx) and GS.Journal:Key()) then return end
+	local L = NextL()
+	for _, name in ipairs(names) do
+		local n = FullName(name)
+		if n then
+			local b = Bucket(true)
+			b.due[Key(idx, n)] = { n = n, t = idx, g = L }
+			b.maxL = math.max(b.maxL, L)
+		end
+	end
+	FlushDue()
+end
+
+-- A granted player's roster row: 0 DKP, the archive entry untouched (ticket §5.3 Q-C). norecover travels in the
+-- ROSTER_ADD, so every receiving client does the same. An existing row is never touched.
+local function AddRow(idx, name, cl)
+	local i, n = Actor(idx, name)
+	if not i then return false, n end
+	local teams = CommDKP:GetTable(CommDKP_DB, false).teams
+	if not (teams and teams[i]) then return false, "team" end
+	if RosterRow(i, n) then return true end
+	local row = CommDKP:GetDefaultEntity()
+	row.player, row.norecover = n, true
+	if IsText(cl, MAX_SHORT) then row.class = cl end
+	CommDKP:AddEntitiesToDKPTable({ CopyTable(row) }, i)
+	CommDKP.Sync:SendData("CommDKPAddUsers", { row }, nil, i)
+	return true
 end
 
 ------------------------------------------------
@@ -515,6 +614,25 @@ function Pass:TeamOfCode(tok) return teamOfCode(tok) end
 function Pass:Merge(rec, kind) return merge(rec, kind) end
 function Pass:Prune(idx) return prune(idx) end
 
+local removed = GM(RosterRemoved)
+local flushDue = GM(FlushDue)
+local addRow = GM(AddRow)
+function Pass:OnRosterRemoved(idx, names) removed(idx, names) end
+function Pass:AddRow(idx, name, cl) return addRow(idx, name, cl) end
+
+local accept = GM(Accept)
+local selfDelete = GM(SelfDelete)
+function Pass:RecordAccept(idx, name, g, cl, done)
+	local ok, why = accept(idx, name, g, cl)
+	;(done or NOP)(ok, why)
+	return true
+end
+function Pass:RecordSelfDelete(idx, name, g, done)
+	local ok, why = selfDelete(idx, name, g)
+	;(done or NOP)(ok, why)
+	return true
+end
+
 -- done(ok, why) runs exactly once, synchronously, outside the Guild Mode wrapper.
 local function Action(fn)
 	local run = GM(fn)
@@ -531,3 +649,21 @@ Pass.Cancel = Action(Cancel)
 Pass.Approve = Action(Approve)
 Pass.Decline = Action(Decline)
 Pass.EndPass = Action(EndPass)
+Pass.RecordJoinedGuild = Action(JoinedGuild)
+
+-- deferred removals: retry once the roster has settled (past CoreIndex's debounce)
+if CreateFrame and not Pass.frame then
+	local queued = false
+	local f = CreateFrame("Frame")
+	Pass.frame = f
+	f:RegisterEvent("GUILD_ROSTER_UPDATE")
+	f:RegisterEvent("PLAYER_ENTERING_WORLD")
+	f:SetScript("OnEvent", function()
+		if queued or not (core.Initialized and core.IsOfficer == true and C_Timer and C_Timer.After) then return end
+		queued = true
+		C_Timer.After(1, function()
+			queued = false
+			flushDue()
+		end)
+	end)
+end

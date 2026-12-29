@@ -406,7 +406,7 @@ local function BuildRaidPrefs(card, body)
     L["PRMOPT_AUTOGUILD_TT"] or "Only applies while Ask before joining is on.")
   card.SwitchToasts = Check(9, -34, L["PRMOPT_SWITCHTOASTS"] or "Show raid-start switch toasts", "switchToasts")
 
-  local caption = W.CreateText(body, "label", L["PRMOPT_BLOCKED"] or "Blocked leaders (Never for this leader)", "LEFT", "gold")
+  local caption = W.CreateText(body, "label", L["PRMOPT_BLOCKED"] or "Blocked invites (Never for this player)", "LEFT", "gold")
   caption:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -62)
   local scope = W.CreateText(body, "caption", L["PRMOPT_SCOPE"] or "This character", "RIGHT", "textMuted")
   scope:SetPoint("TOPRIGHT", body, "TOPRIGHT", -9, -62)
@@ -429,7 +429,7 @@ local function BuildRaidPrefs(card, body)
   list:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -80)
   list.ScrollChild:SetSize(BLOCK_LIST_W, 1)
   card.BlockedList = list
-  local empty = W.CreateText(body, "caption", L["PRMOPT_BLOCKED_NONE"] or "No blocked leaders.", "LEFT", "textMuted")
+  local empty = W.CreateText(body, "caption", L["PRMOPT_BLOCKED_NONE"] or "No blocked players.", "LEFT", "textMuted")
   empty:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -4)
   card.BlockedEmpty = empty
   card.BlockedRows = {}

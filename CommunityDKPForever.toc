@@ -81,6 +81,7 @@ Modules/Guest/Pass.lua
 Modules/Guest/PassSync.lua
 Modules/Guest/Store.lua
 Modules/Guest/Wire.lua
+Modules/Guest/Snap.lua
 Modules/GuildTeamOverview.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua

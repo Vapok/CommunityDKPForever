@@ -215,9 +215,11 @@ end
 -- Non-pass candidates sharing the top vote count (at least 2), sorted; nil when there is no tie.
 local function TopSet(s)
 	local counts, top = {}, 0
-	for _, cand in pairs(s.votes) do
+	local guildOnly = not (s.ctx and s.ctx.mode == "PRM")           -- same voters as the window's VoteData
+	for voter, cand in pairs(s.votes) do
 		local row = s.rows[cand]
-		if row and row.r ~= "pass" then
+		if row and row.r ~= "pass"
+			and (CommDKP:IsSelf(voter) or not (guildOnly and CommDKP:IsGuildMember(voter) == false)) then
 			counts[cand] = (counts[cand] or 0) + 1
 			if counts[cand] > top then top = counts[cand] end
 		end

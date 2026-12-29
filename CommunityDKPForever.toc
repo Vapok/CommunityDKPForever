@@ -85,6 +85,7 @@ Modules/Guest/Snap.lua
 Modules/Guest/Serve.lua
 Modules/Guest/Pull.lua
 Modules/Guest/Access.lua
+Modules/Guest/HostAccess.lua
 Modules/GuildTeamOverview.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua

@@ -4,7 +4,8 @@
 	so a missing record, team or row never removes anything on the guest.
 	Transfer contract for Pull: every page is one envelope on a one-page Frames stream, sent one at a time in order.
 	MAN may arrive in several parts (merge their `secs`; the manifest is whole at the first SEC or FIN). A section
-	may arrive in several SEC parts (append `rows` until MAN's count; an empty section is one empty part).
+	may arrive in several SEC parts (append `rows` until MAN's count; an empty section is one empty part). A row
+	too large for one page comes as SEC parts { rows = {}, frag, k, of }: pieces of its AceSerializer string.
 	Bulk pauses between pages in combat, lockdown and during an auction.
 --]]
 
@@ -26,6 +27,8 @@ Serve.RETRIES = 15
 Serve.CACHE_TTL = 300              -- a backstop for writes that do not move writeSeq
 Serve.BUILD_TRIES = 3
 Serve.BIG_ROW = 3000               -- serialized bytes above which a loot row is test-encoded
+Serve.FRAG_RAW = 3000              -- first piece size tried for a row above one page
+Serve.MAX_FRAGS = 64
 
 local MAN_PART = 40                -- manifest entries tried per MAN part
 
@@ -142,6 +145,26 @@ local function Guess(rows, from)
 	return n
 end
 
+-- The pages of one row too large for a page, in order; nil when it needs more than MAX_FRAGS.
+local function Fragments(id, row, ctx)
+	local raw = LibStub:GetLibrary("AceSerializer-3.0"):Serialize(row)
+	local size = Serve.FRAG_RAW
+	while size >= 1 do
+		local of = math.ceil(#raw / size)
+		if of > Serve.MAX_FRAGS then return nil end
+		local pages = {}
+		for k = 1, of do
+			local text = Wire:Encode("SEC", { id = id, rows = {}, frag = raw:sub((k - 1) * size + 1, k * size),
+				k = k, of = of }, ctx)
+			if not text or #text > Wire.MAX_PAGE then break end
+			pages[k] = text
+		end
+		if #pages == of then return pages end
+		size = math.floor(size / 2)
+	end
+	return nil
+end
+
 local BID_LISTS = { "bids", "rolls", "dkp", "dkplist" }
 
 -- A row is never left out: a loot row too large for one page loses its stored bid lists (bl = 0).
@@ -256,8 +279,10 @@ local function Entitled(s)
 	return p ~= nil and p.st == "ACT"
 end
 
+local NextPage
+
 -- The next page's text, or nil when the transfer is over (or cannot continue).
-local function NextPage(s)
+NextPage = function(s)
 	if s.phase == "man" then
 		local text, taken = Fit("MAN", s.ids, s.at, MAN_PART, function(from, count)
 			local d = { secs = {} }
@@ -271,6 +296,15 @@ local function NextPage(s)
 		return text
 	end
 	if s.phase == "sec" then
+		if s.frags then
+			local text = table.remove(s.frags, 1)
+			if #s.frags == 0 then
+				s.frags = nil
+				s.at = s.at + 1
+				if s.at > #s.secs[s.need[s.n]].rows then s.n, s.at = s.n + 1, 1 end
+			end
+			return text
+		end
 		local id = s.need[s.n]
 		if id then
 			local rows = s.secs[id].rows
@@ -283,6 +317,10 @@ local function NextPage(s)
 					for i = 1, count do part[i] = rows[from + i - 1] end
 					return { id = id, rows = part }
 				end, s.ctx)
+			end
+			if not text and rows[s.at] then
+				s.frags = Fragments(id, rows[s.at], s.ctx)
+				if s.frags then return NextPage(s) end
 			end
 			if not text then
 				PRM:Trace("guest: section %s not sendable", id)

@@ -20,6 +20,7 @@ Pull.COOLDOWN = 30               -- shared by Sync Now and Request Sync
 Pull.BACKOFF = { 300, 900, 1800, 3600 }
 Pull.LOGIN_DELAY = 8
 Pull.SEND_RETRIES = 10
+Pull.MAX_FRAGS = 64              -- pieces of one row above a page
 
 local MANUAL = { manual = true, request = true }
 local BACKED_OFF = { view = true, retry = true }     -- every other trigger brings something new
@@ -164,7 +165,7 @@ local TryNext, StartQueued
 
 local function Close(r)
 	if r.peer then PRM.Frames:Unexpect(r.peer, Wire.PREFIX) end
-	r.peer, r.man, r.buf, r.phase = nil, nil, nil, nil
+	r.peer, r.man, r.buf, r.frag, r.phase = nil, nil, nil, nil, nil
 	r.try = r.try + 1                                 -- every pending timer of this try is now void
 end
 
@@ -494,14 +495,18 @@ local function OnMAN(env, sender)
 	local d = env.d
 	r.man = r.man or { secs = {} }
 	for id, s in pairs(d.secs) do r.man.secs[id] = s end
-	r.man.floor, r.man.asL, r.man.asOf = d.floor, d.asL, d.asOf
+	r.man.floor, r.man.asL, r.man.asOf, r.man.n = d.floor, d.asL, d.asOf, d.n
 end
 
 -- The manifest is whole at the first SEC or FIN: what the officer sends, and which staged sections still count.
+-- nil unless its row counts add up to the officer's total: a lost MAN part must not read as removed weeks.
 local function CloseManifest(r, rec)
 	local man = r.man
 	if not man then return nil end
 	if not man.need then
+		local rows = 0
+		for _, e in pairs(man.secs) do rows = rows + e.rows end
+		if rows ~= man.n then return nil end
 		man.need = Snap.HiNeeds(man.secs, r.hi, man.floor)
 		local stage = Staged(r.gid)
 		for id, entry in pairs(stage and stage.got or {}) do
@@ -514,6 +519,22 @@ local function CloseManifest(r, rec)
 	return man
 end
 
+-- One piece of a row too large for a page. false when it does not follow the previous one; otherwise true, and
+-- the row on the last piece. The pieces live in the round only, never in the stage.
+local function Piece(r, d)
+	local f = r.frag or { id = d.id, of = d.of, parts = {} }
+	if type(d.frag) ~= "string" or type(f.of) ~= "number" or f.of > Pull.MAX_FRAGS or d.of ~= f.of
+		or d.id ~= f.id or d.k ~= #f.parts + 1 or d.k > f.of then return false end
+	f.parts[d.k] = d.frag
+	if d.k < f.of then
+		r.frag = f
+		return true
+	end
+	r.frag = nil
+	local ok, row = LibStub:GetLibrary("AceSerializer-3.0"):Deserialize(table.concat(f.parts))
+	return true, ok and type(row) == "table" and row or nil
+end
+
 local function OnSEC(env, sender)
 	local r, _, rec = Current(env, sender)
 	if not r then return end
@@ -524,7 +545,15 @@ local function OnSEC(env, sender)
 	if not expect then return TryNext(r) end
 	local rows = r.buf[id] or {}
 	r.buf[id] = rows
-	for i = 1, #env.d.rows do rows[#rows + 1] = env.d.rows[i] end
+	if env.d.frag ~= nil then
+		local ok, row = Piece(r, env.d)
+		if not ok then return TryNext(r) end
+		rows[#rows + 1] = row
+	elseif r.frag then
+		return TryNext(r)                      -- a piece was lost
+	else
+		for i = 1, #env.d.rows do rows[#rows + 1] = env.d.rows[i] end
+	end
 	if #rows < expect.rows then return end
 	r.buf[id] = nil
 	local out = Snap.CheckSection(id, rows, expect)

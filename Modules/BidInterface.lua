@@ -79,6 +79,24 @@ local function SetSpecGrow(f, px)
 end
 
 local RefreshSpecRow   -- forward: defined after AuctionIsRoll (AD-73 §10.1)
+
+-- AD-91 §7.5: the context of a live Guest Team auction, else nil.
+local function ForeignCtx(ctx)
+  local PRM = CommDKP.PRM
+  if PRM and PRM.IsForeign and ctx and ctx.mode == "PRM" and PRM.IsForeign(ctx.teamId) then return ctx end
+end
+
+-- AD-91 §7.5: code reached from the live window reads modes and roster from the auction's Guest Team, not from
+-- the viewed one. Members (no foreign auction) keep the direct call.
+function CommDKP:InAuctionCtx(fn, ...)
+  local ctx = ForeignCtx(core.BidInterface and core.BidInterface.cdkpCtx)
+  if ctx then return CommDKP.PRM:WithContext(ctx, fn, ...) end
+  return fn(...)
+end
+
+local function InAuction(fn)
+  return function(...) return CommDKP:InAuctionCtx(fn, ...) end
+end
 local OS_BRIGHT = { 0.788, 0.824, 0.875, 1 }   -- #C9D2DF (UX §1: selected OS text)
 
 local function RGBA(c, fb)
@@ -133,6 +151,42 @@ local function PaintTeamLine(line)
   line.Text:SetTextColor(r, g, b)
 end
 
+-- AD-91 UX §0.1: "Guest · team · <guild>". When too wide each name gets half, a shorter one gives its spare room to
+-- the other; neither is dropped and the ellipsis stays inside the brackets.
+local function Chop(s) return (s:gsub("[%z\1-\127\194-\244][\128-\191]*$", "")) end
+
+local function SetGuestLine(line, team, guild)
+  local format = (L["GUEST_CHIP"] or "Guest") .. " · " .. (L["GUEST_LABEL"] or "%s · <%s>")
+  local text = line.Text
+  local function width(s) text:SetText(W.SafeText(s)); return text:GetStringWidth() or 0 end
+  local function fit(name, max)
+    local cut, out = name, name
+    while cut ~= "" and width(out) > max do
+      cut = Chop(cut)
+      out = cut .. "…"
+    end
+    return out
+  end
+  local room = line:GetWidth() or 0
+  if room <= 0 then room = 376 end                          -- window 400 less the 12 px insets
+  room = room - 23                                          -- glyph and padding
+  local a, b = team, guild
+  if width(format:format(a, b)) > room then
+    local free = math.max(0, room - width(format:format("", "")))
+    local wa, wb = width(a), width(b)
+    a = fit(a, math.max(free / 2, free - wb))
+    b = fit(b, math.max(free / 2, free - math.min(wa, width(a))))
+  end
+  text:SetText(W.SafeText(format:format(a, b)))
+end
+
+local function TeamLine_OnEnter(self)
+  if not self.cdkpGuest then return end
+  GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+  GameTooltip:SetText(W.SafeText((L["GUEST_TT_LABEL"] or "Guild Guest: %s (%s)"):format(unpack(self.cdkpGuest))))
+  GameTooltip:Show()
+end
+
 local function PaintRaidStrips(f, ctx)
   local PRM = CommDKP.PRM
   local isPRM = PRM:IsPRMContext(ctx) and true or false
@@ -141,9 +195,12 @@ local function PaintRaidStrips(f, ctx)
     local team = PRM:ResolveTeam(ctx.teamId)
     local name = team and team.meta and team.meta.name
     name = name and W.StripEscapes(name) or L["PRMTEAMFALLBACK"] or "Community Team"
-    line.Text:SetText(W.SafeText((L["BIDINT_TEAMLINE"] or "Bidding in %s"):format(name)))
+    line.cdkpGuest = ForeignCtx(ctx) and { name, W.StripEscapes(team and team.guild or "") } or nil
+    if line.cdkpGuest then SetGuestLine(line, line.cdkpGuest[1], line.cdkpGuest[2])
+    else line.Text:SetText(W.SafeText((L["BIDINT_TEAMLINE"] or "Bidding in %s"):format(name))) end
     PaintTeamLine(line)
   end
+  line:EnableMouse(isPRM and line.cdkpGuest ~= nil)
   line:SetShown(isPRM)
   W.GrowWindow(f, "teamline", isPRM and 20 or 0, 0)
   f.FooterOffer:Update()
@@ -157,6 +214,8 @@ local function BindRaidContext(f)
   line:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -29)
   line:SetFrameLevel(((f.Content or f):GetFrameLevel() or 0) + 8)
   line.cdkpNoTint = true
+  line:SetScript("OnEnter", TeamLine_OnEnter)
+  line:SetScript("OnLeave", function() GameTooltip:Hide() end)
   line.Glyph = line:CreateTexture(nil, "ARTWORK")
   line.Glyph:SetSize(14, 14)
   line.Glyph:SetPoint("LEFT", line, "LEFT", 2, 0)
@@ -210,12 +269,12 @@ local function SendBidder(msg)
 end
 
 -- AD-13.5: single send path shared by BidInterface_Create and CurrItem_Set.
-local function CancelBid_OnClick()
+local CancelBid_OnClick = InAuction(function()
   if core.BidInterface and core.BidInterface.Bid then core.BidInterface.Bid:ClearFocus() end
   if BiddingLocked() then return end
   SendBidder("!bid cancel")
   if CommDKP.BidAck then CommDKP.BidAck:Clear("cancel") end   -- AD-54 A-3: optimistic; the auctioneer's clear is idempotent
-end
+end)
 
 -- AD-45 §6.4: roll layout/behaviour. The auctioneer's "#R" marker wins; otherwise the legacy v1.1.0 fallback
 -- (a v1.1.0 Roll Based Bidding auctioneer sends no marker).
@@ -274,7 +333,7 @@ local function PaintPlus1Card(f)
   f.Plus1Hint:SetText(W.SafeText(sel == "OS" and (L["PLUS1_ROLLS_OS"] or "1-99 OS") or (L["PLUS1_ROLLS_MS"] or "1-100 MS")))
 end
 
-RefreshSpecRow = function(f)
+local function PaintSpecRow(f)
   if not (f and f.SpecRow and f.SpecSel) then return end
   local on = f.cdkpMsOs and true or false
   f.SpecRow:SetShown(on)
@@ -315,6 +374,8 @@ RefreshSpecRow = function(f)
     hideNote()
   end
 end
+
+RefreshSpecRow = InAuction(PaintSpecRow)
 
 -- D-39.C/D: returns lo, hi from the shared RollRules.Range, or nil when the player is not on the roster.
 local function RollMinMax_Get()
@@ -515,7 +576,7 @@ function CommDKP_BidInterface_Update()
         if entry then
             local m = BIMetaFor(entry, rows, stamp, rrev, ctx)
             local r = m and m.row
-            if not r and type(entry.player) == "string" then QueueProfile(entry.player) end   -- AD-63 §4.2: never created here
+            if not r and type(entry.player) == "string" and not ForeignCtx(ctx) then QueueProfile(entry.player) end   -- AD-63 §4.2: never created here
             local c = (r and CommDKP:GetCColors(r.class)) or GREY
             local playerDKP = r and r.dkp or 0
             rank = m and m.rank or ""
@@ -578,6 +639,8 @@ function CommDKP_BidInterface_Update()
     FauxScrollFrame_Update(core.BidInterface.bidTable, numOptions, numrows, height, nil, nil, nil, nil, nil, nil, true) -- alwaysShowScrollBar= true to stop frame from hiding
 end
 
+CommDKP_BidInterface_Update = InAuction(CommDKP_BidInterface_Update)   -- AD-91: also the faux scroll handler
+
 -- AD-45 §6.4 / CDKP-039 F-1: raider bid-window column headers follow the *current* auction (roll vs static/min).
 -- Called from BidInterface_Toggle and from CurrItem_Set right after the "#R" marker is updated.
 local function ApplyRaiderHeaders(f)
@@ -637,15 +700,15 @@ local function ApplyRaiderHeaders(f)
   end
 end
 
-function CommDKP:BidInterface_Toggle()
-  local BR = CommDKP.BidRouter                   -- AD-87 BR-85.5: never for a live council item
-  if BR and BR.CouncilLive() then return CommDKP.LootCouncil:ShowResponse() end
+local function ToggleBidInterface()
   if CommDKP.BidScrollFrame_Flush then CommDKP:BidScrollFrame_Flush() end   -- AD-63 §4.4 (I-63.5)
   core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()
   local f = core.BidInterface;
   local mode = core.DB.modes.mode;
 
-  CommDKP:PlaceSaved(core.BidInterface, core.DB.bidintpos)   -- AD-42 §17 (D-38.16)
+  local saved = core.DB
+  if ForeignCtx(f.cdkpCtx) and core.GMDB then saved = core.GMDB end   -- AD-91: my own window position
+  CommDKP:PlaceSaved(core.BidInterface, saved.bidintpos)   -- AD-42 §17 (D-38.16)
 
   if core.BidInterface:IsShown() then core.BidInterface:Hide(); end
   if CommDKP.BidTimer.OpenBid and CommDKP.BidTimer.OpenBid:IsShown() then CommDKP.BidTimer.OpenBid:Hide() end
@@ -686,6 +749,12 @@ function CommDKP:BidInterface_Toggle()
   end  
 
   core.BidInterface:SetShown(true)
+end
+
+function CommDKP:BidInterface_Toggle()
+  local BR = CommDKP.BidRouter                   -- AD-87 BR-85.5: never for a live council item
+  if BR and BR.CouncilLive() then return CommDKP.LootCouncil:ShowResponse() end
+  return CommDKP:InAuctionCtx(ToggleBidInterface)
 end
 
 local function BidWindowCreateRow(parent, id) -- Create 3 buttons for each row in the list
@@ -757,15 +826,18 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plu
   local currItemInLoot = false
 
   if tmpLink == nil then
+    local function again() CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag) end
+    local PRM = CommDKP.PRM
+    if PRM and ForeignCtx(PRM:GetExecContext()) then again = PRM:CaptureContext(again) end   -- AD-91: a guest's re-run
     -- CDKP-004 (BR-2): uncached item; re-run once the client has loaded it.
     if type(item) == "string" and item:find("|Hitem:") then
       local itemObj = Item:CreateFromItemLink(item)
       if not itemObj:IsItemEmpty() then
-        itemObj:ContinueOnItemLoad(function () CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag); end)
+        itemObj:ContinueOnItemLoad(again)
         return;
       end
     end
-    C_Timer.After(0.5, function () CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag); end);  -- not a link (legacy path): poll as before
+    C_Timer.After(0.5, again);  -- not a link (legacy path): poll as before
     return;
   end
 
@@ -824,7 +896,7 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plu
   end
 
   if not AuctionIsRoll() then
-    core.BidInterface.SubmitBid:SetScript("OnClick", function()
+    core.BidInterface.SubmitBid:SetScript("OnClick", InAuction(function()
       if BiddingLocked() then return end
       local message;
 
@@ -838,11 +910,11 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plu
       end
       SendBidder(tostring(message))
       core.BidInterface.Bid:ClearFocus();
-    end)
+    end))
 
     core.BidInterface.CancelBid:SetScript("OnClick", CancelBid_OnClick)
   else
-    core.BidInterface.SubmitBid:SetScript("OnClick", function()
+    core.BidInterface.SubmitBid:SetScript("OnClick", InAuction(function()
       local pbi = core.BidInterface
       if pbi.cdkpPlus1 then   -- AD-84 Δ-81.14 / D-84.10: MS 1-100, OS 1-99; no roster check, no declaration whisper
         RandomRoll(1, (pbi.SpecSel and pbi.SpecSel:GetSpec() == "OS") and 99 or 100)
@@ -865,7 +937,7 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plu
         end
       end
       RandomRoll(min, max);
-    end)
+    end))
   end
   RefreshSpecRow(core.BidInterface)   -- AD-73: visibility, growth, lock and note follow the auction just set
 
@@ -1042,7 +1114,7 @@ function CommDKP:BidInterface_Create()
   f.BidMax:SetSize(52, W.H)
   f.BidMax:SetText("MAX");
   W.StyleButton(f.BidMax)
-  f.BidMax:SetScript("OnClick", function()
+  f.BidMax:SetScript("OnClick", InAuction(function()
     local behavior = core.DB.modes.MaxBehavior
     local itemValue = 0
     if CommDKP.RollRules.BidStyle(core.DB.modes) == "min" then
@@ -1071,14 +1143,14 @@ function CommDKP:BidInterface_Create()
     else
       f.Bid:SetNumber(dkp);
     end
-  end)
+  end))
 
   f.BidHalf = CreateFrame("Button", nil, f.BidPlusOne, "CommunityDKPButtonTemplate")
   f.BidHalf:SetPoint("LEFT", f.BidPlusFive, "RIGHT", 6, 0);
   f.BidHalf:SetSize(52, W.H)
   f.BidHalf:SetText("HALF");
   W.StyleButton(f.BidHalf)
-  f.BidHalf:SetScript("OnClick", function()
+  f.BidHalf:SetScript("OnClick", InAuction(function()
     local behavior = core.DB.modes.MaxBehavior
     local itemValue = 0
     if CommDKP.RollRules.BidStyle(core.DB.modes) == "min" then
@@ -1107,7 +1179,7 @@ function CommDKP:BidInterface_Create()
     else
       f.Bid:SetNumber(dkp/2)
     end
-  end)
+  end))
 
   -- Action row 2: Submit (primary) · Cancel · Pass, three equal widths on one baseline and style (AC-9.9)
     f.SubmitBid = CreateFrame("Button", nil, yb, "CommunityDKPButtonTemplate")
@@ -1128,13 +1200,13 @@ function CommDKP:BidInterface_Create()
   f.Pass:SetSize(110, W.H)
   f.Pass:SetText(L["PASS"]);
   W.StyleButton(f.Pass)
-  f.Pass:SetScript("OnClick", function()
+  f.Pass:SetScript("OnClick", InAuction(function()
     if BiddingLocked() then return end
     f.Bid:ClearFocus();
     SendBidder("pass")
     if CommDKP.BidAck then CommDKP.BidAck:Clear("pass") end   -- AD-54 A-3: Pass never withdraws at the auctioneer
     core.BidInterface:Hide()
-  end)
+  end))
 
   -- AD-73 §10.1.1 (U-69.2): MS/OS selector row; hidden (and no growth) unless the auction carries "#S".
   f.SpecRow = CreateFrame("Frame", nil, yb)

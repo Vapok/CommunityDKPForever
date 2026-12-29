@@ -32,6 +32,20 @@ local function Shown(f) return f ~= nil and f:IsShown() end
 
 local Flush
 
+local TRAY_KIND = "guestinvite"
+local parked = {}                        -- [offer key] = true: has a row in the toast tray
+
+-- Drops the tray row of every invite that is no longer offered (answered, closed or never).
+local function SyncInvites()
+	local offers = Access:Offers()
+	for key in pairs(parked) do
+		if not offers[key] then
+			parked[key] = nil
+			PRM.Toasts:Withdraw(TRAY_KIND, key)
+		end
+	end
+end
+
 local function Window(name, width, height, title, opts)
 	opts = opts or {}
 	opts.style, opts.floater = "window", false
@@ -215,14 +229,16 @@ local function AcceptOffer()
 	local f = UI.offer
 	local o = Access:Offers()[f.key]
 	f:Hide()
-	if not o then return end
+	if not o then return SyncInvites() end
 	local ok, why = Access:Accept(o.key)
+	SyncInvites()
 	if not ok and why == "member" then CommDKP:Print(L.GUEST_OFFER_MEMBER:format(o.by)) end
 end
 
 local function NeverOffer()
 	local f = UI.offer
-	Access:Never(f.key)
+	Access:Never(f.key)             -- emits nothing and drops every offer from that officer
+	SyncInvites()
 	f:Hide()
 end
 
@@ -450,6 +466,42 @@ Access:Subscribe(function(event, key, info)
 	end
 	Render()
 	return state == "declined"
+end)
+
+------------------------------------------------
+-- AD-91 §13 91-35a: the generic PRM hooks
+------------------------------------------------
+PRM.Dialogs.foreignRedirect.guest = function(text) UI:OpenRedeem(text) end
+PRM.TeamProviderRedeem = function() UI:OpenRedeem() end
+PRM.TeamProviderActive = function() return Store:GetActive() end
+PRM.TeamProviderCancel = function(key) Access:CancelRequest(key) end
+
+PRM.TeamProviderPending = function()
+	local out = {}
+	for _, p in ipairs(Access:Pending()) do
+		out[#out + 1] = { key = p.key, officer = p.by or (p.off and p.off[1]), at = p.at }
+	end
+	return out
+end
+
+-- The invite's way back after Not Now.
+PRM.Toasts:RegisterKind(TRAY_KIND, {
+	row = function(o)
+		local offer = Access:Offers()[o.id]
+		return L.GUEST_OFFER_FROM:format(Safe(offer and offer.by)), nil, nil, L.GUEST_ACCEPT .. "…"
+	end,
+	open = function(o)
+		if not Access:Offers()[o.id] then return "gone" end
+		return UI:OpenOffer(o.id)
+	end,
+})
+
+Access:Subscribe(function(event, key)
+	if event == "offer" then
+		parked[key] = true
+		PRM.Toasts:Park({ kind = TRAY_KIND, id = key })
+	end
+	SyncInvites()
 end)
 
 if CreateFrame and not UI.events then

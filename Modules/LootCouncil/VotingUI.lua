@@ -151,13 +151,19 @@ local function IsEnded(s)
 	return not s or s.phase == "ended"
 end
 
-local function VoteData(s)
+-- AD-91 §7.2 (BR-91.22): in Guild mode a vote row from outside the guild is neither counted nor listed (an older
+-- owner can still relay one). An unread roster (nil) hides nothing.
+local function VoteData(s, ctx)
+	local guildOnly = not (ctx and ctx.mode == "PRM")
 	local counts, voters, mine = {}, {}, nil
 	for voter, cand in pairs(s.votes) do
-		counts[cand] = (counts[cand] or 0) + 1
-		voters[cand] = voters[cand] or {}
-		voters[cand][#voters[cand] + 1] = voter
-		if CommDKP:IsSelf(voter) then mine = cand end
+		local self = CommDKP:IsSelf(voter)
+		if self then mine = cand end
+		if self or not (guildOnly and CommDKP:IsGuildMember(voter) == false) then
+			counts[cand] = (counts[cand] or 0) + 1
+			voters[cand] = voters[cand] or {}
+			voters[cand][#voters[cand] + 1] = voter
+		end
 	end
 	for _, list in pairs(voters) do sort(list) end
 	return counts, voters, mine
@@ -187,6 +193,41 @@ local function Candidates(s, counts)
 		if v > top then top, n = v, 1 elseif v == top then n = n + 1 end
 	end
 	return list, passed, (top > 0 and n > 1) and top or nil
+end
+
+------------------------------------------------
+-- AD-91 §8: the `Guest` chip (#8BDBD2)
+------------------------------------------------
+local function IsGuest(name, s, ctx)
+	local Host = CommDKP.Guest and CommDKP.Guest.HostLive
+	if not (Host and name) or (ctx and ctx.mode == "PRM") then return false end   -- a team session has no guests
+	return Host:Classify(name, s and s.team) == "guest"
+end
+
+local function GuestChip(parent)
+	local r, g, b = HexRGB("8BDBD2")
+	local chip = CreateFrame("Frame", nil, parent)
+	chip:SetSize(40, 16)
+	chip.cdkpNoTint = true
+	chip.Edges = CommDKP:CreatePixelBorder(chip, { r, g, b, 1 })
+	chip.Text = W.CreateText(chip, "caption", nil, "CENTER")
+	chip.Text:SetPoint("CENTER")
+	chip.Text:SetText(LK("GUEST_CHIP", "Guest"))
+	chip.Text:SetTextColor(r, g, b, 1)
+	chip:SetWidth((chip.Text:GetStringWidth() or 0) + 12)
+	-- hover only: clicks still reach the row underneath
+	chip:EnableMouse(false)
+	if chip.SetMouseMotionEnabled then chip:SetMouseMotionEnabled(true) end
+	chip:SetScript("OnEnter", function(self)
+		local tip = self.player and Tooltip(self)
+		if not tip then return end
+		tip:SetText(W.SafeText(LK("GUEST_CHIP_TT", "Guest Pass: %s"):format(self.player)))
+		tip:AddLine(LK("GUEST_CHIP_TT_SUB", "No officer rights."), 1, 1, 1)
+		tip:Show()
+	end)
+	chip:SetScript("OnLeave", HideTooltip)
+	chip:Hide()
+	return chip
 end
 
 ------------------------------------------------
@@ -236,6 +277,10 @@ local function PaintAward()
 	f.Winner:SetShown(not bank)
 	f.Recipient:SetShown(bank)
 	f.Winner:SetText(ClassName(f.winner, f.class))
+	f.Guest.player = f.winner
+	f.Guest:ClearAllPoints()
+	f.Guest:SetPoint("LEFT", f.Winner, "LEFT", (f.Winner:GetStringWidth() or 0) + 6, 0)
+	f.Guest:SetShown(not bank and IsGuest(f.winner, LC.session, f.cdkpCtx))
 	DD:UIDropDownMenu_SetText(f.Recipient, W.SafeText(f.recipient or ""))
 	DD:UIDropDownMenu_SetText(f.Reason, ReasonLabel(f.reason))
 	f.Award:SetEnabled(Winner(f) ~= nil)
@@ -268,6 +313,7 @@ local function BuildAward()
 	to:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -52)
 	f.Winner = W.CreateText(content, "body", nil, "LEFT")
 	f.Winner:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -70)
+	f.Guest = GuestChip(content)
 	f.Recipient = DD:Create_UIDropDownMenu("CommDKP_LCAwardRecipient", content)
 	f.Recipient:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -66)
 	DD:UIDropDownMenu_SetWidth(f.Recipient, 220)
@@ -493,11 +539,21 @@ local function PaintRow(row, data, s, view)
 
 	row.Player:SetWidth(0)
 	row.Player:SetText(ClassName(name, data.cl))
-	local room = data.g == 1 and 116 or 156
+	local guest = IsGuest(name, s, view.ctx)                 -- one chip after the name: Guest wins over PUG
+	local room = guest and 108 or data.g == 1 and 116 or 156
 	local width = row.Player:GetStringWidth() or 0
 	if width <= 0 or width > room then width = room end
 	row.Player:SetWidth(width)
-	if data.g == 1 then
+	if guest then
+		row.GuestChip = row.GuestChip or GuestChip(row)
+		row.GuestChip.player = name
+		row.GuestChip:ClearAllPoints()
+		row.GuestChip:SetPoint("LEFT", row, "LEFT", COLUMNS[1][2] + width + 4, 0)
+		row.GuestChip:Show()
+	elseif row.GuestChip then
+		row.GuestChip:Hide()
+	end
+	if data.g == 1 and not guest then
 		row.Pug:ClearAllPoints()
 		row.Pug:SetPoint("LEFT", row, "LEFT", COLUMNS[1][2] + width + 4, 0)
 		PaintChip(row.Pug, LK("LC_PUG", "PUG"), HexRGB("9A8A70"))
@@ -643,7 +699,7 @@ local function PaintVoting(s)
 		W.RepaintWindowTeam(win)
 	end
 	local ctx = LC.CtxFor()
-	local counts, voters, mine = VoteData(s)
+	local counts, voters, mine = VoteData(s, ctx)
 	local list, passed, tied = Candidates(s, counts)
 	local equipLoc = InstantInfo(s.link)
 	local view = {

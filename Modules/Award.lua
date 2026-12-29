@@ -435,6 +435,54 @@ local function PaintAwardStrips(f, ctx)
 	PaintConfirmLine(f, ctx)
 end
 
+-- AD-91 §8: `Guest` chip (#8BDBD2) after the winner's name, for an active Guest Pass holder of a Guild award.
+local GUEST_ACCENT = { 0x8B / 255, 0xDB / 255, 0xD2 / 255, 1 }
+
+local function GuestChip(f)
+	local chip = f.GuestChip
+	if chip then return chip end
+	chip = CreateFrame("Frame", nil, f.player)
+	chip:SetSize(36, 14)
+	chip.cdkpNoTint = true
+	chip:SetFrameLevel(f.player:GetFrameLevel() + 2)
+	CommDKP:CreatePixelBorder(chip, GUEST_ACCENT)
+	chip.Text = chip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	chip.Text:SetPoint("CENTER", chip, "CENTER", 0, 0)
+	chip.Text:SetTextColor(GUEST_ACCENT[1], GUEST_ACCENT[2], GUEST_ACCENT[3], 1)
+	chip.Text:SetText(L["GUEST_CHIP"])
+	-- hover only: clicks still open the player list
+	chip:EnableMouse(false)
+	if chip.SetMouseMotionEnabled then chip:SetMouseMotionEnabled(true) end
+	chip:SetScript("OnEnter", function(self)
+		if not self.player then return end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(L["GUEST_CHIP_TT"]:format(self.player))
+		GameTooltip:AddLine(L["GUEST_CHIP_TT_SUB"], 1, 1, 1)
+		GameTooltip:Show()
+	end)
+	chip:SetScript("OnLeave", function(self)
+		if GameTooltip:GetOwner() == self then GameTooltip:Hide() end
+	end)
+	f.GuestChip = chip
+	return chip
+end
+
+local function PaintGuestWinner(f, player)
+	local Host = CommDKP.Guest and CommDKP.Guest.HostLive
+	if f.cdkpCtx and CommDKP.PRM:IsPRMContext(f.cdkpCtx) then Host = nil end   -- a team award has no guests
+	if not (Host and player and Host:Classify(player) == "guest") then
+		if f.GuestChip then f.GuestChip:Hide() end
+		return
+	end
+	local chip, text = GuestChip(f), f.player.Text
+	local x = text:GetStringWidth() or 0
+	local room = (text:GetWidth() or 0) - 36                                   -- a long name never pushes the chip out
+	chip.player = player
+	chip:ClearAllPoints()
+	chip:SetPoint("LEFT", text, "LEFT", (room > 0 and math.min(x, room) or x) + 4, 0)
+	chip:Show()
+end
+
 -- AD-42 §6.5: pill and tint follow the context captured when the window was filled; the band and the confirmation
 -- line sit above the content and grow the window only while shown.
 local function BindAwardContext(f, content)
@@ -827,6 +875,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 	else
 		DD:UIDropDownMenu_SetText(core.AwardConfirm.player, "")
 	end
+	PaintGuestWinner(core.AwardConfirm, player)
 
 	-- AD-12.6: flat list for small rosters, range submenus (with a correct checkmark) above FLAT_MAX.
 	local FLAT_MAX = 25
@@ -1033,6 +1082,7 @@ function CommDKP:AwardConfirm(player, cost, boss, zone, loot, reassign)
 			RefreshSpecWarn()
 		end
 		DD:UIDropDownMenu_SetText(core.AwardConfirm.player, arg2)
+		PaintGuestWinner(af, player)
 		if core.AwardConfirm.ReviseAward then core.AwardConfirm:ReviseAward("player", player) end
 		DD:CloseDropDownMenus()
 	end

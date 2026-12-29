@@ -772,6 +772,28 @@ local function CreateEmptyCard(f, holder, kind, glyph, title, caption)
 	return card
 end
 
+-- AD-91 §8: "Never" must be reversible before there is any team.
+function CB.PaintBlockedLink(holder)
+	local link = holder.Blocked
+	if not link then return end
+	local count = CommDKP.BlockedInviteCount and CommDKP:BlockedInviteCount() or 0
+	link:SetShown(count > 0)
+	if count == 0 then return end
+	link.Text:SetText((L["GUEST_BLOCKED_LINK"] or "Blocked invites (%d)"):format(count))
+	link:SetSize(TextWidth(link.Text) + 8, 18)
+end
+
+local function CreateBlockedLink(holder)
+	local link = CreateFrame("Button", nil, holder)
+	link:SetPoint("TOP", holder, "TOP", 0, -(180 + CARD_H + 14))
+	link.Text = W.CreateText(link, "caption", nil, "CENTER", "textMuted")
+	link.Text:SetPoint("CENTER")
+	link:SetScript("OnEnter", function(self) self.Text:SetTextColor(CommDKP.Theme:Color("gold")) end)
+	link:SetScript("OnLeave", function(self) self.Text:SetTextColor(CommDKP.Theme:Color("textMuted")) end)
+	link:SetScript("OnClick", function() if CommDKP.OpenBlockedInvites then CommDKP:OpenBlockedInvites() end end)
+	return link
+end
+
 function CB:BuildEmpty(f)
 	local holder = CreateFrame("Frame", nil, f)
 	f.EmptyState = holder
@@ -793,6 +815,11 @@ function CB:BuildEmpty(f)
 	local redeem = CreateEmptyCard(f, holder, "redeem", "banner", L["GUEST_REDEEM_CARD"] or "Redeem Guest Code",
 		L["GUEST_REDEEM_CARD_SUB"] or "Raid with a guild team.")
 	holder.Create, holder.Join, holder.Redeem = create, join, redeem
+	holder.Blocked = CreateBlockedLink(holder)
+	CB.PaintBlockedLink(holder)
+	if PRM.Toasts and PRM.Toasts.listeners then                  -- "tray" fires on Never and Unblock
+		PRM.Toasts.listeners[function(event) if event == "tray" then CB.PaintBlockedLink(holder) end end] = true
+	end
 	CB.LayoutCards(holder)
 	holder:SetShown(f.cdkpEmpty == true)
 end
@@ -1454,7 +1481,10 @@ function CB:Layout()
 		hasRows = #ListTeams() > 0 or #ListForeign() > 0 or #ListPending() > 0 })
 	bar.Caption:SetShown(empty)
 	if f.EmptyState then
-		if empty then CB.LayoutCards(f.EmptyState) end
+		if empty then
+			CB.LayoutCards(f.EmptyState)
+			CB.PaintBlockedLink(f.EmptyState)
+		end
 		f.EmptyState:SetShown(empty)
 	end
 

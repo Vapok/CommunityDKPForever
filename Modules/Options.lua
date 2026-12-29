@@ -219,6 +219,7 @@ function CommDKP:ApplyOptionsContext()
     if team and not was and ctCard.RefreshRaidPrefs then ctCard.RefreshRaidPrefs() end   -- tray / blocked list may have moved while hidden
   end
 
+  if tab4.BlockedCard then tab4.BlockedCard.RefreshBlocked() end   -- AD-91 §8: shown while no team is viewed
   if tab4.CalendarCard and tab4.CalendarCard.RefreshCalendar then tab4.CalendarCard.RefreshCalendar() end   -- AD-77 §4.3: shown in both modes
   tab4.cdkpRestack()
   if tab4.LayoutSaveFooter then tab4.LayoutSaveFooter() end   -- AD-47 §5.4: footer follows CanManage
@@ -376,6 +377,106 @@ local function BuildCalendarCard(card, body)
   card.RefreshCalendar()
 end
 
+-- AD-91 §8: the "Never" list has three homes: the Community Teams card, a small card while no team is viewed, and a
+-- dialog opened from the empty state (CommDKP:OpenBlockedInvites).
+local BLOCK_CARD_H = 36 + BLOCK_LIST_H + 16
+local BLOCK_DIALOG_W, BLOCK_DIALOG_H = 420, 200
+
+local function BlockedNames()
+  local entry, names = Entry(), {}
+  if entry and type(entry.never) == "table" then
+    for name, on in pairs(entry.never) do
+      if on and type(name) == "string" then names[#names + 1] = name end
+    end
+  end
+  table.sort(names)
+  return names
+end
+
+function CommDKP:BlockedInviteCount()
+  return #BlockedNames()
+end
+
+-- The caller places view.list; view.Refresh() repaints it and returns the number of names.
+local function BuildBlockedList(parent, width, height)
+  local view = { rows = {} }
+  local list = W.CreateScrollRegion(parent, { step = BLOCK_ROW_H, fades = false })
+  list:SetSize(width, height)
+  list.ScrollChild:SetSize(width, 1)
+  view.list = list
+  view.empty = W.CreateText(parent, "caption", L["PRMOPT_BLOCKED_NONE"] or "No blocked players.", "LEFT", "textMuted")
+  view.empty:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -4)
+
+  local function NewRow(i)
+    local row = CreateFrame("Frame", nil, list.ScrollChild)
+    row:SetSize(width, BLOCK_ROW_H)
+    row:SetPoint("TOPLEFT", list.ScrollChild, "TOPLEFT", 0, -(i - 1) * BLOCK_ROW_H)
+    row.Name = W.CreateText(row, "body", nil, "LEFT")
+    row.Name:SetPoint("LEFT", row, "LEFT", 0, 0)
+    row.Name:SetWidth(width - 80)
+    if row.Name.SetWordWrap then row.Name:SetWordWrap(false) end
+    row.Unblock = W.CreateButton(row, L["PRMOPT_UNBLOCK"] or "Unblock", function()
+      local Toasts = CommDKP.PRM and CommDKP.PRM.Toasts
+      if row.leader and Toasts and Toasts.Unblock then Toasts:Unblock(row.leader) end
+      view.Refresh()
+    end, { width = 68 })
+    row.Unblock:SetSize(68, 18)
+    row.Unblock:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+    view.rows[i] = row
+    return row
+  end
+
+  function view.Refresh()
+    local names, writable = BlockedNames(), Writable()
+    for i, name in ipairs(names) do
+      local row = view.rows[i] or NewRow(i)
+      row.leader = name
+      row.Name:SetText(W.StripEscapes(name))
+      row.Unblock:SetEnabled(writable)
+      row:Show()
+    end
+    for i = #names + 1, #view.rows do
+      view.rows[i].leader = nil
+      view.rows[i]:Hide()
+    end
+    view.empty:SetShown(#names == 0)
+    list.ScrollChild:SetHeight(math.max(1, #names * BLOCK_ROW_H))
+    list:EnableMouseWheel(#names * BLOCK_ROW_H > height)           -- a short list leaves the wheel to the pane
+    list:UpdateRail()
+    return #names
+  end
+  return view
+end
+
+-- "tray" fires on Never and Unblock.
+local function OnBlockedChanged(fn)
+  local Toasts = CommDKP.PRM and CommDKP.PRM.Toasts
+  if Toasts and Toasts.listeners then
+    Toasts.listeners[function(event) if event == "tray" then fn() end end] = true
+  end
+end
+
+local blockedDialog
+function CommDKP:OpenBlockedInvites()
+  local f = blockedDialog
+  if not f then
+    f = CommDKP:CreateForeverWindow("CommDKP_BlockedInvites", BLOCK_DIALOG_W, BLOCK_DIALOG_H,
+      L["GUEST_BLOCKED_TITLE"] or "Blocked invites", { style = "window", floater = false })
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    f:SetPoint("CENTER", UIParent, "CENTER", 0, 60)
+    f.Caption = W.CreateText(f, "label", L["PRMOPT_BLOCKED"] or "Blocked invites (Never for this player)", "LEFT", "gold")
+    f.Caption:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -38)
+    f.View = BuildBlockedList(f, BLOCK_DIALOG_W - 32, BLOCK_DIALOG_H - 72)
+    f.View.list:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -60)
+    OnBlockedChanged(function() if f:IsShown() then f.View.Refresh() end end)
+    blockedDialog = f
+  end
+  f.View.Refresh()
+  f:Show()
+  f:Raise()
+  return f
+end
+
 -- CDKP-036 (AD-42 §3.9, BR-36.8): raid prompt preferences and blocked leaders, for this character only.
 local function BuildRaidPrefs(card, body)
   local PRM = CommDKP.PRM
@@ -424,33 +525,9 @@ local function BuildRaidPrefs(card, body)
   card.MotdPrint = Check(9, -(RAID_SECTION_H + 28), L["PRMOPT_MOTDPRINT"] or "Print team MOTD to chat on login / update", "motdChatPrint",
     L["PRMOPT_MOTDPRINT_TT"] or "Prints your team's message of the day to chat when you log in and when it changes.")
 
-  local list = W.CreateScrollRegion(body, { step = BLOCK_ROW_H, fades = false })
-  list:SetSize(BLOCK_LIST_W, BLOCK_LIST_H)
-  list:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -80)
-  list.ScrollChild:SetSize(BLOCK_LIST_W, 1)
-  card.BlockedList = list
-  local empty = W.CreateText(body, "caption", L["PRMOPT_BLOCKED_NONE"] or "No blocked players.", "LEFT", "textMuted")
-  empty:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -4)
-  card.BlockedEmpty = empty
-  card.BlockedRows = {}
-
-  local function NewRow(i)
-    local row = CreateFrame("Frame", nil, list.ScrollChild)
-    row:SetSize(BLOCK_LIST_W, BLOCK_ROW_H)
-    row:SetPoint("TOPLEFT", list.ScrollChild, "TOPLEFT", 0, -(i - 1) * BLOCK_ROW_H)
-    row.Name = W.CreateText(row, "body", nil, "LEFT")
-    row.Name:SetPoint("LEFT", row, "LEFT", 0, 0)
-    row.Name:SetWidth(BLOCK_LIST_W - 80)
-    if row.Name.SetWordWrap then row.Name:SetWordWrap(false) end
-    row.Unblock = W.CreateButton(row, L["PRMOPT_UNBLOCK"] or "Unblock", function()
-      if row.leader and PRM.Toasts and PRM.Toasts.Unblock then PRM.Toasts:Unblock(row.leader) end
-      Refresh()
-    end, { width = 68 })
-    row.Unblock:SetSize(68, 18)
-    row.Unblock:SetPoint("RIGHT", row, "RIGHT", -2, 0)
-    card.BlockedRows[i] = row
-    return row
-  end
+  local blocked = BuildBlockedList(body, BLOCK_LIST_W, BLOCK_LIST_H)
+  blocked.list:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -80)
+  card.BlockedList, card.BlockedEmpty, card.BlockedRows = blocked.list, blocked.empty, blocked.rows
 
   local function SetUsable(cb, on)
     cb:SetEnabled(on)
@@ -469,28 +546,7 @@ local function BuildRaidPrefs(card, body)
     card.MotdPrint:SetChecked(Pref("motdChatPrint", true))
     SetUsable(card.MotdPrint, writable)
 
-    local entry, names = Entry(), {}
-    if entry and type(entry.never) == "table" then
-      for name, on in pairs(entry.never) do
-        if on and type(name) == "string" then names[#names + 1] = name end
-      end
-    end
-    table.sort(names)
-    for i, name in ipairs(names) do
-      local row = card.BlockedRows[i] or NewRow(i)
-      row.leader = name
-      row.Name:SetText(W.StripEscapes(name))
-      row.Unblock:SetEnabled(writable)
-      row:Show()
-    end
-    for i = #names + 1, #card.BlockedRows do
-      card.BlockedRows[i].leader = nil
-      card.BlockedRows[i]:Hide()
-    end
-    empty:SetShown(#names == 0)
-    list.ScrollChild:SetHeight(math.max(1, #names * BLOCK_ROW_H))
-    list:EnableMouseWheel(#names * BLOCK_ROW_H > BLOCK_LIST_H)     -- a short list leaves the wheel to the pane
-    list:UpdateRail()
+    blocked.Refresh()
   end
 
   body:HookScript("OnShow", function() Refresh() end)
@@ -1695,6 +1751,24 @@ function CommDKP:Options()
     tab4.CalendarCard = calCard
     calCard:SetNote(L["PRMOPT_SCOPE"] or "This character")
     BuildCalendarCard(calCard, calBody)
+    Restack()
+  end
+  if Theme and not tab4.BlockedCard then          -- AD-91 §8: the only way back while no team is viewed
+    local card, body = NextCard("blocked", L["PRMOPT_BLOCKED"] or "Blocked invites (Never for this player)", BLOCK_CARD_H)
+    tab4.BlockedCard = card
+    card:SetNote(L["PRMOPT_SCOPE"] or "This character")
+    local view = BuildBlockedList(body, BLOCK_LIST_W, BLOCK_LIST_H)
+    view.list:SetPoint("TOPLEFT", body, "TOPLEFT", 9, -8)
+    card.View = view
+    card.RefreshBlocked = function()
+      local was = card:IsShown() and true or false
+      local on = view.Refresh() > 0 and not SD.IsTeamView()
+      card:SetShown(on)
+      if was ~= on then Restack() end
+    end
+    body:HookScript("OnShow", function() view.Refresh() end)
+    OnBlockedChanged(card.RefreshBlocked)
+    card.RefreshBlocked()
     Restack()
   end
   if Theme and not tab4.CommunityTeamsCard then

@@ -62,13 +62,41 @@ local function LootDropCount()
 	return (W and W.CountActive and W:CountActive()) or 0
 end
 
+-- AD-91 §7.5: a Guest Team is viewed
+local function ViewingGuest()
+	local PRM = CommDKP.PRM
+	local ctx = PRM and PRM.IsForeign and PRM:GetActiveContext()
+	return (ctx and ctx.mode == "PRM" and PRM.IsForeign(ctx.teamId)) and true or false
+end
+
+-- AD-91 §7.5: a Pass holder's live drops are filed under the auction's team, which need not be the viewed one, so
+-- every bucket counts. 0 for everyone else, who keeps the ACTIVE context rule (R-49-4).
+local function GuestDropCount()
+	local S = CommDKP.Guest and CommDKP.Guest.Store
+	local s = CommDKP.LootDrop and CommDKP.LootDrop.session
+	if not (S and s and #S:ListHeld() > 0) then return 0 end
+	return #s.sections
+end
+
+-- The bucket of the newest section (ShowPassive's default).
+local function OpenNewestDrop()
+	local W = CommDKP.LootDrop.Window
+	W:ShowPassive()
+	W:Refresh()
+	if CommDKPLootWindow then CommDKP:FocusWindow(CommDKPLootWindow) end
+end
+
 function CommDKP:BuildMinimapMenuModel()
-	local canModes = CommDKP:CanManage("settings.edit") == true
+	local guest = ViewingGuest()
+	local canModes = not guest and CommDKP:CanManage("settings.edit") == true
+	local modesTip = guest and Loc("GUEST_OFFICERS_ONLY", "Officers only")
+		or Loc("LOOTRULES_OFFICERS_ONLY", "Officers manage looting rules")
 	local nLoot = LootDropCount()
+	if nLoot == 0 then nLoot = GuestDropCount() end
 	local m = {
 		{ id = "open" },
 		{ id = "options" },
-		{ id = "modes", disabled = not canModes, tip = (not canModes) and Loc("LOOTRULES_OFFICERS_ONLY", "Officers manage looting rules") or nil },
+		{ id = "modes", disabled = not canModes, tip = (not canModes) and modesTip or nil },
 		{ id = "lootdrops", disabled = nLoot == 0, tip = (nLoot == 0) and Loc("MENU_LOOTDROPS_NONE", "No loot drops yet") or nil },
 	}
 	local BR = CommDKP.BidRouter                  -- AD-87 §5: reopen rows; routing stays in BidRouter
@@ -87,12 +115,14 @@ function CommDKP:RunMinimapMenuAction(id, anchor)
 	elseif id == "options" then
 		CommDKP:OpenOptionsTab()
 	elseif id == "modes" then
-		if CommDKP:CanManage("settings.edit") ~= true then return end   -- defence in depth; the row is disabled anyway
+		if ViewingGuest() or CommDKP:CanManage("settings.edit") ~= true then return end   -- the row is disabled anyway
 		CommDKP.LootStrip.OpenModes()
 	elseif id == "lootdrops" then
 		local LD = CommDKP.LootDrop
 		local W = LD and LD.Window
-		if not (W and W.OpenActive and W:OpenActive()) then          -- defence in depth: the row is disabled when empty
+		if W and LootDropCount() == 0 and GuestDropCount() > 0 then
+			OpenNewestDrop()
+		elseif not (W and W.OpenActive and W:OpenActive()) then      -- defence in depth: the row is disabled when empty
 			CommDKP:Print(Loc("LOOTDROPS_EMPTY", "No loot drops recorded yet."))
 		end
 	elseif id == "invites" then

@@ -90,6 +90,7 @@ Modules/Guest/Live.lua
 Modules/Guest/HostLive.lua
 Modules/Guest/Labels.lua
 Modules/Guest/OfficerUI.lua
+Modules/Guest/OfficerDialogs.lua
 Modules/GuildTeamOverview.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua

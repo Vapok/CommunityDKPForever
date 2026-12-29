@@ -119,15 +119,20 @@ local function Table(v)
 	if type(v) == "table" then return v end
 end
 
-local function Officers(v)                                    -- 1 to 3 full names
-	if type(v) ~= "table" or #v < 1 or #v > 3 then return nil end
-	local out = {}
-	for i = 1, #v do
-		out[i] = Name(v[i])
-		if not out[i] then return nil end
+local function NameList(max)                                 -- 1 to max full names
+	return function(v)
+		if type(v) ~= "table" or #v < 1 or #v > max then return nil end
+		local out = {}
+		for i = 1, #v do
+			out[i] = Name(v[i])
+			if not out[i] then return nil end
+		end
+		return out
 	end
-	return out
 end
+
+local Officers = NameList(3)                                  -- INV / GRANT
+local Vouched = NameList(10)                                  -- REQA "wait" (AD-91 §13, 91-17a)
 
 local function SectionId(v)
 	v = Text(12)(v)
@@ -185,7 +190,7 @@ end
 local KINDS = {
 	REQ = { req = { tok = Token, r = Text(MAX_SHORT), rt = Stamp }, opt = { cl = Class, gn = Label } },
 	REQA = { req = { r = Text(MAX_SHORT), st = OneOf("wait", "dec", "member", "bad") },
-		opt = { team = Label, guild = Label, gh = GuildHashText, t = Idx } },
+		opt = { team = Label, guild = Label, gh = GuildHashText, t = Idx, off = Vouched } },
 	WDR = { req = { tok = Token, r = Text(MAX_SHORT), rt = Stamp } },
 	INV = { req = { g = Stamp, team = Label, guild = Label, off = Officers } },
 	INVA = { req = { g = Stamp, st = OneOf("ok", "member", "have") } },

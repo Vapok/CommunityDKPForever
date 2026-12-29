@@ -3,6 +3,7 @@
 	retry at login for 7 days, self-delete and retire on joining the guild. Handles REQA, INV, GRANT, CLOSED, BYEA.
 	Saved: chars[me].req[key] (a code request under its token, or an accepted invite under "i:<gh>:<t>"),
 	.bye[gid] and .note. Offers not yet accepted are session only. Loads after Guest.Pull.
+	A code request's .vouch is the officer list a named officer sent with "wait" (§13, 91-17a).
 --]]
 
 local _, core = ...
@@ -56,6 +57,12 @@ local function Index(list, name)
 		if n:lower() == lower then return i end
 	end
 	return nil
+end
+
+-- A code request only: an officer the named officers vouched for, answering for that same guild and team.
+local function Vouched(e, env, sender)
+	if e.g or type(e.vouch) ~= "table" then return false end
+	return env.gh ~= "" and e.gh == env.gh and e.t == env.t and Index(e.vouch, sender) ~= nil
 end
 
 local function Pinned(pin, name)
@@ -208,14 +215,23 @@ local function Ask(key)
 	if not e or walks[key] or not Ready() then return end
 	exhausted[key] = nil
 	local invite = e.g ~= nil
-	Walk(key, e.off, function(name)
+	local names = e.off
+	if not invite and type(e.vouch) == "table" then
+		names = {}
+		for _, list in ipairs({ e.off, e.vouch }) do
+			for _, n in ipairs(list) do
+				if not Index(names, n) then names[#names + 1] = n end
+			end
+		end
+	end
+	Walk(key, names, function(name)
 		if invite then
 			return (Wire:Send(name, "ACC", { g = e.g, cl = select(2, UnitClass("player")) }, { gh = e.gh, idx = e.t }))
 		end
 		local guild = IsInGuild() and GetGuildInfo("player") or nil
 		return (Wire:Send(name, "REQ", { tok = key, r = e.r, rt = e.at, cl = select(2, UnitClass("player")), gn = guild }))
 	end, function(name, i, n)
-		SetState(key, "asking", { name = name, prev = e.off[i - 1], i = i, n = n })
+		SetState(key, "asking", { name = name, prev = names[i - 1], i = i, n = n })
 	end, function()
 		exhausted[key] = GetTime()
 		-- an officer who already answered "wait" still has the request
@@ -409,7 +425,8 @@ local function OnREQA(env, sender)
 	Contact(sender)
 	local d, c = env.d, Char()
 	for key, e in pairs(c and type(c.req) == "table" and c.req or {}) do
-		if e.r == d.r and not e.g and Index(e.off, sender) then
+		local named = not e.g and Index(e.off, sender) ~= nil
+		if e.r == d.r and (named or Vouched(e, env, sender)) then
 			if Store.readOnly then return end
 			walks[key], exhausted[key] = nil, nil
 			local held
@@ -422,7 +439,9 @@ local function OnREQA(env, sender)
 				Forget(key)
 				SetState(key, "have", more)
 			elseif d.st == "wait" then
-				e.st, e.by, e.team, e.guild, e.gh, e.t = "wait", sender, d.team, d.guild, d.gh or env.gh, d.t or env.t
+				e.st, e.by, e.team, e.guild = "wait", sender, d.team, d.guild
+				-- only a named officer binds the guild and team, or replaces the vouch list
+				if named then e.gh, e.t, e.vouch = d.gh or env.gh, d.t or env.t, d.off end
 				SetState(key, "wait", more)
 			elseif d.st == "dec" then
 				Forget(key)
@@ -466,7 +485,8 @@ local function OnINV(env, sender)
 	Emit("offer", key, offers[key])
 end
 
--- Consent for a GRANT: an accepted invite or a code request that names the sender. Returns the pins, or nil.
+-- Consent for a GRANT: an accepted invite or a code request that names the sender, or a code request with the
+-- sender on its vouch list. Returns the pins, or nil.
 local function Consent(env, sender)
 	local c, pin, keys = Char(), {}, {}
 	for key, e in pairs(c and type(c.req) == "table" and c.req or {}) do
@@ -476,7 +496,7 @@ local function Consent(env, sender)
 			ok = same and env.d.g >= e.g and Index(e.off, sender) ~= nil
 			if ok then pin[#pin + 1] = e.by end
 		else
-			ok = (same or e.gh == nil) and Index(e.off, sender) ~= nil
+			ok = ((same or e.gh == nil) and Index(e.off, sender) ~= nil) or Vouched(e, env, sender)
 			if ok then
 				for _, n in ipairs(e.off) do pin[#pin + 1] = n end
 			end

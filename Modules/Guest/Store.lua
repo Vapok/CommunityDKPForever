@@ -295,3 +295,7 @@ end
 PRM.TeamProviderActivate = function(gid, charKey)
 	Store:SetActive(gid, charKey)
 end
+
+PRM.TeamProviderList = function()
+	return Store:ListHeld()
+end

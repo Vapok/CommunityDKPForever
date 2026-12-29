@@ -524,6 +524,18 @@ local function OnGRANT(env, sender)
 		for _, key in ipairs(keys or {}) do Forget(key) end
 		return
 	end
+	-- a newer grant re-sent by an officer already trusted (my HI carried an older one): no request left, no notice
+	if not pin and held and d.g > held.g and Pinned(held.pin, sender) then
+		local names = {}
+		for n in pairs(held.pin) do names[#names + 1] = n end
+		local ok, why = Store:Grant({ gk = gk, idx = env.t, name = d.team, guild = d.guild, g = d.g, by = sender, pin = names })
+		if ok then
+			Wire:Send(sender, "GOK", { g = d.g }, ctx)
+		else
+			PRM:Trace("guest: GRANT refused (%s)", why)
+		end
+		return
+	end
 	if not pin then
 		PRM:Trace("guest: GRANT without a request ignored")
 		return

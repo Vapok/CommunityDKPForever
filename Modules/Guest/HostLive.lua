@@ -1,7 +1,7 @@
 --[[
 	Guild Guest Pass, live raid bridge around the Master Looter (AD-91 §7.6, §7.7, CDKP-091 chunk 91-26):
-	HostLive:Classify for the bidder entry points, the in-raid DLT balance updates (officer sends, guest applies)
-	and the once-per-raid capability lines in both directions. Capability is whether the other side answers the
+	HostLive:Classify for the bidder entry points, the NAC refusal of an ended Guest Pass, the in-raid DLT balance
+	updates (officer sends, guest applies) and the once-per-raid capability lines in both directions. Capability is whether the other side answers the
 	CDKPF-Guest protocol, never a build number. Everything here is session state; the lines are advice only.
 	Loads after Guest.Live. Loot Drops loads later, so it is hooked at login.
 --]]
@@ -33,6 +33,7 @@ local said = {}                    -- [line key] = printed this raid
 local hosting = false              -- this officer opened an auction or loot window this raid
 local base, ticker                 -- DLT: rows already seen, and the 1 s ticker
 local seenSeq, dirty, seq = nil, false, 0
+local auctionItem = 0              -- officer: item id of the last BidInfo, for NAC
 
 local function InGroup(name)
 	return name ~= nil and IsInGroup and IsInGroup() and CommDKP:IsPlayerInGroup(name) == true
@@ -243,6 +244,30 @@ local function OnDLT(env, sender)
 end
 
 ------------------------------------------------
+-- §7.6 refusal
+------------------------------------------------
+-- True when NAC was sent. Only a guest heard on CDKPF-Guest this raid can read it; false = the caller whispers.
+function Host:NotifyRefused(name, why)
+	if type(name) ~= "string" or (issecretvalue and issecretvalue(name)) then return false end
+	local full = PRM.Store.CanonicalName(name)
+	if not (full and contact[full:lower()] and Officer()) then return false end
+	local ctx = { gk = GS.Journal:Key(), idx = CurrentIdx() }
+	return (Wire:Send(full, "NAC", { i = auctionItem, why = why }, ctx)) == true
+end
+
+-- A chat line only: removing a Guest Team is REV's job.
+local function OnNAC(env, sender)
+	if env.d.why ~= "ended" then return end
+	for _, gid in ipairs(Store:ListHeld()) do
+		local pass, rec = Store:Char().pass[gid], Store:GetTeam(gid)
+		if rec.idx == env.t and env.gh == Wire.GuildHash(rec.gk) and Pinned(pass, sender) then
+			CommDKP:Print(L["GUEST_REFUSED_ENDED"]:format(rec.meta.name, rec.guild))
+			return
+		end
+	end
+end
+
+------------------------------------------------
 -- §7.7 capability, guest to Master Looter
 ------------------------------------------------
 local function MasterLooter()
@@ -287,6 +312,11 @@ end
 function Wire:Send(target, k, d, ctx)
 	local ok, why = send(self, target, k, d, ctx)
 	if ok and k == "HI" then Probe(target, d, ctx) end
+	if ok and k == "REV" then
+		-- the guest may have wiped its pin and would ignore a NAC: whisper until it says HI again
+		local full = PRM.Store.CanonicalName(target)
+		if full then contact[full:lower()] = nil end
+	end
 	return ok, why
 end
 
@@ -386,6 +416,7 @@ local sendData = CommDKP.Sync.SendData
 function CommDKP.Sync:SendData(prefix, data, ...)
 	if prefix == "CommDKPCommand" and type(data) == "string" and data:sub(1, 8) == "BidInfo#"
 		and not PRM:IsPRMContext(PRM:GetExecContext()) then
+		auctionItem = tonumber(data:match("|Hitem:(%d+)")) or 0
 		local ok, err = pcall(opened)
 		if not ok then geterrorhandler()(err) end
 	end
@@ -418,6 +449,7 @@ function Host:Reset()
 end
 
 Wire:On("DLT", OnDLT)
+Wire:On("NAC", OnNAC)
 Pass:Subscribe(function() arm() end)
 
 if CreateFrame and not Host.frame then

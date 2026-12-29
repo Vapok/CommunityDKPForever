@@ -1,8 +1,9 @@
 --[[
 	PRM framed WHISPER transport (CDKP-065, AD-70 §3). Splits encoded pages into single addon messages of at most
 	255 bytes, with acks and missing-piece retry, so a reordered or cut transfer cannot corrupt a page.
-	Sends only through Wire:SendFrame (CommGate-wrapped, BR-PR19), only by WHISPER, only on the PRM
-	SYNC and CTL prefixes. Loads right after Wire.lua; Shell and CommDKP.Sync are referenced at call time.
+	Sends only through Wire:SendFrame (CommGate-wrapped, BR-PR19), only by WHISPER, on the PRM
+	SYNC and CTL prefixes. Other addon prefixes join with Frames.RegisterChannel (AD-91 §5.1) and bring their own
+	send, decode and deliver. Loads right after Wire.lua; Shell and CommDKP.Sync are referenced at call time.
 
 	Frames (ASCII, base36 digits [0-9a-z]):
 	  data  ~1 XXX PP i n payload       XXX stream id, PP page (0-based), piece i of n
@@ -62,6 +63,7 @@ local rx = {}                                 -- [key] = receive stream
 local tombs = {}                              -- [key] = { expires, total } ; total nil: failed stream, never answered
 local expected = {}                           -- [lower(name) .. "\0" .. prefix] = { expires, onProgress, onDone }
 local caps = {}                               -- [lower(canonical)] = version
+local channels = {}                           -- [prefix] = registered channel; never a PRM prefix
 local serial = math.random(0, MAX_ID)
 Frames.tx, Frames.rx = tx, rx
 
@@ -83,7 +85,45 @@ local function Canonical(name)
 end
 
 local function ValidPrefix(prefix)
-	return prefix == Wire.PREFIXES.SYNC or prefix == Wire.PREFIXES.CTL
+	return prefix == Wire.PREFIXES.SYNC or prefix == Wire.PREFIXES.CTL or channels[prefix] ~= nil
+end
+
+local function ReadOnly(prefix)
+	local ch = channels[prefix]
+	if ch then return ch.readOnly ~= nil and ch.readOnly() == true end
+	return PRM.Store.readOnly
+end
+
+local function MaxPage(prefix)
+	local ch = channels[prefix]
+	return ch and ch.maxPage or Wire.MAX_PAGE
+end
+
+------------------------------------------------
+-- AD-91 §5.1: additional channels
+------------------------------------------------
+--[[
+	opts = { send = fn(prefix, target, text, prio), decode = fn(text) -> env|nil, deliver = fn(env, sender),
+	         readOnly = fn() -> bool, maxTx = 2, maxRx = 2, maxPage = 2400, needExpect = fn(sender) -> bool }
+	send gets one raw frame and must go out by WHISPER through the CommGate-wrapped sender. The owner of the
+	prefix passes inbound WHISPER messages that start with "~" to Frames:OnRaw.
+	needExpect true (also when omitted): every inbound stream needs Frames:Expect. false: a sender may also push one
+	unannounced single-page stream. The kind is inside the page, so it cannot be asked about here.
+	A channel has its own stream pools and grants no PRM framed capability. false: refused.
+--]]
+function Frames.RegisterChannel(prefix, opts)
+	if type(prefix) ~= "string" or prefix == "" or type(opts) ~= "table" then return false end
+	for _, reserved in pairs(Wire.PREFIXES) do
+		if prefix == reserved then return false end
+	end
+	if type(opts.send) ~= "function" or type(opts.decode) ~= "function" or type(opts.deliver) ~= "function" then
+		return false
+	end
+	local maxPage = min(opts.maxPage or Wire.MAX_PAGE, Frames.MAX_PIECES * Frames.PAYLOAD)
+	channels[prefix] = { send = opts.send, decode = opts.decode, deliver = opts.deliver, readOnly = opts.readOnly,
+		needExpect = opts.needExpect, maxTx = opts.maxTx or 2, maxRx = opts.maxRx or 2,
+		maxPage = maxPage, maxPieces = ceil(maxPage / Frames.PAYLOAD) }
+	return true
 end
 
 ------------------------------------------------
@@ -168,7 +208,12 @@ end
 
 local function Emit(prefix, target, text, prio)
 	stats.sent = stats.sent + 1
-	Wire:SendFrame(prefix, target, text, prio)
+	local ch = channels[prefix]
+	if ch then
+		Call(ch.send, prefix, target, text, prio)
+	else
+		Wire:SendFrame(prefix, target, text, prio)
+	end
 end
 
 local function Disarm(s)
@@ -252,7 +297,7 @@ local function SendNext(s)
 			SendFin(s)
 			return true
 		end
-		if type(text) ~= "string" or #text == 0 or #text > Wire.MAX_PAGE then
+		if type(text) ~= "string" or #text == 0 or #text > MaxPage(s.prefix) then
 			PRM:Trace("frames: bad page from the producer")
 			Finish(s, false, "abort")
 			return false
@@ -270,7 +315,7 @@ end
 
 Step = function(s)
 	if s.closed then return end
-	if PRM.Store.readOnly then return Finish(s, false, "abort") end
+	if ReadOnly(s.prefix) then return Finish(s, false, "abort") end
 	if CommDKP:IsMessagingRestricted() then
 		s.lastEvent = GetTime()                              -- a lockdown is not a missing ack
 		return Arm(s, Frames.HOLD)
@@ -338,12 +383,16 @@ end
 
 -- producer(stream) -> text|nil[, "abort"]. opts = { prio, onDone = function(ok, why) }.
 function Frames:Open(prefix, target, producer, opts)
-	if PRM.Store.readOnly then return nil, "readonly" end
+	if ReadOnly(prefix) then return nil, "readonly" end
 	if not ValidPrefix(prefix) then return nil, "bad_prefix" end
 	local name = Canonical(target)
 	if not name then return nil, "not_full_name" end
 	if not (CommDKP.IsCommGateInstalled and CommDKP:IsCommGateInstalled()) then return nil, "no_gate" end   -- BR-PR19
-	if #tx >= Frames.MAX_TX then return nil, "busy" end
+	local ch, open = channels[prefix], 0
+	for _, t in ipairs(tx) do
+		if (ch and t.prefix == prefix) or (not ch and not channels[t.prefix]) then open = open + 1 end
+	end
+	if open >= (ch and ch.maxTx or Frames.MAX_TX) then return nil, "busy" end
 	opts = opts or {}
 	serial = (serial + 1) % (MAX_ID + 1)
 	local s = { id = serial, prefix = prefix, target = name, producer = producer, prio = opts.prio or "BULK",
@@ -355,7 +404,7 @@ end
 
 -- One-page stream, for control kinds larger than one message.
 function Frames:SendOne(prefix, target, text, prio)
-	if type(text) ~= "string" or #text == 0 or #text > Wire.MAX_PAGE then return false, "too_large" end
+	if type(text) ~= "string" or #text == 0 or #text > MaxPage(prefix) then return false, "too_large" end
 	local pending = text
 	local s, why = self:Open(prefix, target, function()
 		local page = pending
@@ -400,7 +449,7 @@ local function Expected(from, prefix)
 end
 
 local function SendAck(s, nn, hh, entries)
-	if CommDKP:IsMessagingRestricted() or PRM.Store.readOnly then return false end
+	if CommDKP:IsMessagingRestricted() or ReadOnly(s.prefix) then return false end
 	stats.acks = stats.acks + 1
 	Emit(s.prefix, s.from, Frames.EncodeAck(s.id, nn, hh, entries), "ALERT")
 	return true
@@ -465,11 +514,20 @@ end
 -- The one page that is next in order. false: it did not decode.
 local function Deliver(s, page)
 	local text = table.concat(page, "", 1, page.n)
-	local env = Wire:Decode(text)
+	local ch, env = channels[s.prefix], nil
+	if ch then
+		if #text <= ch.maxPage then Call(function() env = ch.decode(text) end) end
+	else
+		env = Wire:Decode(text)
+	end
 	if not env then return false end
 	s.pages[s.nn] = nil
 	s.nn = s.nn + 1                                          -- before the handler: it may re-enter
 	stats.delivered = stats.delivered + 1
+	if ch then
+		Call(ch.deliver, env, s.sender)
+		return true
+	end
 	Frames:NoteCap(s.from, Frames.VERSION)
 	if s.prefix == Wire.PREFIXES.CTL and not Frames.CTL_KINDS[env.k] then
 		PRM:Trace("frames: framed control kind refused")
@@ -512,20 +570,51 @@ local function Advance(s)
 	if e then Call(e.onDone, s.from, true) end
 end
 
-local function NewStream(key, prefix, from, sender, id)
-	local count, ctl, oldest = 0, 0, nil
-	local lower = from:lower()
+-- Room in a registered channel's own pool. An unannounced stream never evicts an expected one.
+local function ChannelRoom(ch, prefix, lower, wanted)
+	local count, oldest, loose = 0, nil, nil
 	for _, s in pairs(rx) do
-		count = count + 1
-		if s.prefix == Wire.PREFIXES.CTL then
-			ctl = ctl + 1
-			if prefix == s.prefix and s.from:lower() == lower then return nil end   -- one per sender
+		if s.prefix == prefix then
+			count = count + 1
+			if not oldest or s.lastAt < oldest.lastAt then oldest = s end
+			if not s.wanted then
+				if not wanted and s.from:lower() == lower then return false end   -- one per sender
+				if not loose or s.lastAt < loose.lastAt then loose = s end
+			end
 		end
-		if not oldest or s.lastAt < oldest.lastAt then oldest = s end
 	end
-	if prefix == Wire.PREFIXES.CTL and ctl >= Frames.MAX_RX_CTL then return nil end
+	if count < ch.maxRx then return true end
+	local victim = loose or (wanted and oldest)
+	if not victim then return false end
+	Drop(victim)
+	return true
+end
+
+local function PrmRoom(prefix, lower)
+	local count, ctl, oldest = 0, 0, nil
+	for _, s in pairs(rx) do
+		if not channels[s.prefix] then
+			count = count + 1
+			if s.prefix == Wire.PREFIXES.CTL then
+				ctl = ctl + 1
+				if prefix == s.prefix and s.from:lower() == lower then return false end   -- one per sender
+			end
+			if not oldest or s.lastAt < oldest.lastAt then oldest = s end
+		end
+	end
+	if prefix == Wire.PREFIXES.CTL and ctl >= Frames.MAX_RX_CTL then return false end
 	if count >= Frames.MAX_RX then Drop(oldest) end
-	local s = { key = key, prefix = prefix, from = from, sender = sender, id = id,
+	return true
+end
+
+local function NewStream(key, prefix, from, sender, id, wanted)
+	local ch, lower = channels[prefix], from:lower()
+	if ch then
+		if not ChannelRoom(ch, prefix, lower, wanted) then return nil end
+	elseif not PrmRoom(prefix, lower) then
+		return nil
+	end
+	local s = { key = key, prefix = prefix, from = from, sender = sender, id = id, wanted = wanted,
 		nn = 0, pages = {}, failed = {}, since = 0, lastAt = GetTime() }
 	rx[key] = s
 	return s
@@ -546,13 +635,22 @@ local function OnStreamFrame(prefix, f, from, sender)
 	end
 
 	local expect
-	if prefix == Wire.PREFIXES.SYNC then
+	local ch = channels[prefix]
+	local onePage = (f.kind == "data" and f.page == 0) or (f.kind == "fin" and f.page == 1)
+	if ch then
+		expect = Expected(from, prefix)
+		if (f.kind == "data" and f.n > ch.maxPieces)
+			or (not expect and (not onePage or not ch.needExpect or ch.needExpect(from) ~= false)) then
+			stats.dropped = stats.dropped + 1
+			return
+		end
+	elseif prefix == Wire.PREFIXES.SYNC then
 		expect = Expected(from, prefix)
 		if not expect then
 			stats.dropped = stats.dropped + 1
 			return
 		end
-	elseif (f.kind == "data" and f.page ~= 0) or (f.kind == "fin" and f.page ~= 1) then
+	elseif not onePage then
 		stats.dropped = stats.dropped + 1
 		return
 	end
@@ -567,13 +665,14 @@ local function OnStreamFrame(prefix, f, from, sender)
 		end
 	end
 	if not s then
-		s = NewStream(key, prefix, from, sender, f.id)
+		s = NewStream(key, prefix, from, sender, f.id, expect ~= nil)
 		if not s then
 			stats.dropped = stats.dropped + 1
 			return
 		end
 	end
 	s.lastAt = now
+	s.wanted = s.wanted or expect ~= nil
 	s.since = s.since + 1                                    -- duplicates count: a probe must be answered
 
 	local fresh = false
@@ -607,7 +706,7 @@ function Frames:OnRaw(prefix, msg, sender)
 	local f = Frames.Parse(msg)
 	if not f then return false end
 	local from = Canonical(sender)
-	if not from or CommDKP:IsSelf(from) or not ValidPrefix(prefix) or PRM.Store.readOnly or f.kind == "bad" then
+	if not from or CommDKP:IsSelf(from) or not ValidPrefix(prefix) or ReadOnly(prefix) or f.kind == "bad" then
 		stats.dropped = stats.dropped + 1
 		return true
 	end

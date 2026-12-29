@@ -83,6 +83,7 @@ Modules/Guest/Store.lua
 Modules/Guest/Wire.lua
 Modules/Guest/Snap.lua
 Modules/Guest/Serve.lua
+Modules/Guest/Pull.lua
 Modules/GuildTeamOverview.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua

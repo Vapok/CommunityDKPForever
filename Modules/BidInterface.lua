@@ -579,6 +579,7 @@ function CommDKP_BidInterface_Update()
             if not r and type(entry.player) == "string" and not ForeignCtx(ctx) then QueueProfile(entry.player) end   -- AD-63 §4.2: never created here
             local c = (r and CommDKP:GetCColors(r.class)) or GREY
             local playerDKP = r and r.dkp or 0
+            local noBalance = not r and ForeignCtx(ctx) ~= nil   -- AD-91 UX §5.2: a guest's copy with no roster row yet
             rank = m and m.rank or ""
             row:Show()
             if row.cdkpMsOsLayout ~= msos then ApplyRowLayout(row, msos) end
@@ -615,7 +616,7 @@ function CommDKP_BidInterface_Update()
                 end
                 row.BracketRule:SetShown(show and true or false)
               else
-                row.Strings[3]:SetText(minRoll.."-"..maxRoll)
+                row.Strings[3]:SetText(noBalance and "\226\128\147" or (minRoll.."-"..maxRoll))
                 row.Strings[3]:SetTextColor(1, 1, 1, 1)
                 row.BracketRule:Hide()
               end
@@ -628,7 +629,7 @@ function CommDKP_BidInterface_Update()
               end
             elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
               row.Strings[2]:SetText(entry.bid)
-              row.Strings[3]:SetText(CommDKP_round(playerDKP, core.DB.modes.rounding))
+              row.Strings[3]:SetText(noBalance and "\226\128\147" or CommDKP_round(playerDKP, core.DB.modes.rounding))
             elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
               row.Strings[3]:SetText(CommDKP_round(entry.dkp, core.DB.modes.rounding))
             end

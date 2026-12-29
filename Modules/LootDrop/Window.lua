@@ -111,6 +111,21 @@ local function IsLC(sec)
 	return ok and lc == true
 end
 
+-- The modes and the MS/OS toggle of whichever context this runs in.
+local function ReadModes()
+	local ST = CommDKP.SpecTier
+	return core.DB and core.DB.modes, ST ~= nil and ST.Enabled(core.DB and core.DB.modes)
+end
+
+-- AD-91 §7.5 / UX §5.1: like IsLC, the modes that drive a row's +1 chip, spec chip and cost text.
+local function SecModes(sec)
+	local ctx = ForeignCtx(sec)
+	if not ctx then return ReadModes() end
+	local ok, modes, msos = LD.Ctx.In(ctx, ReadModes)
+	if not ok then return nil, false end
+	return modes, msos
+end
+
 -- R-48.9 c.5: officer rights are per section (the section's attached context), fail closed on an unusable team.
 local function SecOfficer(sec)
 	if sec and sec.retired then return false end                -- R-48.10.5: read-only history, never any officer button
@@ -534,17 +549,17 @@ end
 -- Paint
 ------------------------------------------------
 -- AD-84 §9.9: count chip kind for an awarded row; nil outside MS > OS +1 or for rows without p1c.
-local function PlusOneKind(row)
+local function PlusOneKind(row, modes)
 	local RR = CommDKP.RollRules
 	local c = row.winnerP1
-	if (c ~= 0 and c ~= 1) or not (RR and RR.IsPlusOne and core.DB and RR.IsPlusOne(core.DB.modes)) then return nil end
+	if (c ~= 0 and c ~= 1) or not (RR and RR.IsPlusOne and RR.IsPlusOne(modes)) then return nil end
 	local os = row.winnerSpec == "OS"
 	if c == 1 then return os and "OS+1" or "MS+1" end
-	if os and not RR.TrackOS(core.DB.modes) then return "OS" end
+	if os and not RR.TrackOS(modes) then return "OS" end
 	return "Free"
 end
 
-local function StateLine(row, isOfficer, reason)
+local function StateLine(row, isOfficer, reason, p1kind)
 	local st = row.state
 	local muted = P("textMuted")
 	if st == "WAITING" then return Tint(muted, Str("LOOTWIN_WAITING")), muted end
@@ -557,7 +572,7 @@ local function StateLine(row, isOfficer, reason)
 		local rc = row.winnerClass and RAID_CLASS_COLORS and RAID_CLASS_COLORS[row.winnerClass]
 		local ncol = rc and { rc.r, rc.g, rc.b } or { 1, 1, 1 }
 		local head = Tint(muted, Str("LOOTWIN_WINNER") .. " ") .. Tint(ncol, name)
-		if reason or PlusOneKind(row) then return head end    -- AD-84 §9.9 / AD-86 Δ84.14: a chip replaces the cost text
+		if reason or p1kind then return head end    -- AD-84 §9.9 / AD-86 Δ84.14: a chip replaces the cost text
 		return head .. Tint(muted, " " .. Str("LOOTWIN_COST"):format(tostring(row.cost or 0)))
 	end
 	if st == "DISENCHANTED" then return Tint(PURPLE, Str("LOOTWIN_DE")), PURPLE end
@@ -592,7 +607,9 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	local reasonColor, reasonText
 	if lcMode and st == "WINNER" then reasonColor, reasonText = ReasonStyle(row.winnerLCR) end
 	local lcActive = lcMode and active and row.lc and CommDKP.LootCouncil ~= nil
-	local text = StateLine(row, isOfficer, reasonColor)
+	local modes, msos = SecModes(sec)
+	local p1kind = st == "WINNER" and PlusOneKind(row, modes) or nil
+	local text = StateLine(row, isOfficer, reasonColor, p1kind)
 	rf.State:SetText(text)
 
 	local showOpenBtn = isOfficer and (st == "WAITING" or st == "NOBIDS")
@@ -652,8 +669,7 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 			rf.Ack:ClearAllPoints(); rf.Ack:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 26, -25)
 			rf.Ack:SetWidth(ackW)
 			local lead, value, suffix = BA.Text(ack)
-			local ST = CommDKP.SpecTier
-			if not (ST and ST.Enabled(core.DB and core.DB.modes)) then suffix = "" end
+			if not msos then suffix = "" end
 			local valCol = P("gold")
 			if suffix ~= "" and ack.spec == "OS" then valCol = { 0.788, 0.824, 0.875, 1 } end   -- #C9D2DF; MS keeps gold (prmHi in Team)
 			local function Build(ld, val)
@@ -674,15 +690,14 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	end
 	SetShown(rf.AckSep, shownAck); SetShown(rf.AckCheck, shownAck); SetShown(rf.Ack, shownAck)
 	-- AD-73 U-69.4: winner's recorded spec chip at the end of the cost text + 7 px (WINNER rows only, toggle ON)
-	local ST, W, chip = CommDKP.SpecTier, CommDKP.Widgets, rf.WinnerSpec
-	local p1kind = st == "WINNER" and PlusOneKind(row) or nil
+	local W, chip = CommDKP.Widgets, rf.WinnerSpec
 	local specOn = st == "WINNER" and not p1kind and not reasonColor
-	if specOn and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) and not chip and W.CreateSpecChip then
+	if specOn and row.winnerSpec and msos and not chip and W.CreateSpecChip then
 		chip = W.CreateSpecChip(rf, 22, 13)                       -- pooled with the row, created once on the first awarded paint
 		rf.WinnerSpec = chip
 	end
 	if chip then
-		if specOn and row.winnerSpec and ST and ST.Enabled(core.DB and core.DB.modes) then
+		if specOn and row.winnerSpec and msos then
 			chip:ClearAllPoints()
 			chip:SetPoint("TOPLEFT", rf, "TOPLEFT", TEXT_LEFT + ceil(rf.State:GetStringWidth() or 0) + 7, -24)
 			W.PaintSpecChip(chip, row.winnerSpec)

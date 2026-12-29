@@ -2225,11 +2225,14 @@ function W.GetListPanel(level) return panels[level or 1] end
 -------------------------------------
 -- Team picker (CDKP-034, AD-40 §5.1; UX §15.3). Community Teams only. Presentation: rows and actions come from opts:
 --   getRows()      -> ordered { id, name, suffix, glyph, glyphHex, dotHex, archived, selected }
+--     AD-91: a row with guild shows "name · <guild>"; { pending = true, name, tooltip, onCancel } is not selectable
 --   onSelect(id), onCreate(), onJoin(), createBlocked() -> nil | reason string, row suffix
+--   onRedeem(), canRedeem() -> a third footer row while true
 -- Insecure frames only; no UISpecialFrames, no keyboard handling.
 -------------------------------------
 local PICKER_W, PICKER_H, CHEV_BOX = 200, 22, 23
 local PANEL_W, PANEL_ROW, PANEL_ROWS, PANEL_PAD, FOOT_GAP = 280, 22, 8, 4, 5
+local PANEL_W_GUILD = 300                                      -- AD-91: rows that also name a guild
 
 local function Str(key, fallback)
 	local L = core.L
@@ -2320,11 +2323,11 @@ local function PaintPickerRow(row)
 		CommDKP:SetPixelBorderColor(row.Edges, C("trim"))
 	end
 	Solid(row.Hover, "prmBgRowHover")
-	row.Hover:SetShown(over and not selected and not blocked)
+	row.Hover:SetShown(over and not selected and not blocked and not (item and item.pending))
 	local textColour, glyphColour = "text", row.glyphHex or "gold"
 	if blocked then textColour, glyphColour = "textDisabled", "textDisabled"
 	elseif item and item.archived then textColour, glyphColour = "7E6F59", "7E6F59"
-	elseif row.cdkpHeader then textColour, glyphColour = "textMuted", "textMuted" end
+	elseif row.cdkpHeader or (item and item.pending) then textColour, glyphColour = "textMuted", "textMuted" end
 	row.Name:SetTextColor(W.Colour(textColour))
 	row.Glyph:SetVertexColor(W.Colour(glyphColour))
 	row.Suffix:SetTextColor(W.Colour(blocked and "textDisabled" or "textMuted"))
@@ -2341,7 +2344,49 @@ local function FillPickerRow(row, glyph, name, suffix, dotHex, rowWidth)
 	if math.ceil(NaturalWidth(row.Name)) > room then row.Name:SetWidth(math.max(20, room)) end
 	row.Dot:SetShown(dotHex ~= nil)
 	if dotHex then row.Dot:SetVertexColor(W.Colour(dotHex)) end
+	row.cdkpTip = nil
+	if row.Cancel then row.Cancel:Hide() end
 	PaintPickerRow(row)
+end
+
+-- AD-91 (UX §0.1): team and guild are cut independently, then the guild part is drawn muted as the suffix.
+local function FillGuildRow(row, d, rowWidth)
+	W.SetGlyph(row.Glyph, d.glyph)
+	row.Name:SetWidth(0)
+	local text, truncated = CommDKP:GuestTeamLabel(d.name, d.guild, rowWidth - 50, row.Name)
+	local at
+	for i in text:gmatch("()· <") do at = i end
+	row.Name:SetText(SafeText(at and text:sub(1, at - 1):gsub("%s+$", "") or text))
+	row.Suffix:SetText(SafeText(at and text:sub(at) or ""))
+	row.Dot:SetShown(d.dotHex ~= nil)
+	if d.dotHex then row.Dot:SetVertexColor(W.Colour(d.dotHex)) end
+	row.cdkpTip = truncated and CommDKP:GuestTeamTooltipText(d.name, d.guild) or nil
+	if row.Cancel then row.Cancel:Hide() end
+	PaintPickerRow(row)
+end
+
+-- A waiting request: its own tooltip and a cancel x.
+local function FillPendingRow(row, d, rowWidth)
+	FillPickerRow(row, d.glyph, d.name, nil, nil, rowWidth)
+	row.cdkpTip = d.tooltip
+	if not d.onCancel then return end
+	if not row.Cancel then
+		local x = CreateFrame("Button", nil, row)
+		x:SetSize(16, 16)
+		x:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+		x.Text = W.CreateText(x, "body", "\195\151", "CENTER", "textMuted")
+		x.Text:SetPoint("CENTER", x, "CENTER", 0, 0)
+		x:SetScript("OnEnter", function(self) self.Text:SetTextColor(W.Colour("text")) end)
+		x:SetScript("OnLeave", function(self) self.Text:SetTextColor(W.Colour("textMuted")) end)
+		x:SetScript("OnClick", function(self)
+			local fn = self.cdkpCancel
+			CloseLevels(1)
+			if fn then fn() end
+		end)
+		row.Cancel = x
+	end
+	row.Cancel.cdkpCancel = d.onCancel
+	row.Cancel:Show()
 end
 
 local function NewPickerRow(panel, onClick)
@@ -2363,9 +2408,10 @@ local function NewPickerRow(panel, onClick)
 	row:SetScript("OnEnter", function(self)
 		self.cdkpOver = true
 		PaintPickerRow(self)
-		if self.cdkpBlocked and GameTooltip then
+		local tip = self.cdkpBlocked or self.cdkpTip
+		if tip and GameTooltip then
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetText(SafeText(self.cdkpBlocked), 1, 0.82, 0, 1, true)
+			GameTooltip:SetText(SafeText(tip), 1, 0.82, 0, 1, true)
 			GameTooltip:Show()
 		end
 	end)
@@ -2385,7 +2431,7 @@ local function TeamRow_Click(row)
 		RenderPicker(panel)
 		return
 	end
-	if not item then return end
+	if not item or item.pending then return end
 	CloseLevels(1)
 	if PickerLocked() or item.selected then return end           -- current team: silent no-op
 	if owner.cdkpOpts.onSelect then owner.cdkpOpts.onSelect(item.id) end
@@ -2416,7 +2462,12 @@ RenderPicker = function(panel)
 	local visible, range = math.min(#items, PANEL_ROWS), math.max(0, #items - PANEL_ROWS)
 	panel.offset, panel.range = math.max(0, math.min(range, panel.offset or 0)), range
 	local right = PANEL_PAD + (range > 0 and W.LIST_RAIL_COL or 0)
-	local rowWidth = PANEL_W - PANEL_PAD - right
+	local panelW = PANEL_W
+	for _, item in ipairs(items) do
+		if item.team and item.team.guild then panelW = PANEL_W_GUILD end
+	end
+	panel:SetWidth(panelW)
+	local rowWidth = panelW - PANEL_PAD - right
 	for i = 1, PANEL_ROWS do
 		local row = panel.rows[i]
 		local item = i <= visible and items[i + panel.offset] or nil
@@ -2432,7 +2483,11 @@ RenderPicker = function(panel)
 			local d = item.team
 			row.item, row.cdkpHeader, row.glyphHex = d, item.header ~= nil, d and d.glyphHex
 			row:Show()
-			if d then
+			if d and d.pending then
+				FillPendingRow(row, d, rowWidth)
+			elseif d and d.guild then
+				FillGuildRow(row, d, rowWidth)
+			elseif d then
 				FillPickerRow(row, d.archived and "archive" or d.glyph, d.name, d.suffix, (not d.archived) and d.dotHex or nil, rowWidth)
 			else
 				FillPickerRow(row, owner.cdkpArchivedOpen and "chevdown" or "chevright",
@@ -2449,17 +2504,22 @@ RenderPicker = function(panel)
 	panel.Hairline:SetPoint("TOPLEFT", panel, "TOPLEFT", PANEL_PAD, -listBottom - 2)
 	panel.Hairline:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -PANEL_PAD, -listBottom - 2)
 	panel.Hairline:SetColorTexture(unpack(C("line")))
-	for i, row in ipairs(panel.Footers) do
-		local y = -listBottom - FOOT_GAP - (i - 1) * PANEL_ROW
+	local footers = 0
+	for _, row in ipairs(panel.Footers) do
+		local offered = row.cdkpAction ~= "onRedeem"
+			or (opts.onRedeem ~= nil and opts.canRedeem ~= nil and opts.canRedeem() == true)
+		row:SetShown(offered)
+		local y = -listBottom - FOOT_GAP - footers * PANEL_ROW
+		if offered then footers = footers + 1 end
 		row:ClearAllPoints()
 		row:SetPoint("TOPLEFT", panel, "TOPLEFT", PANEL_PAD, y)
 		row:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -PANEL_PAD, y)
 		local why, suffix
 		if row.cdkpAction == "onCreate" and opts.createBlocked then why, suffix = opts.createBlocked() end
 		row.cdkpBlocked = why
-		FillPickerRow(row, row.cdkpGlyph, row.cdkpText, suffix, nil, PANEL_W - 2 * PANEL_PAD)
+		FillPickerRow(row, row.cdkpGlyph, row.cdkpText, suffix, nil, panelW - 2 * PANEL_PAD)
 	end
-	panel:SetHeight(listBottom + FOOT_GAP + 2 * PANEL_ROW + PANEL_PAD)
+	panel:SetHeight(listBottom + FOOT_GAP + footers * PANEL_ROW + PANEL_PAD)
 
 	panel.rail:ClearAllPoints()
 	panel.rail:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -3, -PANEL_PAD)
@@ -2505,6 +2565,7 @@ local function EnsurePickerPanel()
 	for i, def in ipairs({
 		{ "onCreate", "plus", Str("PICKERCREATE", "Create New Team\226\128\166") },
 		{ "onJoin", "key", Str("PICKERJOIN", "Join via Team Code\226\128\166") },
+		{ "onRedeem", "banner", Str("GUEST_REDEEM_MENU", "Redeem Guild Guest Code\226\128\166") },
 	}) do
 		local row = NewPickerRow(panel, FooterRow_Click)
 		row.cdkpAction, row.cdkpGlyph, row.cdkpText = def[1], def[2], def[3]
@@ -2807,6 +2868,7 @@ do
 local PILL_H, PILL_MAX, PILL_NO_PREFIX, PILL_MIN = 20, 200, 130, 40
 local PILL_ROW_MAX, PILL_ROW_GROW = 174, 24
 local ARCHIVED_BG, ARCHIVED_HEX = "1C1916", "7E6F59"            -- UX §15.2 "locked": never follows the accent
+local GUEST_HEX, GUEST_MAX, GUEST_H = "8BDBD2", 260, 18          -- AD-91 §8
 local STRIP_H, STRIP_GROW = 22, 26
 local WARN_GLYPH = "Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew"
 W.WARN_GLYPH = WARN_GLYPH
@@ -2837,11 +2899,13 @@ local function GuildName()
 	return W.StripEscapes(name)
 end
 
--- "community" | "archived" | "guild", the label format, the team name, the team record (Community Teams only).
+-- "community" | "archived" | "guild" | "guest" (AD-91), the label format, the team name, the team record (Community Teams only).
 local function PillState(ctx)
 	local PRM = CommDKP.PRM
 	if not (PRM and PRM:IsPRMContext(ctx)) then return "guild", Str("PILL_GUILD", "Guild: %s"), GuildName() end
 	local team = PRM:ResolveTeam(ctx.teamId)
+	-- AD-91: a foreign team has no membership entry, so it is tested before "archived"
+	if team and PRM.IsForeign and PRM.IsForeign(ctx.teamId) then return "guest", nil, CommunityName(team), team end
 	local archived = false
 	if team and team.meta then
 		local key = PRM.Store:GetMyCharKey()
@@ -2865,7 +2929,9 @@ local function PaintPill(pill)
 	local kind = pill.cdkpKind
 	if not kind then return end
 	local fill, edge, text
-	if kind == "community" then
+	if kind == "guest" then
+		fill, edge, text = { W.Colour("prmDeep") }, { W.Colour(GUEST_HEX) }, { W.Colour(GUEST_HEX) }
+	elseif kind == "community" then
 		fill, edge, text = { W.Colour("prmDeep") }, { W.Colour("prm") }, { W.Colour("prmHi") }
 	elseif kind == "archived" then
 		fill, edge, text = { W.Colour(ARCHIVED_BG) }, { W.Colour(ARCHIVED_HEX) }, { W.Colour(ARCHIVED_HEX) }
@@ -2914,6 +2980,9 @@ end
 
 local function PillTooltip(pill)
 	if not (GameTooltip and pill.cdkpKind) then return end
+	if pill.cdkpKind == "guest" then                              -- the two names only: no creator, role or id
+		return CommDKP:ShowGuestTeamTooltip(pill, pill.cdkpName, pill.cdkpGuild)
+	end
 	GameTooltip:SetOwner(pill, "ANCHOR_BOTTOM")
 	GameTooltip:SetText(SafeText(pill.cdkpFull), 1, 0.82, 0, 1, true)
 	local team, ctx = pill.cdkpTeam, pill.cdkpCtx
@@ -2961,7 +3030,9 @@ function W.CreateContextPill(parent, opts)
 		end
 		local kind, fmt, name, team = PillState(ctx)
 		self.cdkpKind, self.cdkpFormat, self.cdkpName, self.cdkpTeam = kind, fmt, name, team
-		self.cdkpFull = fmt:format(name)
+		self.cdkpGuild = kind == "guest" and W.StripEscapes(team.guild or "") or nil
+		self.cdkpFull = kind == "guest" and CommDKP:GuestTeamLabel(name, self.cdkpGuild) or fmt:format(name)
+		self:SetHeight(kind == "guest" and GUEST_H or PILL_H)
 		W.SetGlyph(self.Glyph, (kind == "guild" and "crest") or (kind == "archived" and "lock") or "banner")
 		PaintPill(self)
 		self:Show()
@@ -2987,8 +3058,17 @@ function W.CreateContextPill(parent, opts)
 			if art and art >= level then level = art + 1 end        -- above the template art
 			self:SetFrameLevel(level)
 		end
-		local limit = math.min(self.cdkpMaxW, room)
 		local chrome = 6 + 14 + 5 + 8
+		if self.cdkpKind == "guest" then                          -- UX §5.1: 260 px, team and guild cut independently
+			local widest = math.min(GUEST_MAX, room)
+			self.Text:SetWidth(0)
+			local _, truncated = CommDKP:GuestTeamLabel(self.cdkpName, self.cdkpGuild, math.max(1, widest - chrome), self.Text)
+			self.cdkpTruncated = truncated
+			self:SetWidth(math.min(W.NaturalWidth(self.Text) + chrome, widest))
+			self:Show()
+			return
+		end
+		local limit = math.min(self.cdkpMaxW, room)
 		local prefix = room >= PILL_NO_PREFIX
 		local name = self.cdkpName
 		local tw = Measure(self.Text, prefix and self.cdkpFull or name)

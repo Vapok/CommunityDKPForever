@@ -20,7 +20,7 @@ PS.C = {
 	HEAD_INTERVAL = 60,
 	FULL_JITTER_MIN = 1, FULL_JITTER_MAX = 6, FULL_INTERVAL = 120, ANSWERED_TTL = 600,
 	PAGE_RECORDS = 40, MAX_INBOUND_RECORDS = 40,
-	SETTLE = 20, HEALTH_RETRY = 60,
+	SETTLE = 30, HEALTH_RETRY = 60,
 	TOMBSTONE_KINDS = { "p", "q" },
 }
 local C = PS.C
@@ -28,6 +28,7 @@ local SEP = "\31"
 
 PS.peers = PS.peers or {}        -- officers heard with gp = 1 this session
 local answered = {}              -- sender -> { pair, at }: one full send per distinct mismatch
+local behind = {}                -- sender -> time: we may lack its records until then
 local known                      -- key -> line of what has been sent or received; nil until the baseline
 local knownGuild
 local pruned = {}                -- team idx -> true (once per session)
@@ -210,17 +211,21 @@ E.H.GPH = function(_, d, sender)
 	compared = true
 	local mine = Sum()
 	if mine == d.s then
-		answered[sender] = nil
+		answered[sender], behind[sender] = nil, nil
 		return
 	end
 	local pair, prev = mine .. d.s, answered[sender]
 	if prev and prev.pair == pair and GetTime() - prev.at < C.ANSWERED_TTL then return end      -- cannot converge
+	behind[sender] = GetTime() + C.SETTLE
 	ScheduleFull(sender, pair)
 end
 
 E.H.GPS = function(_, d, sender)
 	if type(d) ~= "table" or not FromOfficer(sender) then return end
-	if d.f == 1 and fullPending then fullPending, fullToken = false, fullToken + 1 end
+	if d.f == 1 then
+		behind[sender] = GetTime() + C.SETTLE
+		if fullPending then fullPending, fullToken = false, fullToken + 1 end
+	end
 	Baseline()
 	local got, n = {}, 0
 	for _, kind in ipairs({ "p", "q", "c" }) do
@@ -270,6 +275,9 @@ local function CommonHealth()
 	if (E:Missing()) ~= 0 then return false end
 	local R = CommDKP:GuildRoster_Get()
 	if not (R.built and R.count > 0) then return false end
+	for _, untilAt in pairs(behind) do
+		if untilAt > GetTime() then return false end
+	end
 	if compared then return true end
 	return startedAt ~= nil and GetTime() - startedAt >= C.SETTLE and next(PS.peers) == nil
 end

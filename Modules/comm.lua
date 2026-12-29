@@ -143,6 +143,10 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
     --]]
 
     if success then
+      -- AD-91 §7.3: frames of a Guest Team's host are consumed before the own-guild officer gate
+      local G = CommDKP.Guest and CommDKP.Guest.Live
+      if G and G:Handle(prefix, _objReceived, sender, distribution) then return end
+
       if prefix == "CommDKPBidder" then
         CommDKP:BidderReceived(_objReceived, sender, distribution);
         return;

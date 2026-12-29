@@ -21,14 +21,17 @@ Pull.BACKOFF = { 300, 900, 1800, 3600 }
 Pull.LOGIN_DELAY = 8
 Pull.SEND_RETRIES = 10
 Pull.MAX_FRAGS = 64              -- pieces of one row above a page
+Pull.HEARD = 600                 -- seconds an officer counts as heard
 
 local MANUAL = { manual = true, request = true }
+local OUTCOME = { unreachable = "NO_OFFICER", cut = "CUT_OFF" }
 local BACKED_OFF = { view = true, retry = true }     -- every other trigger brings something new
 
 local round                      -- the one running pull
 local queue = {}                 -- { { gid, reason, officer } }
 local heard = {}                 -- [lower(name)] = GetTime()
-local status = {}                -- [gid] = { state, fails, nextAt, retry }
+local status = {}                -- [gid] = { state, fails, nextAt, retry, outcome, outcomeAt }
+local behind = {}                -- [gid] = true: an officer offered newer data and no round has completed since
 local missed, present = {}, {}
 local subscribers, notices = {}, {}
 local manualAt, noticeOwed
@@ -176,6 +179,9 @@ local function EndRound(r, state, delay)
 	local s = Status(r.gid)
 	s.state = state
 	s.retry = (s.retry or 0) + 1
+	if r.done then behind[r.gid] = nil end
+	local outcome = MANUAL[r.reason] and (r.done and "UP_TO_DATE" or OUTCOME[state]) or nil
+	if outcome then s.outcome, s.outcomeAt = outcome, GetTime() end
 	if state then
 		s.fails = s.fails + 1
 		local wait = delay or Pull.BACKOFF[math.min(s.fails, #Pull.BACKOFF)]
@@ -278,14 +284,21 @@ function Pull:Request(gid, reason, officer)
 		local left = self:CooldownLeft()
 		if left > 0 then return false, "cooldown", left end
 		manualAt = GetTime()
+		local s = Status(gid)
+		s.outcome, s.outcomeAt = nil, nil
 	elseif BACKED_OFF[reason] then
 		local at = Status(gid).nextAt
 		if at and GetTime() < at - 0.5 then return false, "backoff" end
 	end
-	if round and round.gid == gid then return true end
+	-- a manual request takes over a running or queued round, and no later trigger takes it back
+	if round and round.gid == gid then
+		if MANUAL[reason] then round.reason = reason end
+		return true
+	end
 	for _, q in ipairs(queue) do
 		if q.gid == gid then
-			q.reason, q.officer = reason, officer or q.officer
+			if MANUAL[reason] or not MANUAL[q.reason] then q.reason = reason end
+			q.officer = officer or q.officer
 			return true
 		end
 	end
@@ -305,6 +318,26 @@ function Pull:State(gid)
 	return s and s.state or nil
 end
 
+-- The sync pip and Sync Now button of a Guest Team (PRM.TeamProviderSync, ContextBar). Reads only, never sends.
+function Pull:UIState(gid)
+	local manual, auto, officer = nil, false, nil
+	if round and round.gid == gid then
+		officer = round.peer
+		if MANUAL[round.reason] then manual = "updating" else auto = round.phase == "recv" end
+	end
+	for _, q in ipairs(queue) do
+		if q.gid == gid and MANUAL[q.reason] then manual = "updating" end
+	end
+	local s, pass, isHeard = status[gid], Held(gid), false
+	for name in pairs(pass and pass.pin or {}) do
+		local at = heard[name:lower()]
+		isHeard = isHeard or (at ~= nil and GetTime() - at < Pull.HEARD)
+	end
+	return { manual = manual, auto = auto, officer = officer, outcome = s and s.outcome,
+		outcomeAt = s and s.outcomeAt, cooldownLeft = self:CooldownLeft(), behind = behind[gid] == true,
+		heard = isHeard }
+end
+
 function Pull:Subscribe(fn) subscribers[#subscribers + 1] = fn end
 
 -- fn(note) out of combat, after a Guest Team was removed; the note stays in chars[me].note until a dialog clears it.
@@ -322,7 +355,7 @@ function Pull:Reset()
 	if round then Close(round) end
 	round, manualAt, noticeOwed = nil, nil, nil
 	for i = #queue, 1, -1 do queue[i] = nil end
-	for _, t in ipairs({ heard, status, missed, present }) do
+	for _, t in ipairs({ heard, status, behind, missed, present }) do
 		for k in pairs(t) do t[k] = nil end
 	end
 end
@@ -470,6 +503,7 @@ local function OnHIA(env, sender)
 	local d = env.d
 	r.ver = d.ver
 	if d.st == "ok" then
+		behind[r.gid] = true
 		Receiving(r)
 	elseif d.st == "same" then
 		ClearStage(r.gid)
@@ -481,6 +515,7 @@ local function OnHIA(env, sender)
 		rec.newer = (rec.fmt or Snap.FMT) > Snap.FMT or nil
 		pass.last = sender
 		PinFromOfficers(pass, rec)
+		r.done = true
 		EndRound(r)
 	else
 		if type(d.busy) == "number" then r.busy = math.min(r.busy or d.busy, d.busy) end
@@ -591,6 +626,7 @@ local function OnFIN(env, sender)
 		return TryNext(r)
 	end
 	pass.last = sender
+	r.done = true
 	EndRound(r)
 end
 
@@ -630,7 +666,7 @@ local function Removal(gid, rec, c, why, sender)
 	c.note = c.note or {}
 	c.note[#c.note + 1] = { k = why == "joined" and "joined" or "removed", team = team, guild = guild, by = sender }
 	if not Store:Wipe(gid) then return end
-	status[gid], missed[gid], present[gid] = nil, nil, nil
+	status[gid], behind[gid], missed[gid], present[gid] = nil, nil, nil, nil
 	for i = #queue, 1, -1 do
 		if queue[i].gid == gid then table.remove(queue, i) end
 	end
@@ -677,6 +713,9 @@ Wire:OnOffline(function(name)
 	local r = round
 	if r and r.peer and type(name) == "string" and r.peer:lower() == name:lower() then TryNext(r) end
 end)
+
+PRM.TeamProviderSync = function(gid) return Pull:UIState(gid) end
+PRM.TeamProviderSyncNow = function(gid) return Pull:Request(gid, "manual") end
 
 ------------------------------------------------
 -- triggers (grant and Sync Now call Request from their own flows)

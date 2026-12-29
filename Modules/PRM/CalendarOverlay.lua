@@ -396,6 +396,8 @@ local function MakeChips(b)
 		text:SetJustifyH("LEFT")
 		if text.SetWordWrap then text:SetWordWrap(false) end
 		text:SetPoint("TOPLEFT", chip, "TOPLEFT", 5, -1)
+		glyph:SetSize(9, 9)
+		glyph:SetPoint("RIGHT", chip, "RIGHT", -2, 0)
 		local W = CommDKP.Widgets
 		if W and W.SetGlyph then pcall(W.SetGlyph, glyph, "chevright") end
 		glyph:Hide()

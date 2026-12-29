@@ -108,6 +108,32 @@ local function ClearStage(gid)
 	if root and not Store.readOnly and type(root.stage) == "table" then root.stage[gid] = nil end
 end
 
+-- The sums for HI: rec.sums plus the staged ones, so the officer does not resend what is staged. Returns them
+-- and whether anything was overlaid. The usable staged section with the fewest rows stays out: with only FIN
+-- lost the officer would say "same" and the stage would never be swapped. rec.sums is never written.
+local function Resume(gid, sums)
+	local held, usable = {}, {}
+	for id, sum in pairs(sums or {}) do held[id] = sum end
+	local stage = Staged(gid)
+	for id, entry in pairs(stage and stage.got or {}) do
+		if not (Snap.ParseId(id) and type(entry) == "table" and type(entry.sum) == "string"
+			and type(entry.rows) == "table") then
+			stage.got[id] = nil
+		elseif entry.sum ~= held[id] then
+			usable[id] = entry
+		end
+	end
+	local out
+	for _, id in ipairs(Snap.Order(usable)) do
+		if not out or #usable[id].rows <= #usable[out].rows then out = id end
+	end
+	local overlaid = false
+	for id, entry in pairs(usable) do
+		if id ~= out then held[id], overlaid = entry.sum, true end
+	end
+	return held, overlaid
+end
+
 ------------------------------------------------
 -- candidates: last server, group members, heard this session, then by name. Pinned officers only.
 ------------------------------------------------
@@ -218,7 +244,9 @@ TryNext = function(r)
 	if not name then return Exhausted(r) end
 	if not Pinned(pass, name) then return TryNext(r) end
 	r.peer, r.phase, r.buf = name, "probe", {}
-	r.hi = Snap.HiSums(rec.sums, rec.floor)
+	local held
+	held, r.overlaid = Resume(r.gid, rec.sums)
+	r.hi = Snap.HiSums(held, rec.floor)
 	r.lastAt = GetTime()
 	Status(r.gid).state = "probing"
 	Watch(r)
@@ -444,6 +472,10 @@ local function OnHIA(env, sender)
 		Receiving(r)
 	elseif d.st == "same" then
 		ClearStage(r.gid)
+		if r.overlaid then                    -- not proof of up to date: ask this officer again with a plain HI
+			r.at = r.at - 1
+			return TryNext(r)
+		end
 		rec.fmt = d.ver or rec.fmt
 		rec.newer = (rec.fmt or Snap.FMT) > Snap.FMT or nil
 		pass.last = sender

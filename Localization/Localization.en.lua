@@ -2057,6 +2057,8 @@ core.L = {
   GUEST_DELETE_BODY = "Delete it? You'll need a new invite.",
   GUEST_DELETE = "Delete",
   GUEST_OK = "OK",
+  GUEST_BLOCKED_LINK = "Blocked invites (%d)",
+  GUEST_BLOCKED_TITLE = "Blocked invites",
 
   -- Live raid
   GUEST_TEAM_LINE = "Guest · %s · <%s>",

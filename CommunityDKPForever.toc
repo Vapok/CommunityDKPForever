@@ -78,6 +78,7 @@ Modules/GuildSync/SnapWire.lua
 Modules/GuildSync/Adapter.lua
 Modules/GuildSync/TeamInfo.lua
 Modules/Guest/Pass.lua
+Modules/Guest/PassSync.lua
 Modules/GuildTeamOverview.lua
 Modules/AutoAward.lua
 Data/TableUpgrades.lua

@@ -125,8 +125,10 @@ function Wire.StripLocal(v)
 	return out
 end
 
--- nil for an unknown team. `sig` is reserved and never set in v1.1.
+-- nil for an unknown team; nil, "foreign" for a provider-only id (AD-91 §4.2: no PRM packet names one, TEAMLESS kinds
+-- included). `sig` is reserved and never set in v1.1.
 function Wire:BuildEnvelope(teamId, k, d)
+	if PRM.IsForeign(teamId) then return nil, "foreign" end
 	local team = PRM:ResolveTeam(teamId)
 	local rv
 	if team and type(team.roles) == "table" then
@@ -188,12 +190,13 @@ function Wire:RawLen(v)
 	return ok and type(s) == "string" and #s or nil
 end
 
--- Sendable text of a PAGED kind for teamId, or nil, reason ("bad_kind" | "encode"). One Serialize + one Deflate.
+-- Sendable text of a PAGED kind for teamId, or nil, reason ("bad_kind" | "foreign" | "encode"). One Serialize + one
+-- Deflate.
 function Wire:EncodePage(teamId, k, d)
 	if not PAGED[k] then return nil, "bad_kind" end
-	local env = self:BuildEnvelope(teamId, k, d)
+	local env, why = self:BuildEnvelope(teamId, k, d)
 	local text = env and EncodeWith(env, self:UsePrintSafe(), Wire.PAGE_LEVEL)
-	if not text then return nil, "encode" end
+	if not text then return nil, why or "encode" end
 	return text
 end
 
@@ -329,18 +332,19 @@ local function Deliver(k, prefix, text, dist, target, restricted)
 end
 
 -- ok, reason: "sent"|"deferred"|"framed"|"dropped_lockdown"|"no_gate"|"no_channel"|"not_full_name"|"too_large"|
--- "bad_kind"|"readonly"|"encode" (a framed send can also return "busy", see Frames:SendOne)
+-- "bad_kind"|"readonly"|"foreign"|"encode" (a framed send can also return "busy", see Frames:SendOne)
 function Wire:Send(teamId, k, d, dist, target)
 	local prefix, dist2, target2, restricted = Gate(k, dist, target)
 	if not prefix then return false, dist2 end
-	local env = self:BuildEnvelope(teamId, k, d)
+	local env, why = self:BuildEnvelope(teamId, k, d)
 	local text = env and EncodeWith(env, self:UsePrintSafe(), PAGED[k] and Wire.PAGE_LEVEL or nil)   -- R-66.3
-	if not text then return false, "encode" end
+	if not text then return false, why or "encode" end
 	return Deliver(k, prefix, text, dist2, target2, restricted)
 end
 
 -- A page whose text was already built by EncodePage. PAGED kinds only; no encode.
-function Wire:SendText(teamId, k, text, dist, target)   -- teamId: symmetry only, the envelope is inside text
+function Wire:SendText(teamId, k, text, dist, target)   -- the envelope is inside text; teamId is only checked
+	if PRM.IsForeign(teamId) then return false, "foreign" end   -- AD-91 §4.2
 	local prefix, dist2, target2, restricted = Gate(k, dist, target, true)
 	if not prefix then return false, dist2 end
 	if type(text) ~= "string" or text == "" or text:find("\0", 1, true) then return false, "encode" end

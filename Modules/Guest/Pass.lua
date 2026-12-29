@@ -20,6 +20,7 @@ local SEP = "\31"
 local CLOCK_SKEW = 600
 local RESEND_COOLDOWN = 60
 local TOMBSTONE_TTL = 180 * 86400
+local MAX_REQUESTS = 20       -- open requests per team
 local MAX_NAME, MAX_GUILD, MAX_SHORT = 64, 64, 32
 local ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 local CH = "[" .. ALPHABET .. "]"
@@ -415,6 +416,35 @@ local function Decline(idx, name)
 	return Answer(i, n, me, req, "DEC")
 end
 
+-- A guest's code request; g is the guest's stamp, the same on every retry. The record holds this request only.
+local function Request(idx, name, req)
+	local i, n, me = Actor(idx, name)
+	if not i then return false, n end
+	local ok, why = NotMember(n)
+	if not ok then return false, why end
+	local p = Find("p", i, n)
+	if p and p.st == "ACT" then return false, "active" end
+	if type(req) ~= "table" or type(req.g) ~= "number" then return false, "invalid" end
+	local old = Find("q", i, n)
+	if old and old.g >= req.g then
+		if old.st == "REQ" then return true end
+		return false, "closed"
+	end
+	if not (old and old.st == "REQ") and #Collect("q", i, IsOpen) >= MAX_REQUESTS then return false, "full" end
+	local r = Next(nil, i, n, me, "REQ", req.g, NextL())
+	r.r, r.cl, r.gn = req.r, req.cl, req.gn
+	return Commit(r, "q")
+end
+
+-- The guest cancelled request g. true without a write when it is not the open one.
+local function Withdraw(idx, name, g)
+	local i, n, me = Actor(idx, name)
+	if not i then return false, n end
+	local req = Find("q", i, n)
+	if not (req and req.st == "REQ" and req.g == g) then return true end
+	return Answer(i, n, me, req, "WDR")
+end
+
 -- §2.4 (ticket §5.3 Q-A): an ACT holder whose roster row is already gone. Fails closed without Healthy().
 local function EndPass(idx, name)
 	local i, n, me = Actor(idx, name)
@@ -594,6 +624,7 @@ local refused = GM(Refused)
 local list = GM(function(idx) return Collect("p", tostring(idx), IsHolder) end)
 local requests = GM(function(idx) return Collect("q", idx, IsOpen) end)
 local teamOfCode = GM(TeamOfCode)
+local request = GM(function(idx, name) return Find("q", idx, name) end)
 local code = GM(Code)
 local merge = GM(Merge)
 local prune = GM(Prune)
@@ -606,6 +637,7 @@ function Pass:Status(idx, name)
 end
 function Pass:Refused(idx, name) return refused(idx, name) end
 function Pass:List(idx) return list(idx) end
+function Pass:Request(idx, name) return request(idx, name) end          -- any state
 function Pass:Requests(idx) return requests(tostring(idx)) end
 function Pass:RequestCount(idx) return #requests(tostring(idx)) end
 function Pass:AnyRequests() return #requests(nil) > 0 end
@@ -629,6 +661,19 @@ function Pass:RecordAccept(idx, name, g, cl, done)
 end
 function Pass:RecordSelfDelete(idx, name, g, done)
 	local ok, why = selfDelete(idx, name, g)
+	;(done or NOP)(ok, why)
+	return true
+end
+
+local recordRequest = GM(Request)
+local withdraw = GM(Withdraw)
+function Pass:RecordRequest(idx, name, req, done)
+	local ok, why = recordRequest(idx, name, req)
+	;(done or NOP)(ok, why)
+	return true
+end
+function Pass:RecordWithdraw(idx, name, g, done)
+	local ok, why = withdraw(idx, name, g)
 	;(done or NOP)(ok, why)
 	return true
 end

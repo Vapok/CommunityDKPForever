@@ -329,7 +329,7 @@ Pump = function(s)
 	s.stream, s.pending = stream, nil
 end
 
-local function Start(s, entry, sums)
+local function Start(s, entry, hi)
 	if active[s.key] ~= s then return end
 	if not entry then
 		Release(s)
@@ -338,8 +338,8 @@ local function Start(s, entry, sums)
 	if not Entitled(s) then return Release(s) end
 	local snap = entry.snap
 	local man = Snap.Manifest(snap)
-	local need = Snap.Needs(man, sums, snap.floor)
-	if #need == 0 and #Snap.Stale(man, sums, snap.floor) == 0 then
+	local need, changed = Snap.HiNeeds(man, hi, snap.floor)
+	if #need == 0 and not changed then
 		Release(s)
 		return Answer(s.name, s.ctx, "same")
 	end
@@ -351,7 +351,7 @@ local function Start(s, entry, sums)
 	Pump(s)
 end
 
-local function Serveable(name, idx, ctx, sums)
+local function Serveable(name, idx, ctx, hi)
 	local key = name:lower()
 	if active[key] then return Answer(name, ctx, "busy") end
 	local left = served[key] and served[key] + Serve.FULL_INTERVAL - GetTime() or 0
@@ -361,7 +361,7 @@ local function Serveable(name, idx, ctx, sums)
 	if count >= Serve.MAX_GUESTS then return Answer(name, ctx, "busy") end
 	local s = { key = key, name = name, idx = idx, ctx = ctx }
 	active[key] = s
-	GetSnapshot(idx, function(entry) Start(s, entry, sums) end)
+	GetSnapshot(idx, function(entry) Start(s, entry, hi) end)
 end
 
 ------------------------------------------------
@@ -411,7 +411,7 @@ local OnHI = GS.GM(function(env, sender)
 		return Serve:Send(sender, "REV", { g = p.g, n = p.n, why = why }, ctx)
 	end
 	if what ~= "serve" then return Answer(sender, ctx, what) end
-	Serveable(sender, idx, ctx, d.sums or {})
+	Serveable(sender, idx, ctx, d)
 end)
 
 Wire:On("HI", OnHI)

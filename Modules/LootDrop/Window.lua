@@ -88,10 +88,27 @@ end
 
 local function IsOfficer() return core.IsOfficer == true end
 
+-- AD-91 §7.5: the section's context when it is a foreign one (a Guest Team), else nil.
+local function ForeignCtx(sec)
+	local C, PRM = LD.Ctx, CommDKP.PRM
+	if not (C and sec and PRM and PRM.IsForeign) then return nil end
+	local ctx = C.Resolve(sec)
+	if ctx and ctx.mode == "PRM" and PRM.IsForeign(ctx.teamId) then return ctx end
+	return nil
+end
+
 -- AD-86 §5.8
-local function IsLC()
+local function ReadLC()
 	local RR = CommDKP.RollRules
 	return RR ~= nil and RR.IsLootCouncil ~= nil and core.DB ~= nil and RR.IsLootCouncil(core.DB.modes) == true
+end
+
+-- A foreign section reads its own team's mode (AD-91 §7.5); every other section reads today's.
+local function IsLC(sec)
+	local ctx = ForeignCtx(sec)
+	if not ctx then return ReadLC() end
+	local ok, lc = LD.Ctx.In(ctx, ReadLC)
+	return ok and lc == true
 end
 
 -- R-48.9 c.5: officer rights are per section (the section's attached context), fail closed on an unusable team.
@@ -100,7 +117,7 @@ local function SecOfficer(sec)
 	local C = LD.Ctx
 	if not (C and sec) then return IsOfficer() end
 	local ctx, usable = C.Resolve(sec)
-	if not usable then return false end
+	if not usable or ForeignCtx(sec) then return false end     -- AD-91 §7.5: whatever my own guild rank says
 	local PRM = CommDKP.PRM
 	if not (PRM and ctx) or PRM:SameContext(ctx, PRM:GetExecContext()) then return IsOfficer() end
 	return CommDKP:CanManage("any.officer", nil, ctx) == true
@@ -373,7 +390,7 @@ end
 local function PaintLCActive(rf, row)
 	local LC, W = CommDKP.LootCouncil, CommDKP.Widgets
 	local button
-	if LC:IsCouncil(nil, LC.CtxFor()) then
+	if LC:IsCouncil(nil, ForeignCtx(rf.sec) or LC.CtxFor()) then   -- AD-91: never council in a foreign section
 		if not rf.CouncilButton then
 			rf.CouncilButton = W.CreateButton(rf, Str("LC_OPEN_COUNCIL", "Open Council"),
 				function() if LC.ShowVoting then LC:ShowVoting() end end, { tone = "primary", width = LC_COUNCIL_W })
@@ -571,7 +588,7 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	SetShown(rf.Rail, active)
 	rf.Name:SetText(CommDKP.Widgets.SafeText(ItemName(row)))
 	rf.Name:SetTextColor(unpack(qc))
-	local lcMode = IsLC()
+	local lcMode = IsLC(sec)
 	local reasonColor, reasonText
 	if lcMode and st == "WINNER" then reasonColor, reasonText = ReasonStyle(row.winnerLCR) end
 	local lcActive = lcMode and active and row.lc and CommDKP.LootCouncil ~= nil

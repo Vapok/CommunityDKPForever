@@ -341,6 +341,12 @@ local function IsTeamCtx(ctx)
 	return ctx ~= nil and ctx.mode == "PRM"
 end
 
+-- AD-91 §7.3 / §7.5: nobody holds council authority in a Guest Team, whatever their guild rank or the record says.
+local function IsForeignCtx(ctx)
+	local PRM = CommDKP.PRM
+	return IsTeamCtx(ctx) and PRM ~= nil and PRM.IsForeign ~= nil and PRM.IsForeign(ctx.teamId) == true
+end
+
 -- Runs fn under ctx; nil when the context is no longer valid.
 local function InCtx(ctx, fn, ...)
 	local PRM = CommDKP.PRM
@@ -360,7 +366,9 @@ end
 function LC:IsAuto(name, ctx)
 	name = name or CommDKP:GetPlayerName()
 	if not IsPlayerArg(name) then return false end
-	return CommDKP:CanManage("any.officer", name, Ctx(ctx)) and true or false
+	ctx = Ctx(ctx)
+	if IsForeignCtx(ctx) then return false end
+	return CommDKP:CanManage("any.officer", name, ctx) and true or false
 end
 
 function LC:CanPromote(ctx)
@@ -371,6 +379,7 @@ end
 function LC:IsPromoted(name, ctx, team)
 	if not IsPlayerArg(name) then return false end
 	ctx = Ctx(ctx)
+	if IsForeignCtx(ctx) then return false end
 	if IsTeamCtx(ctx) then
 		local TI = CommDKP.PRM.TeamInfo
 		local team = CommDKP.PRM:ResolveTeam(ctx.teamId)

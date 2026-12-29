@@ -3,6 +3,32 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0-alpha.2] - 2026-12-29
+
+> **Pre-release for live testing.** This build comes before `v2.1.0` and builds on `v2.1.0-alpha.1`, so it includes Guild Guest Pass.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Added
+
+- **Lifetime Adjustments and Total on player tooltips.** Hover over a player in the Team Roster or the Officer Bidding window and the tooltip footer now shows four lines: Lifetime Earned, Lifetime Spent, Lifetime Adjustments and Total.
+  - **Total** is the player's current DKP.
+  - **Lifetime Adjustments** covers DKP changes that are not awards or loot, such as weekly decay, negative adjustments and corrections.
+  - Lifetime Earned, Lifetime Spent and Lifetime Adjustments always add up to Total, so you don't have to do the math yourself.
+  - Zero values still show, so an empty column reads `0` instead of going missing.
+
+### Changed
+
+- Lifetime Earned, Lifetime Spent and Lifetime Adjustments are colored by sign: green when positive, red when negative, and white at zero. A positive adjustment shows a plus sign.
+- The new lines show the same way in Guild Mode, Community Teams and Guild Guest Teams, using that team's own DKP and totals.
+- MS > OS +1 and Loot Council tooltips are unchanged.
+
+### Upgrade Notes
+
+- Nothing in your saved data, settings or sync messages changed. Existing teams, DKP and loot history are untouched.
+- Guest Passes still need v2.1.0-alpha.1 or newer on both sides.
+
+---
+
 ## [2.1.0-alpha.1] - 2026-12-29
 
 > **Pre-release for live testing.** This build comes before `v2.1.0`. Guests and the officers who run Guest Passes both need this version.

@@ -176,6 +176,58 @@ end
 ------------------------------------------------
 -- State queries
 ------------------------------------------------
+------------------------------------------------
+-- AD-91 §8: foreign (provider-only) teams. Everything here comes through generic PRM hooks, all optional; unset
+-- means the surface is not shown. Context.lua lists the context hooks.
+--   PRM.TeamProviderList()            ids of the foreign teams this character may view
+--   PRM.TeamProviderActive()          the one viewed last, for the login restore, or nil
+--   PRM.TeamProviderPending()         requests still waiting: { { key, officer, at = epoch } }
+--   PRM.TeamProviderCancel(key)       withdraws one of them
+--   PRM.TeamProviderRedeem()          opens the "redeem a code" dialog
+--   PRM.TeamProviderSync(id)          { manual = nil|"updating"|"queued", auto, outcome, outcomeAt, officer,
+--                                       cooldownLeft, behind, heard }, read only
+--   PRM.TeamProviderSyncNow(id)       the manual sync
+-- The record adds guild (string), asOf (epoch or nil) and newer (true: data this version cannot fully read).
+------------------------------------------------
+local FOREIGN_HEX, FOREIGN_GLYPH_HEX = "prmHi", "8BDBD2"
+local CARD3_W = 164
+local BADGE_MAX = 210
+
+-- Held foreign teams with a record: { id, team, name, guild }, by name then guild.
+local function ListForeign()
+	local out = {}
+	for _, id in ipairs(PRM.TeamProviderList and PRM.TeamProviderList() or {}) do
+		local team = PRM.IsForeign(id) and PRM:ResolveTeam(id)
+		if team and type(team.meta) == "table" then
+			out[#out + 1] = { id = id, team = team, name = W.StripEscapes(team.meta.name),
+				guild = W.StripEscapes(team.guild or "") }
+		end
+	end
+	table.sort(out, function(a, b)
+		local x, y = a.name:lower(), b.name:lower()
+		if x ~= y then return x < y end
+		if a.guild ~= b.guild then return a.guild < b.guild end
+		return a.id < b.id
+	end)
+	return out
+end
+
+local function ListPending()
+	return PRM.TeamProviderPending and PRM.TeamProviderPending() or {}
+end
+
+local function Age(at)
+	local s = max(0, floor(time() - (at or time())))
+	if s < 60 then return s .. " s" end
+	if s < 3600 then return floor(s / 60) .. " min" end
+	if s < 86400 then return floor(s / 3600) .. " h" end
+	return floor(s / 86400) .. " d"
+end
+
+local function AsOf(team)
+	return team.asOf and date("%H:%M", team.asOf) or nil
+end
+
 -- The saved per-character entry, or nil.
 function CB:Entry()
 	local S = PRM.Store
@@ -242,6 +294,22 @@ function CB.Rows()
 		end
 		rows[i] = row
 	end
+	-- AD-91: foreign teams, then waiting requests. The widget lists both above the Archived section.
+	for _, t in ipairs(ListForeign()) do
+		local state = PRM.TeamProviderSync and CB.ForeignPip(t.id, t.team)
+		rows[#rows + 1] = { id = t.id, name = t.name, guild = t.guild, selected = t.id == activeId,
+			glyph = "banner", glyphHex = FOREIGN_GLYPH_HEX, dotHex = state and PIP[state].hex }
+	end
+	for _, p in ipairs(ListPending()) do
+		local officer = W.StripEscapes(p.officer or "?")
+		rows[#rows + 1] = { pending = true, key = p.key, glyph = "clock", glyphHex = "textMuted",
+			name = (L["GUEST_PENDING_ROW"] or "Guest request · %s"):format(officer),
+			tooltip = (L["GUEST_PENDING_TT"] or "Sent to %s %s ago."):format(officer, Age(p.at)),
+			onCancel = PRM.TeamProviderCancel and function()
+				PRM.TeamProviderCancel(p.key)
+				CB:Refresh()
+			end or nil }
+	end
 	return rows
 end
 
@@ -258,6 +326,10 @@ end
 
 -- AD-40 §5.1 footer / §5.2 cards: kind = "create" | "join". CDKP-035 defines PRM.Dialogs.
 function CB:OpenDialog(kind)
+	if kind == "redeem" then
+		if PRM.TeamProviderRedeem then PRM.TeamProviderRedeem() end
+		return
+	end
 	if kind == "create" then
 		local why = CB.CreateBlocked()
 		if why then
@@ -289,12 +361,19 @@ function CB:ClosePicker()
 end
 
 -- AD-40 §3.5: the saved team if it is still known, else the first active team in picker order, else nil.
+-- AD-91: a foreign team viewed last wins (entry.active still names the last Community Team), and a foreign team is
+-- the last resort for a character with no active Community Team.
 function CB:DefaultTeam()
 	local entry = self:Entry()
-	if not entry or type(entry.member) ~= "table" then return nil end
-	if entry.active and PRM:ResolveTeam(entry.active) and entry.member[entry.active] then return entry.active end
-	local first = ListTeams()[1]
-	return first and not first.archived and first.id or nil
+	local foreign = PRM.TeamProviderActive and PRM.TeamProviderActive()
+	if foreign and PRM.IsForeign(foreign) then return foreign end
+	if entry and type(entry.member) == "table" then
+		if entry.active and PRM:ResolveTeam(entry.active) and entry.member[entry.active] then return entry.active end
+		local first = ListTeams()[1]
+		if first and not first.archived then return first.id end
+	end
+	local held = ListForeign()[1]
+	return held and held.id or nil
 end
 
 local function GuildUnavailable()
@@ -616,6 +695,8 @@ function CB:BuildBar(f)
 		onSelect = function(id) CommDKP:SetUIMode("PRM", { teamId = id, persist = true }) end,
 		onCreate = function() CB:OpenDialog("create") end,
 		onJoin = function() CB:OpenDialog("join") end,
+		onRedeem = function() CB:OpenDialog("redeem") end,
+		canRedeem = function() return PRM.TeamProviderRedeem ~= nil end,
 		createBlocked = CB.CreateBlocked,
 	})
 	bar.Picker = picker
@@ -691,6 +772,28 @@ local function CreateEmptyCard(f, holder, kind, glyph, title, caption)
 	return card
 end
 
+-- AD-91 §8: "Never" must be reversible before there is any team.
+function CB.PaintBlockedLink(holder)
+	local link = holder.Blocked
+	if not link then return end
+	local count = CommDKP.BlockedInviteCount and CommDKP:BlockedInviteCount() or 0
+	link:SetShown(count > 0)
+	if count == 0 then return end
+	link.Text:SetText((L["GUEST_BLOCKED_LINK"] or "Blocked invites (%d)"):format(count))
+	link:SetSize(TextWidth(link.Text) + 8, 18)
+end
+
+local function CreateBlockedLink(holder)
+	local link = CreateFrame("Button", nil, holder)
+	link:SetPoint("TOP", holder, "TOP", 0, -(180 + CARD_H + 14))
+	link.Text = W.CreateText(link, "caption", nil, "CENTER", "textMuted")
+	link.Text:SetPoint("CENTER")
+	link:SetScript("OnEnter", function(self) self.Text:SetTextColor(CommDKP.Theme:Color("gold")) end)
+	link:SetScript("OnLeave", function(self) self.Text:SetTextColor(CommDKP.Theme:Color("textMuted")) end)
+	link:SetScript("OnClick", function() if CommDKP.OpenBlockedInvites then CommDKP:OpenBlockedInvites() end end)
+	return link
+end
+
 function CB:BuildEmpty(f)
 	local holder = CreateFrame("Frame", nil, f)
 	f.EmptyState = holder
@@ -709,9 +812,33 @@ function CB:BuildEmpty(f)
 		L["EMPTYCREATEDESC"] or "Start your own team and invite your raiders.")
 	local join = CreateEmptyCard(f, holder, "join", "key", L["EMPTYJOIN"] or "Join via Team Code",
 		L["EMPTYJOINDESC"] or "Enter the code a raid leader shared with you.")
-	create:SetPoint("TOPRIGHT", holder, "TOP", -CARD_GAP / 2, -180)   -- the pair stays centred at 1106 and 550
-	join:SetPoint("TOPLEFT", holder, "TOP", CARD_GAP / 2, -180)
+	local redeem = CreateEmptyCard(f, holder, "redeem", "banner", L["GUEST_REDEEM_CARD"] or "Redeem Guest Code",
+		L["GUEST_REDEEM_CARD_SUB"] or "Raid with a guild team.")
+	holder.Create, holder.Join, holder.Redeem = create, join, redeem
+	holder.Blocked = CreateBlockedLink(holder)
+	CB.PaintBlockedLink(holder)
+	if PRM.Toasts and PRM.Toasts.listeners then                  -- "tray" fires on Never and Unblock
+		PRM.Toasts.listeners[function(event) if event == "tray" then CB.PaintBlockedLink(holder) end end] = true
+	end
+	CB.LayoutCards(holder)
 	holder:SetShown(f.cdkpEmpty == true)
+end
+
+-- Two cards, or three of 164 px when codes can be redeemed (UX §2.1: 516 px, fits 550). Centred either way.
+function CB.LayoutCards(holder)
+	local three = PRM.TeamProviderRedeem ~= nil
+	local count, w = three and 3 or 2, three and CARD3_W or CARD_W
+	local left = -(count * w + (count - 1) * CARD_GAP) / 2
+	for i, card in ipairs({ holder.Create, holder.Join, holder.Redeem }) do
+		card:SetShown(i <= count)
+		card:SetSize(w, CARD_H)
+		card.Title:SetWidth(w - 16)
+		card.Caption:SetWidth(w - 24)
+		card:ClearAllPoints()
+		card:SetPoint("TOPLEFT", holder, "TOP", left + (i - 1) * (w + CARD_GAP), -180)
+	end
+	holder.Caption:SetText(three and (L["GUEST_EMPTY_CAPTION"] or "Create a team, join one, or guest with a guild.")
+		or L["EMPTYCAPTION"] or "Create a team for your raid, or join one with a Team Code from its leader.")
 end
 
 -- The team the bar describes: only while the active data context is a team.
@@ -722,7 +849,7 @@ local function ActiveTeam()
 end
 
 local function IsTeamArchived(team, teamId)
-	if not (team and team.meta) then return false end
+	if not (team and team.meta) or PRM.IsForeign(teamId) then return false end   -- AD-91: never "Archived"
 	local entry = CB:Entry()
 	return IsArchived(team, entry and type(entry.member) == "table" and entry.member[teamId])
 end
@@ -739,10 +866,11 @@ function CB.PaintArchiveBanner(banner)
 	banner.Glyph:SetVertexColor(Colour(ARCHIVED_HEX))
 end
 
--- Built on the first archived team shown, so Guild Mode never gains a frame.
-local function BuildArchiveBanner(f)
+-- Built on the first archived team shown, so Guild Mode never gains a frame. The guest banner (AD-91) is a second
+-- instance of the same frame.
+local function BuildArchiveBanner(f, key, glyph, paint)
 	local banner = CreateFrame("Frame", nil, f.Body)
-	f.ArchiveBanner = banner
+	f[key or "ArchiveBanner"] = banner
 	banner.cdkpNoTint, banner.cdkpWindow = true, f
 	banner:SetPoint("TOPLEFT", f.Body, "TOPLEFT", ARCH_INSET, ARCH_Y)
 	banner:SetPoint("TOPRIGHT", f.Body, "TOPRIGHT", -ARCH_INSET, ARCH_Y)
@@ -756,11 +884,11 @@ local function BuildArchiveBanner(f)
 	banner.Glyph = banner:CreateTexture(nil, "ARTWORK")
 	banner.Glyph:SetSize(14, 14)
 	banner.Glyph:SetPoint("LEFT", banner, "LEFT", 10, 0)
-	SetGlyph(banner.Glyph, "lock")
+	SetGlyph(banner.Glyph, glyph or "lock")
 	banner.Text = W.CreateText(banner, "caption", nil, "LEFT", "text")
 	banner.Text:SetPoint("LEFT", banner.Glyph, "RIGHT", 8, 0)
 	banner.Text:SetPoint("RIGHT", banner, "RIGHT", -8, 0)
-	CommDKP.Theme:Register(banner, CB.PaintArchiveBanner)
+	CommDKP.Theme:Register(banner, paint or CB.PaintArchiveBanner)
 	return banner
 end
 
@@ -795,6 +923,50 @@ local function LayoutArchiveBanner(f, team, teamId, archived)
 end
 
 ------------------------------------------------
+-- AD-91 (UX §3.1): the guest banner. Always shown for a foreign team, at both widths.
+------------------------------------------------
+function CB.PaintGuestBanner(banner)
+	if banner.cdkpWindow.cdkpIsPRM ~= true then return end
+	banner.Fill:SetColorTexture(unpack(CommDKP.Theme:Kit("bg2", true)))
+	banner.Rail:SetColorTexture(W.Colour(banner.cdkpNewer and "warning" or "prm"))
+	banner.Glyph:SetVertexColor(W.Colour(banner.cdkpNewer and "warning" or FOREIGN_GLYPH_HEX))
+end
+
+local function GuestBannerText(team, wide)
+	local guild, asOf = W.StripEscapes(team.guild or ""), AsOf(team)
+	if team.newer then
+		return (L["GUEST_BANNER_UPDATE"] or "Update CommunityDKP for new data · as of %s"):format(asOf or "?")
+	end
+	if not asOf then
+		if wide then
+			return (L["GUEST_BANNER_NODATA"] or "Guild Guest of <%s> · No officer actions · no data yet"):format(guild)
+		end
+		return (L["GUEST_BANNER_SHORT_NODATA"] or "Guild Guest · %s · no data yet"):format(guild)
+	end
+	if wide then
+		return (L["GUEST_BANNER"] or "Guild Guest of <%s> · No officer actions · as of %s"):format(guild, asOf)
+	end
+	return (L["GUEST_BANNER_SHORT"] or "Guild Guest · %s · as of %s"):format(guild, asOf)
+end
+
+local function LayoutGuestBanner(f, team, foreign)
+	local shown = foreign and f.cdkpIsPRM == true and f.Body ~= nil
+	local banner = f.GuestBanner
+	if not shown then
+		if banner then
+			banner.cdkpTeam = nil
+			banner:Hide()
+		end
+		return
+	end
+	banner = banner or BuildArchiveBanner(f, "GuestBanner", "banner", CB.PaintGuestBanner)
+	banner.cdkpTeam, banner.cdkpNewer = team, team.newer == true
+	banner.Text:SetText(GuestBannerText(team, f:GetWidth() >= PIP_LABEL_MIN_W))
+	CB.PaintGuestBanner(banner)
+	banner:Show()
+end
+
+------------------------------------------------
 -- AD-40 §6.2, AD-70 §8.1: five-state trust pip (Context Bar and roster footer)
 ------------------------------------------------
 -- The team the pips describe: nil without a team, in the empty state or for an archived team.
@@ -802,11 +974,49 @@ local function PipTeam(f)
 	if not f or f.cdkpEmpty then return nil end
 	local team, teamId = ActiveTeam()
 	if not (team and team.meta) or IsTeamArchived(team, teamId) then return nil end
+	if PRM.IsForeign(teamId) and not PRM.TeamProviderSync then return nil end   -- AD-91: nothing to report
 	return teamId
+end
+
+local function ForeignSync(teamId)
+	return PRM.TeamProviderSync and PRM.TeamProviderSync(teamId) or {}
+end
+
+local function ForeignCode(team, ui)
+	if ui.manual or ui.auto then return "SYNCING" end
+	if ui.behind then return "BEHIND" end
+	if not team.asOf then return "WAITING" end
+	if not ui.heard then return "OFFLINE" end
+	return "CONFIRMED"
+end
+
+function CB.ForeignPip(teamId, team)
+	return ForeignCode(team, ForeignSync(teamId))
+end
+
+-- UX §3.2: the member pip and words, with these lines replaced for a guest.
+local function ForeignPipState(teamId)
+	local team = PRM:ResolveTeam(teamId)
+	local code = ForeignCode(team, ForeignSync(teamId))
+	local pip = PIP[code]
+	local guild = W.StripEscapes(team.guild or "")
+	local line1, line2 = Str(pip.tip1), Str(pip.tip2)
+	if code == "CONFIRMED" then
+		line1 = (L["GUEST_SYNC_OK_TT"] or "Officer data as of %s."):format(AsOf(team))
+	elseif code == "OFFLINE" then
+		line1 = (L["GUEST_SYNC_QUIET_TT"] or "No %s officer heard in 10 min."):format(guild)
+	elseif code == "BEHIND" then
+		line1 = L["GUEST_SYNC_BEHIND_TT"] or "An officer has newer data."
+	elseif code == "WAITING" then
+		line1 = (L["GUEST_WAIT_BODY"] or "Arrives when a %s officer is reachable."):format(guild)
+		line2 = ""
+	end
+	return code, pip, L[pip.key] or pip.text, line1, line2
 end
 
 -- code, PIP entry, label, tooltip line 1, line 2 (officer variants applied). Falls back to OFFLINE.
 local function PipState(teamId)
+	if teamId and PRM.IsForeign(teamId) then return ForeignPipState(teamId) end
 	local code, info
 	if teamId and PRM.Trust then code, info = PRM.Trust:DisplayState(teamId) end
 	if not PIP[code] then code = "OFFLINE" end
@@ -853,7 +1063,7 @@ local function ShowPipTooltip(owner, anchor)
 	GameTooltip:SetText(label, Colour(pip.hex))
 	GameTooltip:AddLine(line1, 1, 1, 1, true)
 	local r, g, b = Colour("B9A789")
-	GameTooltip:AddLine(line2, r, g, b, true)
+	if line2 ~= "" then GameTooltip:AddLine(line2, r, g, b, true) end
 	GameTooltip:Show()
 end
 
@@ -865,6 +1075,7 @@ end
 -- AD-70 §8.2, §8.3: Sync Now button, result text, pip hit frame and the width rule
 ------------------------------------------------
 local function UIState(teamId)
+	if teamId and PRM.IsForeign(teamId) then return ForeignSync(teamId) end
 	local pull = PRM.Pull
 	return teamId and pull and pull.UIState and pull:UIState(teamId) or {}
 end
@@ -1022,6 +1233,20 @@ function CB:FitSyncResult(stripLeftX)
 	fs:Hide()
 end
 
+-- AD-91 (UX §3.1): "Guest · <Guild>", at most 210 px with the glyph; the guild is cut inside its brackets.
+function CB.FitGuestBadge(badge)
+	local format = L["GUEST_BADGE"] or "Guest · <%s>"
+	local cut = badge.cdkpGuild
+	badge.Text:SetWidth(0)
+	badge.Text:SetText(format:format(cut))
+	while TextWidth(badge.Text) > BADGE_MAX - 21 do
+		local shorter = cut:gsub("[%z\1-\127\194-\244][\128-\191]*$", "")
+		if shorter == "" then break end
+		cut = shorter
+		badge.Text:SetText(format:format((cut:gsub("%s+$", "")) .. "…"))
+	end
+end
+
 -- AD-70 §8.2: below 800 px the badge is glyph only, the label is hidden and the button is icon only. Idempotent.
 function CB:ApplyWidthRule()
 	local f = self.f
@@ -1029,9 +1254,12 @@ function CB:ApplyWidthRule()
 	if not (bar and bar.SyncNow) then return end
 	local wide = f:GetWidth() >= PIP_LABEL_MIN_W
 	local badge = bar.Badge
+	if badge.cdkpGuild then CB.FitGuestBadge(badge) end
+	local banner = f.GuestBanner
+	if banner and banner.cdkpTeam then banner.Text:SetText(GuestBannerText(banner.cdkpTeam, wide)) end
 	badge.Text:SetShown(wide)
 	badge:SetWidth(wide and 21 + TextWidth(badge.Text) or 14)
-	if wide then HideTooltip(badge) end
+	if wide and not badge.cdkpGuild then HideTooltip(badge) end
 	bar.PipLabel:SetShown(bar.Pip:IsShown() and wide)
 	local btn = bar.SyncNow
 	btn.cdkpSmall = not wide
@@ -1045,6 +1273,12 @@ end
 function CB.BuildSync(bar, badge)
 	badge:EnableMouse(true)
 	badge:SetScript("OnEnter", function(self)
+		if self.cdkpGuild and GameTooltip then                   -- AD-91: at both widths
+			CommDKP:ShowGuestTeamTooltip(self, self.cdkpTeamName, self.cdkpGuild, "ANCHOR_BOTTOMRIGHT")
+			GameTooltip:AddLine(L["GUEST_TT_LIMITS"] or "Bid and roll. No officer actions.", 1, 1, 1, true)
+			GameTooltip:Show()
+			return
+		end
 		local role = self.cdkpRole
 		if not (role and GameTooltip) or CB.f:GetWidth() >= PIP_LABEL_MIN_W then return end
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
@@ -1095,7 +1329,11 @@ function CB.BuildSync(bar, badge)
 	btn.Drain:Hide()
 	btn:SetScript("OnClick", function()
 		local teamId = PipTeam(CB.f)
-		if teamId and PRM.Pull then PRM.Pull:SyncNow(teamId) end
+		if teamId and PRM.IsForeign(teamId) then
+			if PRM.TeamProviderSyncNow then PRM.TeamProviderSyncNow(teamId) end
+		elseif teamId and PRM.Pull then
+			PRM.Pull:SyncNow(teamId)
+		end
 		CB:PaintPips()
 	end)
 	btn:SetScript("OnEnter", function(self)
@@ -1235,16 +1473,33 @@ function CB:Layout()
 	bar.cdkpArchived = archived
 	CB.PaintBar(bar)
 	LayoutArchiveBanner(f, team, teamId, archived)
+	local foreign = team ~= nil and team.meta ~= nil and PRM.IsForeign(teamId)
+	LayoutGuestBanner(f, team, foreign)
 
 	local named = team ~= nil and team.meta ~= nil
 	bar.Picker:SetTeamState({ name = named and team.meta.name or nil, archived = archived, empty = not named,
-		hasRows = #ListTeams() > 0 })
+		hasRows = #ListTeams() > 0 or #ListForeign() > 0 or #ListPending() > 0 })
 	bar.Caption:SetShown(empty)
-	if f.EmptyState then f.EmptyState:SetShown(empty) end
+	if f.EmptyState then
+		if empty then
+			CB.LayoutCards(f.EmptyState)
+			CB.PaintBlockedLink(f.EmptyState)
+		end
+		f.EmptyState:SetShown(empty)
+	end
 
 	local badge = bar.Badge
 	badge:SetShown(team ~= nil)
-	if team then
+	badge.cdkpGuild, badge.cdkpTeamName = nil, nil
+	if foreign then
+		badge.cdkpRole = nil
+		badge.cdkpGuild, badge.cdkpTeamName = W.StripEscapes(team.guild or ""), team.meta.name
+		SetGlyph(badge.Glyph, "banner")
+		badge.Glyph:SetVertexColor(Colour(FOREIGN_HEX))
+		badge.Text:SetTextColor(Colour(FOREIGN_HEX))
+		CB.FitGuestBadge(badge)
+	elseif team then
+		badge.Text:SetWidth(0)
 		local role = RoleBadge(team)
 		SetGlyph(badge.Glyph, role.glyph)
 		badge.Glyph:SetVertexColor(Colour(role.hex))
@@ -1287,12 +1542,11 @@ end
 local sig = {}
 
 local function HasRows(entry)
-	if not (entry and type(entry.member) == "table") then return false end
-	for id in pairs(entry.member) do
+	for id in pairs(entry and type(entry.member) == "table" and entry.member or {}) do
 		local team = PRM:ResolveTeam(id)
 		if team and type(team.meta) == "table" then return true end
 	end
-	return false
+	return #ListForeign() > 0 or #ListPending() > 0
 end
 
 local function Signature(out)
@@ -1311,8 +1565,22 @@ local function Signature(out)
 	local roles = team and team.roles
 	out.roles, out.rv = roles, type(roles) == "table" and roles.rv or nil
 	out.hasRows = HasRows(entry)
+	local foreign = team ~= nil and PRM.IsForeign(teamId)
+	out.guild = foreign and team.guild or nil
+	out.asOf = foreign and team.asOf or nil
+	out.newer = foreign and team.newer or nil
 	local pip = PipTeam(f)
 	out.pip = pip
+	out.wide = f:GetWidth() >= PIP_LABEL_MIN_W
+	out.tray = PRM.Toasts ~= nil and PRM.Toasts:Count() > 0
+	if pip and foreign then
+		local ui = ForeignSync(pip)
+		out.pipState, out.missing = ForeignCode(team, ui), nil
+		out.syncLook, out.syncLeft = SyncLook(ui.manual, ui.auto, ui.outcome, ui.outcomeAt, ui.cooldownLeft)
+		out.syncResult = ResultCode(ui.manual, ui.outcome, ui.outcomeAt)
+		out.syncOfficer, out.syncFail = ui.officer, nil
+		return
+	end
 	if pip and PRM.Trust then
 		out.pipState, out.missing = PRM.Trust:DisplayCode(pip)
 	else
@@ -1327,14 +1595,12 @@ local function Signature(out)
 	else
 		out.syncLook, out.syncLeft, out.syncResult, out.syncOfficer, out.syncFail = nil, nil, nil, nil, nil
 	end
-	out.wide = f:GetWidth() >= PIP_LABEL_MIN_W
-	out.tray = PRM.Toasts ~= nil and PRM.Toasts:Count() > 0
 end
 
 local scratch = {}
 local SIG_KEYS = { "mode", "isPRM", "empty", "guildTip", "communityTip", "ctx", "team", "name", "teamState",
 	"memberState", "roles", "rv", "hasRows", "pip", "pipState", "missing", "wide", "tray",
-	"syncLook", "syncLeft", "syncResult", "syncOfficer", "syncFail" }
+	"syncLook", "syncLeft", "syncResult", "syncOfficer", "syncFail", "guild", "asOf", "newer" }
 
 local function SigChanged()
 	Signature(scratch)

@@ -29,6 +29,7 @@ local concat = table.concat
 local PANEL_W, CARD_W, INSET = 320, 298, 11
 local MIN_H, MAX_H = 252, 400
 local HEADER_H = 66
+local HEADER_SUB_H = 82   -- header with a subtitle line under a title that shares the top row with Back
 local SLOT_H = 32
 local MAX_SLOTS, MAX_OFFICERS = 3, 5
 local ROW_H, ROW_GAP = 40, 4
@@ -218,6 +219,9 @@ local function BuildHeader(p)
 	h.name:SetPoint("TOPLEFT", h, "TOPLEFT", 14, -28)
 	h.date = FS(h, "caption", "LEFT")
 	h.date:SetPoint("TOPLEFT", h, "TOPLEFT", 14, -46)
+	h.sub = FS(h, "caption", "LEFT")
+	h.sub:SetWidth(276)
+	h.sub:Hide()
 	h.rule = h:CreateTexture(nil, "ARTWORK")
 	h.rule:SetPoint("BOTTOMLEFT", h, "BOTTOMLEFT", 0, 0)
 	h.rule:SetPoint("BOTTOMRIGHT", h, "BOTTOMRIGHT", 0, 0)
@@ -536,10 +540,29 @@ local function RenderHeader(p, T, sel, o)
 	end
 	h.name:SetText(o.name)
 	Color(h.name, { r, g, b })
+	-- A subtitle takes the pill's place: the title moves up unless Back holds the top row.
+	local showBack = sel.back and o.backCount and true or false
+	local nameY, dateY, height = -28, -46, HEADER_H
+	if o.subtitle then
+		if showBack then dateY, height = -62, HEADER_SUB_H else nameY = -10 end
+		h.sub:ClearAllPoints()
+		h.sub:SetPoint("TOPLEFT", h, "TOPLEFT", 14, nameY - 18)
+		h.sub:SetText(o.subtitle)
+		Color(h.sub, COMMON.body)
+		h.sub:Show()
+	else
+		h.sub:Hide()
+	end
+	h.name:ClearAllPoints()
+	h.name:SetPoint("TOPLEFT", h, "TOPLEFT", 14, nameY)
+	h.date:ClearAllPoints()
+	h.date:SetPoint("TOPLEFT", h, "TOPLEFT", 14, dateY)
+	h:SetHeight(height)
+	p.headerH = height
 	h.date:SetText(DateText(sel))
 	Color(h.date, COMMON.muted)
 	local back = h.back
-	if sel.back and o.backCount then
+	if showBack then
 		back.label:SetText(LK("CAL_DETAIL_BACK", "All raids (%d)"):format(o.backCount))
 		Paint(back.fill, T.bg2, 1)
 		Edges(back.edges, T.line)
@@ -640,7 +663,7 @@ local function RenderSched(p, T, row, d)
 	end
 	y = y + 6
 	c:ClearAllPoints()
-	c:SetPoint("TOPLEFT", p, "TOPLEFT", INSET, -(HEADER_H + 6))
+	c:SetPoint("TOPLEFT", p, "TOPLEFT", INSET, -((p.headerH or HEADER_H) + 6))
 	c:SetSize(CARD_W, y)
 	c:Show()
 	return y
@@ -694,10 +717,10 @@ end
 ------------------------------------------------
 -- CTA (AD-78 §3.1 navState, §3.2 open failures)
 ------------------------------------------------
-local function PaintCTA(f, T, enabled, reason, view, isGuild)
+local function PaintCTA(f, T, enabled, reason, view, isGuild, tip)
 	local b = f.cta
 	b.cdkpEnabled = enabled
-	b.cdkpTip = isGuild and LK("CAL_DETAIL_CTA_TT_GUILD", "Opens Team Overview")
+	b.cdkpTip = tip or isGuild and LK("CAL_DETAIL_CTA_TT_GUILD", "Opens Team Overview")
 		or (view == "manage" and LK("CAL_DETAIL_CTA_TT_MANAGE", "Opens Manage Team")
 		or LK("CAL_DETAIL_CTA_TT_OVERVIEW", "Opens the read-only Team Overview"))
 	b.label:SetText(LK("CAL_DETAIL_CTA", "Open Team Overview"))
@@ -743,7 +766,7 @@ function Detail:PaintCTA()
 	local reason
 	if state ~= "ok" then reason = WhyText(state)
 	elseif self.openFail then reason = WhyText(FAIL_STATE[self.openFail] or "failed") end
-	PaintCTA(f, T, state == "ok", reason, view, s.kind == "guild")
+	PaintCTA(f, T, state == "ok", reason, view, s.kind == "guild", s.ctaTip)
 end
 
 function Detail:OnCTAEnter(btn)
@@ -782,9 +805,13 @@ function Detail:RenderSingle(row)
 	Chrome(p, T)
 	local d = Describe(row)
 	local backCount = s.back and self.listCount or nil
-	RenderHeader(p, T, s, { pill = kind == "guild" and LK("CAL_DETAIL_KIND_GUILD", "GUILD RAID TEAM")
-		or LK("CAL_DETAIL_KIND_TEAM", "COMMUNITY TEAM"), name = Text(row.teamName), backCount = backCount })
-	local y = HEADER_H + 6
+	-- Optional describe() fields: `subtitle` (replaces the kind pill) and `ctaTip`.
+	local subtitle = d and type(d.subtitle) == "string" and d.subtitle ~= "" and Text(d.subtitle) or nil
+	s.ctaTip = d and type(d.ctaTip) == "string" and d.ctaTip ~= "" and d.ctaTip or nil
+	local pill = not subtitle and (kind == "guild" and LK("CAL_DETAIL_KIND_GUILD", "GUILD RAID TEAM")
+		or LK("CAL_DETAIL_KIND_TEAM", "COMMUNITY TEAM")) or nil
+	RenderHeader(p, T, s, { pill = pill, subtitle = subtitle, name = Text(row.teamName), backCount = backCount })
+	local y = p.headerH + 6
 	y = y + RenderSched(p, T, row, d) + 6
 	y = y + RenderOfficers(p, T, row, d, y)
 	self:PaintCTA()
@@ -818,7 +845,9 @@ function Detail:RenderList(rows)
 		r:SetPoint("TOPLEFT", L, "TOPLEFT", INSET, -((i - 1) * (ROW_H + ROW_GAP)))
 		r.rail:SetColorTexture(ar, ag, ab, 1)
 		r.l1:SetText(WHITE .. Clock(e.startMin) .. "|r " .. MUTED_HEX .. "·|r " .. accHex .. Text(row.teamName) .. "|r")
-		local parts = { accHex .. (row.isGuild and LK("CAL_DETAIL_TAG_GUILD", "GUILD") or LK("CAL_DETAIL_TAG_TEAM", "COMMUNITY")) .. "|r" }
+		local tag = type(e.sub) == "string" and e.sub ~= "" and Text(e.sub)
+			or (row.isGuild and LK("CAL_DETAIL_TAG_GUILD", "GUILD") or LK("CAL_DETAIL_TAG_TEAM", "COMMUNITY"))
+		local parts = { accHex .. tag .. "|r" }
 		local l2 = SlotLine2(e)
 		if l2 ~= "" then parts[#parts + 1] = MUTED_HEX .. l2 .. "|r" end
 		if #row.slots > 1 then

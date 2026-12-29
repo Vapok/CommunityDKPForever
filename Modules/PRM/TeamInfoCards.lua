@@ -832,6 +832,7 @@ end
 ------------------------------------------------
 local COUNCIL_ROW_H, COUNCIL_LINE_H = 22, 18
 local COUNCIL_EDIT_W, COUNCIL_MSG_SECONDS = 232, 3
+local COUNCIL_DIM = 0.5
 local ROLE_X, CHIP_X, CHIP_W, CHIP_H = 206, 366, 58, 14
 
 local function PaintClassName(fs, name, class)
@@ -847,7 +848,9 @@ local function CouncilButtons(card)
 end
 
 local function CouncilFailed(card, why)
-	if why == "role" then
+	if why == "guest" then
+		SetTransient(card, nil)                                -- already printed; drops a queued "Saving…"
+	elseif why == "role" then
 		SetTransient(card, "err", Lk("CTEAM_INFO_NOEDIT", "Could not save: you can no longer edit this team."))
 	elseif why == "roster" then
 		SetTransient(card, "warn", Lk("LC_NOT_ROSTER", "Not on roster."), COUNCIL_MSG_SECONDS)
@@ -1027,7 +1030,7 @@ function Cards.BuildCouncilCard(pane)
 	return card
 end
 
--- model: { auto = { { name, class, roleText } }, autoLine, promoted = { { name, class } } }
+-- model: { auto = { { name, class, roleText } }, autoLine, promoted = { { name, class, ignored } } }
 -- opts: { canEdit, maxRows, onPromote(name, done), onDemote(name, done), resolve(name), complete(text) (optional) }
 function Cards.FillCouncil(card, key, model, opts)
 	if card.key ~= key then                      -- a team change drops the typed name and any message
@@ -1060,6 +1063,10 @@ function Cards.FillCouncil(card, key, model, opts)
 		row.player = m.name
 		PaintClassName(row.Name, m.name, m.class)
 		row.Role:SetText(roleText)
+		local alpha = m.ignored and isPromoted and COUNCIL_DIM or 1
+		row.Name:SetAlpha(alpha)
+		row.Role:SetAlpha(alpha)
+		row.Chip:SetAlpha(alpha)
 		row.Chip:SetShown(isPromoted)
 		row.Demote:SetShown(isPromoted and canEdit)
 		Place(row, COUNCIL_ROW_H)
@@ -1074,7 +1081,10 @@ function Cards.FillCouncil(card, key, model, opts)
 	local autoTag = canEdit and ("  (" .. Lk("LC_AUTO", "auto") .. ")") or ""
 	for _, m in ipairs(auto) do AddRow(m, W.SafeText(m.roleText or "") .. autoTag, false) end
 	local shown = opts.maxRows and math.min(#promoted, opts.maxRows) or #promoted
-	for i = 1, shown do AddRow(promoted[i], "", true) end
+	for i = 1, shown do
+		local m = promoted[i]
+		AddRow(m, m.ignored and Lk("GUEST_IGNORED", "Guild Guest · ignored") or "", true)
+	end
 	for i = used + 1, #card.CouncilRows do card.CouncilRows[i]:Hide() end
 
 	if #promoted > shown then

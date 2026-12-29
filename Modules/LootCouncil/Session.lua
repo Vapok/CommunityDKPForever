@@ -215,9 +215,11 @@ end
 -- Non-pass candidates sharing the top vote count (at least 2), sorted; nil when there is no tie.
 local function TopSet(s)
 	local counts, top = {}, 0
-	for _, cand in pairs(s.votes) do
+	local guildOnly = not (s.ctx and s.ctx.mode == "PRM")           -- same voters as the window's VoteData
+	for voter, cand in pairs(s.votes) do
 		local row = s.rows[cand]
-		if row and row.r ~= "pass" then
+		if row and row.r ~= "pass"
+			and (CommDKP:IsSelf(voter) or not (guildOnly and CommDKP:IsGuildMember(voter) == false)) then
 			counts[cand] = (counts[cand] or 0) + 1
 			if counts[cand] > top then top = counts[cand] end
 		end
@@ -408,9 +410,16 @@ local function HandleResponse(s, sender, msg)
 	return true
 end
 
+-- AD-91 §7.2 (BR-91.22): in Guild mode only a guild member holds a council vote, whatever the role or record says.
+-- Community Teams are cross-guild, so the rule does not apply there.
+local function MayVote(voter, ctx)
+	if not (ctx and ctx.mode == "PRM") and CommDKP:IsGuildMember(voter) ~= true then return false end
+	return LC:IsCouncil(voter, ctx)
+end
+
 local function HandleVote(s, sender, candidate)
 	local voter = CanonName(sender)
-	if not (CommDKP:IsSelf(voter) or LC:IsCouncil(voter, s.ctx)) then
+	if not (CommDKP:IsSelf(voter) or MayVote(voter, s.ctx)) then
 		Trace("lc: vote from %s dropped (not council)", tostring(voter))
 		return false
 	end

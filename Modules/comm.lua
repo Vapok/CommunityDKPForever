@@ -25,15 +25,15 @@ function CommDKP:ValidateSender(sender)                -- AD-55 §4.4.1 (CDKP-05
   local result, definitive
   if rankIndex == 1 then
     result, definitive = true, true
+  elseif not rankIndex then
+    result, definitive = false, true   -- AD-91 §7.2 (BR-91.22): not a guild member, the whitelist cannot grant it
   elseif #wl > 0 then
     result, definitive = false, true
     for i = 1, #wl do if CommDKP:SamePlayer(wl[i], who) then result = true; break end end
-  elseif rankIndex then
+  else
     local f = CommDKP:GetRankOfficerFlag(rankIndex)
     if f == nil then result, definitive = false, false  -- AD-34.4: unresolved fails closed, NOT memoized
     else result, definitive = f, true end
-  else
-    result, definitive = false, true
   end
   local R = CommDKP:GuildRoster_Get()
   if memoOK and definitive and R.built and R.count > 0 then CommDKP:SenderMemo_Put(sender, wl, result) end
@@ -143,6 +143,10 @@ function CommDKP.Sync:OnCommReceived(prefix, message, distribution, sender)
     --]]
 
     if success then
+      -- AD-91 §7.3: frames of a Guest Team's host are consumed before the own-guild officer gate
+      local G = CommDKP.Guest and CommDKP.Guest.Live
+      if G and G:Handle(prefix, _objReceived, sender, distribution) then return end
+
       if prefix == "CommDKPBidder" then
         CommDKP:BidderReceived(_objReceived, sender, distribution);
         return;
@@ -219,6 +223,10 @@ local function WithStack(e)
 end
 
 function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
+  -- AD-91 §13 (91-28a): HostLive (loads later) notes an opened auction here instead of wrapping SendData (AD-57).
+  local Host = CommDKP.Guest and CommDKP.Guest.HostLive
+  if Host and Host.OnSendData then Host:OnSendData(prefix, data) end
+
   -- AD-37.7.2: in a PRM context only Guild Mode traffic leaves, built under GM; everything else fails closed (§2.7).
   local PRM = CommDKP.PRM
   if PRM and PRM.routing then
@@ -481,6 +489,8 @@ local function ProcessBidderData(data, sender)
   if CommDKP.LootCouncil and CommDKP.LootCouncil.OnBidder and CommDKP.LootCouncil:OnBidder(data, sender) then return end
   if not (core.BidInProgress and core.IsOfficer) then return end
   if data == nil or data == "pass" then return end  -- TODO: surface passes to the auctioneer at some point.
+  -- AD-91 §7.6: HostLive:Classify; an ended Guest Pass is refused in DKP modes (the bidder is told)
+  if CommDKP.ClassifyAndRefuse and CommDKP:ClassifyAndRefuse(sender, data) then return end
   CommDKP_CHAT_MSG_WHISPER(data, sender);
 end
 

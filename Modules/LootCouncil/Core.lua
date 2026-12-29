@@ -341,6 +341,12 @@ local function IsTeamCtx(ctx)
 	return ctx ~= nil and ctx.mode == "PRM"
 end
 
+-- AD-91 §7.3 / §7.5: nobody holds council authority in a Guest Team, whatever their guild rank or the record says.
+local function IsForeignCtx(ctx)
+	local PRM = CommDKP.PRM
+	return IsTeamCtx(ctx) and PRM ~= nil and PRM.IsForeign ~= nil and PRM.IsForeign(ctx.teamId) == true
+end
+
 -- Runs fn under ctx; nil when the context is no longer valid.
 local function InCtx(ctx, fn, ...)
 	local PRM = CommDKP.PRM
@@ -360,7 +366,9 @@ end
 function LC:IsAuto(name, ctx)
 	name = name or CommDKP:GetPlayerName()
 	if not IsPlayerArg(name) then return false end
-	return CommDKP:CanManage("any.officer", name, Ctx(ctx)) and true or false
+	ctx = Ctx(ctx)
+	if IsForeignCtx(ctx) then return false end
+	return CommDKP:CanManage("any.officer", name, ctx) and true or false
 end
 
 function LC:CanPromote(ctx)
@@ -371,6 +379,7 @@ end
 function LC:IsPromoted(name, ctx, team)
 	if not IsPlayerArg(name) then return false end
 	ctx = Ctx(ctx)
+	if IsForeignCtx(ctx) then return false end
 	if IsTeamCtx(ctx) then
 		local TI = CommDKP.PRM.TeamInfo
 		local team = CommDKP.PRM:ResolveTeam(ctx.teamId)
@@ -381,6 +390,21 @@ function LC:IsPromoted(name, ctx, team)
 	return (idx and TI.IsPromoted(idx, name)) and true or false
 end
 
+-- The record is on, whether or not the player is still in the guild (AD-91 §13). For display and the
+-- add/remove choice only: never grants authority, that is IsPromoted.
+function LC:IsListed(name, ctx)
+	if not IsPlayerArg(name) then return false end
+	ctx = Ctx(ctx)
+	if IsTeamCtx(ctx) then return self:IsPromoted(name, ctx) end
+	local TI = CommDKP.GuildSync and CommDKP.GuildSync.TeamInfo
+	local idx = TI and GuildIdx()
+	if not idx then return false end
+	for _, listed in ipairs(TI.CouncilList(idx)) do
+		if CommDKP:SamePlayer(listed, name) then return true end
+	end
+	return false
+end
+
 function LC:IsCouncil(who, ctx, team)
 	ctx = Ctx(ctx)
 	who = who or CommDKP:GetPlayerName()
@@ -388,6 +412,7 @@ function LC:IsCouncil(who, ctx, team)
 end
 
 local function ReportFailure(why)
+	if why == "guest" then return end                          -- TI:SetCouncil already printed it
 	local text
 	if why == "role" then text = LK("CTEAM_INFO_NOEDIT", "Could not save: you can no longer edit this team.")
 	elseif why == "roster" then text = LK("LC_NOT_ROSTER", "Not on roster.")

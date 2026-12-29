@@ -179,7 +179,7 @@ function P1.TeamName(teamKey)
 		local ok, v = pcall(CommDKP.GetTeamName, CommDKP, id)
 		name = ok and v or nil
 	elseif kind == "t" then
-		local team = CommDKP.PRM and CommDKP.PRM.Store and CommDKP.PRM.Store:GetTeam(id)
+		local team = CommDKP.PRM and CommDKP.PRM:ResolveTeam(id)   -- AD-91: Guest Teams too
 		name = team and team.meta and team.meta.name
 	end
 	local W = CommDKP.Widgets

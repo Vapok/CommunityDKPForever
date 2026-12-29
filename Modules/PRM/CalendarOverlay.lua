@@ -21,6 +21,10 @@ local sort = table.sort
 local NUM_TILES = 42
 local MAX_CHIPS = 2
 local DIM_ALPHA = 0.55
+local CHIP_H, CHIP2_H, CHIP_GAP = 13, 28, 2
+local CHIP_TOP = -20
+local TWO_LINE_MIN_TILE = 84   -- AD-91 §8: a shorter day tile keeps every chip on one line
+local ICON_W = 12
 
 local installed = false
 local detailEnsured = false   -- N1: file-local (no extra field on Blizzard's day buttons)
@@ -38,6 +42,14 @@ end
 
 local function GoodNumber(v)
 	return type(v) == "number" and not IsSecret(v) and v == v
+end
+
+-- Optional entry fields any source may set: `sub` (second chip line, also used as the entry's kind tag) and
+-- `glyph` (Widgets atlas glyph drawn before the time).
+local function SubText(e)
+	local s = e and e.sub
+	if type(s) ~= "string" or IsSecret(s) or s == "" then return nil end
+	return s
 end
 
 -- Runs fn(...) so that an overlay bug can never break the stock Calendar.
@@ -287,13 +299,18 @@ function Overlay.OnWatcherEvent(self, event)
 		end
 end
 
+local function HideExtras(c)
+	if c.sub then c.sub:Hide() end
+	if c.icon then c.icon:Hide() end
+end
+
 local function HideChips(b)
 	local chips = b.cdkpChips
 	if not chips then return end
 	for i = 1, MAX_CHIPS do
 		local c = chips[i]
 		if c then
-			c.rail:Hide(); c.pill:Hide(); c.text:Hide(); c.glyph:Hide()
+			c.rail:Hide(); c.pill:Hide(); c.text:Hide(); c.glyph:Hide(); HideExtras(c)
 			Overlay.ChipHover(c, false)
 			c:Hide()
 			c.entry, c.more, c.dateKey = nil, nil, nil
@@ -360,8 +377,8 @@ local function MakeChips(b)
 	local chips = {}
 	for i = 1, MAX_CHIPS do
 		local chip = CreateFrame("Button", nil, b)
-		local y = (i == 1) and -20 or -35
-		chip:SetSize(((b.GetWidth and b:GetWidth()) or 100) - 8, 13)
+		local y = CHIP_TOP - (i - 1) * (CHIP_H + CHIP_GAP)
+		chip:SetSize(((b.GetWidth and b:GetWidth()) or 100) - 8, CHIP_H)
 		chip:SetPoint("TOPLEFT", b, "TOPLEFT", 4, y)
 		chip:RegisterForClicks("LeftButtonUp")
 		chip:EnableMouse(true)
@@ -375,7 +392,7 @@ local function MakeChips(b)
 		pill:SetColorTexture(0.031, 0.055, 0.051, 0.84)
 		pill:SetPoint("TOPLEFT", chip, "TOPLEFT", 0, 0)
 		rail:SetPoint("TOPLEFT", chip, "TOPLEFT", 0, 0)
-		rail:SetSize(3, 13)
+		rail:SetSize(3, CHIP_H)
 		text:SetJustifyH("LEFT")
 		if text.SetWordWrap then text:SetWordWrap(false) end
 		text:SetPoint("TOPLEFT", chip, "TOPLEFT", 5, -1)
@@ -385,6 +402,7 @@ local function MakeChips(b)
 		if W and W.SetGlyph then pcall(W.SetGlyph, glyph, "chevright") end
 		glyph:Hide()
 		chip.pill, chip.rail, chip.text, chip.glyph = pill, rail, text, glyph
+		chip.textX = 5
 		chip.hoverEdges = MakeEdges(chip, 1, 0, 1)
 		EdgesColor(chip.hoverEdges, 1, 1, 1, 0.55)
 		chip.selEdges = MakeEdges(chip, 2, 1, 1.5)
@@ -401,12 +419,56 @@ local function MakeChips(b)
 	return chips
 end
 
-local function SizeChip(b, c)
+-- The second line and its glyph are built on the first entry that needs them: a stock chip gains no regions.
+local function SubLine(c)
+	if c.sub then return c.sub end
+	local sub = c:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	sub:SetJustifyH("LEFT")
+	if sub.SetWordWrap then sub:SetWordWrap(false) end
+	sub:SetPoint("TOPLEFT", c.text, "BOTTOMLEFT", 0, -1)   -- follows the pressed offset of line 1
+	sub:SetTextColor(RGB("textMuted", 0.6, 0.6, 0.6))
+	c.sub = sub
+	return sub
+end
+
+local function Icon(c)
+	if c.icon then return c.icon end
+	local icon = c:CreateTexture(nil, "ARTWORK", nil, 7)
+	icon:SetSize(10, 10)
+	icon:SetPoint("TOPLEFT", c, "TOPLEFT", 5, -2)
+	c.icon = icon
+	return icon
+end
+
+-- Places one chip at running offset `y` and returns its height. `e` is nil for the "+%d more" chip.
+local function LayoutChip(b, c, e, y)
 	local w = (b.GetWidth and b:GetWidth() or 100) - 8
 	if w < 20 then w = 20 end
-	c:SetWidth(w)
-	c.pill:SetSize(w, 13)
-	c.text:SetWidth(w - 14)
+	local two = SubText(e) ~= nil and ((b.GetHeight and b:GetHeight()) or 0) >= TWO_LINE_MIN_TILE
+	local h = two and CHIP2_H or CHIP_H
+	local W = CommDKP.Widgets
+	local glyph = e and type(e.glyph) == "string" and W and W.SetGlyph and W.GLYPH and W.GLYPH[e.glyph] and e.glyph
+	HideExtras(c)
+	if glyph then
+		local icon = Icon(c)
+		W.SetGlyph(icon, glyph)
+		icon:SetVertexColor(RGB("prmHi", 0.31, 0.72, 0.69))
+		icon:Show()
+	end
+	c.textX = glyph and (5 + ICON_W) or 5
+	c:SetPoint("TOPLEFT", b, "TOPLEFT", 4, y)   -- same anchor point: replaces the previous offset
+	c:SetSize(w, h)
+	c.pill:SetSize(w, h)
+	c.rail:SetSize(3, h)
+	c.text:SetPoint("TOPLEFT", c, "TOPLEFT", c.textX, -1)
+	c.text:SetWidth(w - c.textX - 9)
+	if two then
+		local sub = SubLine(c)
+		sub:SetWidth(w - c.textX - 2)
+		sub:SetText(Plain(e.sub))
+		sub:Show()
+	end
+	return h
 end
 
 -- Alpha is applied per region (not on the frame) so the selected outline stays at full alpha (AD-78 §2.1).
@@ -417,6 +479,8 @@ local function ShowChip(c, text, alpha, r, g, b, more)
 	c.pill:Show(); c.rail:Show(); c.text:Show()
 	if more then c.glyph:Show() else c.glyph:Hide() end
 	c.pill:SetAlpha(alpha); c.rail:SetAlpha(alpha); c.text:SetAlpha(alpha); c.glyph:SetAlpha(alpha)
+	if c.sub then c.sub:SetAlpha(alpha) end
+	if c.icon then c.icon:SetAlpha(alpha) end
 end
 
 -- Click / hover / press (AD-78 §2.4). Chip hover forwards the day tooltip with the chip as owner.
@@ -434,7 +498,7 @@ end
 function Overlay.OnChipPress(chip, down)
 	chip.pressed = down and true or nil
 	if chip.text and chip.text.SetPoint then
-		chip.text:SetPoint("TOPLEFT", chip, "TOPLEFT", 5, down and -2 or -1)
+		chip.text:SetPoint("TOPLEFT", chip, "TOPLEFT", chip.textX or 5, down and -2 or -1)
 	end
 end
 
@@ -537,13 +601,15 @@ function Overlay.Paint()
 					local dateKey = (mm and mm.year * 10000 + mm.month * 100 + day) or 0
 					b.cdkpWday, b.cdkpDateKey = TeamInfo.Weekday(mm.year, mm.month, day), dateKey
 					local lvl = TopLevel(b)
+					local y = CHIP_TOP
 					for k = 1, MAX_CHIPS do
 						local c, e = chips[k], list[k]
-						SizeChip(b, c)
+						local isMore = k == MAX_CHIPS and #list > MAX_CHIPS
+						y = y - LayoutChip(b, c, not isMore and e or nil, y) - CHIP_GAP
 						c:SetFrameLevel(lvl)   -- our chip only, recomputed on every paint (AD-78 §2.4)
 						c.dateKey = dateKey
 						c.entry, c.more = nil, false
-						if k == MAX_CHIPS and #list > MAX_CHIPS then
+						if isMore then
 							local mr, mg, mb = RGB("textMuted", 0.6, 0.6, 0.6)
 							c.more = true
 							ShowChip(c, LK("CAL_MORE", "+%d more"):format(#list - 1), alpha, mr, mg, mb, true)
@@ -558,7 +624,7 @@ function Overlay.Paint()
 							end
 							ShowChip(c, Overlay.ChipTime(e.startMin) .. " " .. nameHex .. e.teamName .. "|r", alpha, r, g, bl, false)
 						else
-							c.rail:Hide(); c.pill:Hide(); c.text:Hide(); c.glyph:Hide()
+							c.rail:Hide(); c.pill:Hide(); c.text:Hide(); c.glyph:Hide(); HideExtras(c)
 							Overlay.ChipHover(c, false)
 							c:Hide()
 						end
@@ -637,7 +703,11 @@ function Overlay.OnEnter(self, owner)
 		if e.durMin then parts[#parts + 1] = TeamInfo.FormatDur(e.durMin) end
 		if type(e.label) == "string" and e.label ~= "" then parts[#parts + 1] = e.label end
 		local detail = table.concat(parts, " · ")
-		if mixed then
+		local sub = SubText(e)
+		if sub then   -- AD-91 §8: the second line in full; it replaces the Guild / Community tag
+			tip:AddLine("   " .. Plain(sub), 0.7, 0.7, 0.7)
+		end
+		if mixed and not sub then
 			local kindHex = e.isGuild and GOLD_HEX or hex
 			local tag = e.isGuild and LK("CAL_TT_KIND_GUILD", "Guild") or LK("CAL_TT_KIND_TEAM", "Community")
 			detail = "   " .. kindHex .. tag .. "|r" .. (detail ~= "" and (" · " .. detail) or "")

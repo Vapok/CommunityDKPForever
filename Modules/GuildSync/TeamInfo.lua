@@ -188,10 +188,11 @@ local function Canonical(name)
 	return Store and Store.CanonicalName(name) or nil
 end
 
+-- AD-91 §7.2 (BR-91.22): a record only counts while the name is on the guild roster (unloaded roster = no).
 function TI.IsPromoted(idx, name)
 	local n = Canonical(name)
 	local rec = n and CouncilRecord(idx, n)
-	return rec ~= nil and rec.on == true
+	return rec ~= nil and rec.on == true and CommDKP:IsGuildMember(n) == true
 end
 
 -- The guild team's roster row for name (case-insensitive fallback), or nil.
@@ -204,7 +205,8 @@ function TI.RosterRow(idx, name)
 end
 
 -- done(ok, why) runs exactly once, synchronously. Returns true. Promote needs the name on the team roster; demote
--- also accepts an existing record, so a member who left the roster can still be removed.
+-- also accepts an existing record, so a member who left the roster can still be removed. Promote also needs a guild
+-- member (AD-91 §7.2: "guest", or "notready" while the roster is loading); demote never does.
 function TI:SetCouncil(idx, name, on, done)
 	done = done or NOP
 	idx = tostring(idx)
@@ -217,6 +219,17 @@ function TI:SetCouncil(idx, name, on, done)
 	local rec = not on and canon and CouncilRecord(idx, canon)
 	if not (canon and (row or rec)) then done(false, "roster"); return true end
 	if rec then canon = rec.n or canon end
+	if on then
+		local member = CommDKP:IsGuildMember(canon)
+		if member == nil then done(false, "notready"); return true end
+		if not member then
+			local L = core.L
+			CommDKP:Print(((L and L["GUEST_IS_GUEST"]) or "%s is a guest. <%s> members only.")
+				:format(Plain(canon), Plain(GetGuildInfo("player") or "")))
+			done(false, "guest")
+			return true
+		end
+	end
 	local ok, why = GS.Adapter:AuthorCouncil(idx, canon, on)
 	done(ok == true, why)
 	return true

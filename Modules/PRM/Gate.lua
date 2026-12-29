@@ -225,10 +225,15 @@ local function ClaimRefuses(spec, ctx)
 end
 
 -- spec = { action = PRM.ACTIONS.*, describe = "award [item] to Mira for 40 DKP", commit = fn, automated = bool,
--- owner = window to refocus after the popup (optional) }. Returns "done" | "refused" | "asking".
+-- owner = window to refocus after the popup (optional) }. Returns "done" | "refused" | "asking"; a foreign team's
+-- context returns "refused", "foreign" (AD-91 §4.2: nothing is committed, asked or announced).
 function CommDKP:GateCommit(spec)
 	local ctx = PRM:GetActiveContext()
 	if not PRM:IsPRMContext(PRM:GetExecContext()) then ctx = PRM:GetExecContext() end   -- D-38.15: work under RunGM gates as Guild
+	if PRM:IsPRMContext(ctx) and PRM.IsForeign(ctx.teamId) then
+		PRM:Trace("gate: commit refused, foreign team")
+		return "refused", "foreign"
+	end
 	if ClaimRefuses(spec, ctx) then return "refused" end
 	if not PRM:IsPRMContext(ctx) then
 		if not CommDKP:GuildCommitAllowed() then

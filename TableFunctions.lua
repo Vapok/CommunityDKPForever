@@ -829,14 +829,52 @@ local function ApplyPlusOneMenu(menu)
 	CollapseSpacers(menu)
 end
 
+-- CDKP-091 (UX §1.4): for an officer in Guild Mode, a non-guild roster name gives (team index, Pass record or nil);
+-- anyone else gives nothing. An unloaded guild roster (nil) is not "non-guild".
+local function GuestRow(name)
+	local Guest = CommDKP.Guest
+	local UI = Guest and Guest.OfficerUI
+	if not (UI and UI:Available()) then return nil end
+	if CommDKP.PRM and CommDKP.PRM.uiMode == "PRM" then return nil end
+	if type(name) ~= "string" or (issecretvalue and issecretvalue(name)) then return nil end
+	if CommDKP:IsGuildMember(name) ~= false then return nil end
+	local idx = tostring(CommDKP:GetCurrentTeamIndex())
+	return idx, Guest.Pass:Get(idx, name)
+end
+
+local GUEST_RESEND_COOLDOWN = 60                                 -- Pass.lua enforces it; here it only greys the item
+local function ApplyGuestMenu(menu, rec)
+	if not rec or #core.SelectedData > 1 then return end
+	local name = rec.player
+	local idx, pass = GuestRow(name)
+	if not idx then return end
+	local item = { notCheckable = true }
+	local wait = pass and pass.st == "INV" and GUEST_RESEND_COOLDOWN - (math.floor(GetServerTime()) - pass.ts) or 0
+	if pass and pass.st == "ACT" then
+		item.text, item.disabled = L["GUEST_PASS_ACTIVE"], true
+	elseif wait > 0 then
+		item.text, item.disabled = L["GUEST_MENU_WAIT"]:format(wait), true
+	else
+		item.text = L["GUEST_INVITE_AS"]
+		item.func = function()
+			LibDD:CloseDropDownMenus()
+			local d = CommDKP.Guest.OfficerDialogs
+			if d and d.OpenInvite then d:OpenInvite(idx, name) end
+		end
+	end
+	tinsert(menu, { text = " ", notCheckable = true, disabled = true })
+	tinsert(menu, item)
+	CollapseSpacers(menu)
+end
+
 -- AD-86 §3.5: one Add / Remove entry for promoted members, Loot Council only. LootCouncil (86M+) supplies CanPromote,
--- IsAuto, IsPromoted and SetPromoted; without it nothing is added. Auto members (officers) get no entry.
+-- IsAuto, IsListed and SetPromoted; without it nothing is added. Auto members (officers) get no entry.
 local function ApplyLootCouncilMenu(menu, rec)
 	local LC = CommDKP.LootCouncil
-	if not (rec and #core.SelectedData < 2 and LC and LC.CanPromote and LC.IsPromoted and LC.SetPromoted) then return end
+	if not (rec and #core.SelectedData < 2 and LC and LC.CanPromote and LC.IsListed and LC.SetPromoted) then return end
 	local name = rec.player
 	if not LC:CanPromote() or (LC.IsAuto and LC:IsAuto(name)) then return end
-	local on = not LC:IsPromoted(name)
+	local on = not LC:IsListed(name)                           -- CDKP-091: a departed member can still be removed
 	tinsert(menu, { text = " ", notCheckable = true, disabled = true })
 	tinsert(menu, { text = on and (L["LC_MENU_ADD"] or "Add to Loot Council") or (L["LC_MENU_REMOVE"] or "Remove from Loot Council"),
 		notCheckable = true, func = function()
@@ -1176,6 +1214,8 @@ local function RightClickMenu(self)
 		end })
 	end
 
+	ApplyGuestMenu(menu, core.WorkingTable[self.index])      -- CDKP-091: last, so it is never greyed or re-indexed
+
 	LibDD:EasyMenu(menu, menuFrame, "cursor", 0 , 0, "MENU", 1);
 end
 
@@ -1226,6 +1266,11 @@ local function Row_OnEnter(self)
 	local player = self.player
 	if not player then return end
 	CommDKP:ShowPlayerHistoryTooltip(self, player)                     -- AD-24.2.5 (BR-17.1)
+	local _, pass = GuestRow(player)                                   -- CDKP-091 (UX §1.4)
+	if pass and (pass.st == "ACT" or pass.st == "INV") then
+		GameTooltip:AddLine(L[pass.st == "ACT" and "GUEST_PASS_ACTIVE" or "GUEST_ROSTER_INVITE_SENT"], 0.545, 0.855, 0.824)
+		GameTooltip:Show()
+	end
 	if self.cdkpRosterPRM then ShowPromoteFor(self, player) end         -- set by PaintRosterRow, cleared by ClearRosterRow
 end
 local function Row_OnLeave(self)

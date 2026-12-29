@@ -91,8 +91,34 @@ function PRM:SVNameOf(t)
 	return nil
 end
 
+------------------------------------------------
+-- AD-91 §4.2: foreign teams. A provider may resolve ids that are not Community Teams of this client. Such a team is
+-- shown through the same context, but no PRM code ever writes to it, rebuilds it or names it on the wire.
+-- Hooks, all optional (unset means PRM behaves exactly as before):
+--   PRM.TeamProvider(teamId)                       the record ({ meta, roles, db, mat }), or nil
+--   PRM.TeamProviderHeld(teamId, charKey)          true if this character may view it
+--   PRM.TeamProviderActivate(teamId, charKey)      persists the viewed foreign team; teamId nil clears it
+--   PRM.ForeignSend(teamId, prefix, data, target)  the only send a foreign context has (a bid)
+------------------------------------------------
+local function Provided(teamId)
+	local provider = PRM.TeamProvider
+	if not provider or type(teamId) ~= "string" then return nil end
+	local team = provider(teamId)
+	return type(team) == "table" and team or nil
+end
+
+local function Stored(teamId)
+	local S = PRM.Store
+	return S and S.GetTeam and S:GetTeam(teamId) or nil
+end
+
+-- True only for a provider-only id: a Community Team in the store always wins.
+function PRM.IsForeign(teamId)
+	return Stored(teamId) == nil and Provided(teamId) ~= nil
+end
+
 function PRM:ResolveTeam(teamId)
-	return self.Store and self.Store.GetTeam and self.Store:GetTeam(teamId) or nil
+	return Stored(teamId) or Provided(teamId)
 end
 
 local function TeamIndex(teamIndex)
@@ -129,7 +155,10 @@ function PRM:RouteGet(dbTable, hasTeams, teamIndex)
 		return {}
 	end
 	local bucket = team.mat[name]
-	if bucket["0"] == nil then bucket["0"] = {} end
+	if bucket["0"] == nil then
+		if PRM.IsForeign(ctx.teamId) then return {} end   -- AD-91: resolution never writes into a foreign record
+		bucket["0"] = {}
+	end
 	return bucket["0"]
 end
 
@@ -141,6 +170,10 @@ function PRM:RouteSet(dbTable, hasTeams, value, teamIndex)
 	local team = self:ResolveTeam(ctx.teamId)
 	if not team then
 		self:Trace("route: no team")
+		return
+	end
+	if PRM.IsForeign(ctx.teamId) then                      -- AD-91: a foreign record is read-only here
+		self:Trace("route: %s of a foreign team is not written", name)
 		return
 	end
 
@@ -185,7 +218,8 @@ function PRM:ValidateContext(ctx)
 	if ctx == self.GM_CTX then return true end
 	if type(ctx) ~= "table" or ctx.mode ~= "PRM" then return false, "invalid_ctx" end
 	if not self.Store then return false, "no_team" end
-	if self.Store.readOnly then return false, "store_readonly" end
+	-- AD-91: a read-only Community store says nothing about a foreign record, which lives outside it
+	if self.Store.readOnly and not PRM.IsForeign(ctx.teamId) then return false, "store_readonly" end
 	if not self:ResolveTeam(ctx.teamId) then return false, "no_team" end
 	return true
 end
@@ -331,17 +365,27 @@ function PRM:SwitchContext(newCtx, opts)
 	local Store = self.Store
 	local me = Store and Store.GetMyCharKey and Store:GetMyCharKey()
 	local entry = me and Store.GetCharEntry and Store:GetCharEntry(me)
+	local foreign = toPRM and PRM.IsForeign(newCtx.teamId)
 	if toPRM then
 		if not me then return false, "not_ready" end
-		if not (entry and entry.member and entry.member[newCtx.teamId]) then return false, "not_member" end
+		if foreign then
+			if not (self.TeamProviderHeld and self.TeamProviderHeld(newCtx.teamId, me)) then return false, "not_member" end
+		elseif not (entry and entry.member and entry.member[newCtx.teamId]) then
+			return false, "not_member"
+		end
 	end
 
 	if not self:IsPRMContext(active) then core.GMIsOfficer = core.IsOfficer end
 	self:_Apply(newCtx)
 	self._active = newCtx
-	if entry and not (opts and opts.persist == false) then  -- AD-40 R40-2: fallbacks and login restore never persist
-		entry.mode = newCtx.mode
-		if toPRM then entry.active = newCtx.teamId end     -- GM keeps "active" as the last PRM team
+	if not (opts and opts.persist == false) then           -- AD-40 R40-2: fallbacks and login restore never persist
+		-- AD-91: a guest-only character may have no entry yet; EnsureCharEntry refuses on a read-only store
+		if foreign and not entry then entry = Store:EnsureCharEntry(me) end
+		if entry and not Store.readOnly then
+			entry.mode = newCtx.mode
+			if toPRM and not foreign then entry.active = newCtx.teamId end   -- GM keeps "active" as the last PRM team
+		end
+		if toPRM and self.TeamProviderActivate then self.TeamProviderActivate(foreign and newCtx.teamId or nil, me) end
 	end
 
 	-- The switch is committed; a UI error must not leave it half done.

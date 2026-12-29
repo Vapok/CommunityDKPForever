@@ -425,6 +425,7 @@ end
 local function WritableTeam(teamId)
 	if PRM.Store.readOnly then return nil, "readonly" end
 	if IsSecret(teamId) or type(teamId) ~= "string" then return nil, "no_team" end
+	if PRM.IsForeign(teamId) then return nil, "foreign" end      -- AD-91 §4.2: covers Append, Ingest, checkpoints, AdoptBase
 	local team = PRM:ResolveTeam(teamId)
 	if not (team and type(team.log) == "table" and type(team.roles) == "table") then return nil, "no_team" end
 	return team
@@ -762,6 +763,7 @@ local fold = setmetatable({}, { __mode = "k" })           -- [team] = cache (see
 
 -- AD-64 §4.1 / D-64.8: drop the cache (an out-of-band mutation happened) and rebuild from the log.
 function Ops:InvalidateFold(teamId)
+	if PRM.IsForeign(teamId) then return end                  -- AD-91 §4.2: no log, a rebuild would wipe mat
 	local team = PRM:ResolveTeam(teamId)
 	if team then fold[team] = nil end
 	Probe("invalidate")
@@ -1554,6 +1556,7 @@ end
 
 -- Steps 1-5, as the body of a coroutine. tick() yields when the slice budget is spent.
 local function Run(teamId, tick)
+	if PRM.IsForeign(teamId) then return end                  -- AD-91 §4.2: the only path to Commit, guarded again
 	local team = PRM:ResolveTeam(teamId)
 	if not (team and type(team.mat) == "table") or PRM.Store.readOnly then return end
 
@@ -1963,6 +1966,7 @@ end
 -- AD-64 R-6: a queued rebuild has not read the log yet and absorbs the op; a running one keeps its progress and
 -- owes exactly one follow-up. Never discards a coroutine (I-64.9).
 function Ops:ScheduleMaterialize(teamId)
+	if PRM.IsForeign(teamId) then return end                  -- AD-91 §4.2
 	local job = PendingMaterialize(teamId)
 	if job then
 		if job.co ~= nil then job.again = true; Probe("again") end
@@ -1975,6 +1979,8 @@ function Ops:IsSettled(teamId) return PendingMaterialize(teamId) == nil end
 
 -- Returns true, fn's results when fn ran now; false, "queued" otherwise (AD-64 R-7).
 function Ops:WhenSettled(teamId, fn)
+	-- AD-91 §4.2: nothing is ever rebuilt or queued; fn gets a refusal reason, as on "busy", so its caller finishes
+	if PRM.IsForeign(teamId) then return true, fn("foreign") end
 	local list = waiters[teamId]
 	if PendingMaterialize(teamId) == nil and not (list and list[1]) then
 		local team = PRM:ResolveTeam(teamId)
@@ -1994,6 +2000,7 @@ end
 -- Test helper / ceiling path: drops any pending rebuild and runs a fresh one to completion. Does not run waiters
 -- synchronously; unless noNote, it wakes them through the driver like a finished job.
 function RebuildNow(teamId, noNote)
+	if PRM.IsForeign(teamId) then return end                  -- AD-91 §4.2
 	local pending = PendingMaterialize(teamId)
 	if pending then Remove(pending) end
 	local job = MaterializeJob(teamId)
@@ -2207,6 +2214,7 @@ function Ops:BuildBase(teamId, K, cutOp, done)
 		if done then done(base, why) end
 		return base
 	end
+	if PRM.IsForeign(teamId) then Fin(nil, "foreign") return false end   -- AD-91 §4.2
 	local team = PRM:ResolveTeam(teamId)
 	if not (team and type(team.log) == "table" and type(team.roles) == "table") then Fin(nil, "no_team") return false end
 	if PRM.Store.readOnly then Fin(nil, "readonly") return false end
@@ -2409,7 +2417,7 @@ end
 
 function Ops:GetVV(teamId)
 	local team = PRM:ResolveTeam(teamId)
-	if not team then return {} end
+	if not team or PRM.IsForeign(teamId) then return {} end   -- AD-91 §4.2: the walk below writes _pinRepair
 	local vv = vvCache[team]
 	if not vv then
 		local repair
@@ -2756,6 +2764,7 @@ end
 -- Records whatever differs between the team's settings and its log. Returns ok, number of changes recorded, why.
 -- Nothing to do (not a team, no right to edit its settings, no change) is ok.
 function Ops:RecordSettingsDiff(teamId)
+	if PRM.IsForeign(teamId) then return true, 0 end          -- AD-91 §4.2: nothing of a foreign team is recorded
 	local ctx = teamId and PRM:TeamContext(teamId)
 	local team = ctx and PRM:ResolveTeam(teamId)
 	if not (team and type(team.db) == "table" and PRM:IsPRMContext(ctx)
@@ -2794,6 +2803,12 @@ end
 function Ops:AdaptSend(prefix, data, target, targetTeam, prio)
 	local map = CommDKP.Sync.PRM_SEND_MAP
 	local m = map and map[prefix]
+	local teamId = PRM:GetExecContext().teamId
+	if PRM.IsForeign(teamId) then                             -- AD-91 §4.2: only a bid leaves a foreign context
+		if m and m.live == "BID" and PRM.ForeignSend then return PRM.ForeignSend(teamId, prefix, data, target) end
+		PRM:Trace("ops: %s is not sent for a foreign team", tostring(prefix))
+		return
+	end
 	if not m then
 		PRM:Trace("ops: %s is not sent in Player-Ran Mode", tostring(prefix))
 		return
@@ -2802,7 +2817,6 @@ function Ops:AdaptSend(prefix, data, target, targetTeam, prio)
 		CommDKP:BidderLocal(data)
 		return
 	end
-	local teamId = PRM:GetExecContext().teamId
 	if m.op then
 		Record(teamId, m, data)
 		return
@@ -2841,7 +2855,7 @@ function Ops:HydrateAll()
 	if S.readOnly then return true end
 	local CB = PRM.ContextBar                                -- ContextBar loads after Ops: resolved lazily
 	local active = CB and CB.DefaultTeam and CB:DefaultTeam()
-	if active then self:ScheduleMaterialize(active) end
+	if active and not PRM.IsForeign(active) then self:ScheduleMaterialize(active) end
 	for _, id in ipairs(S:ListTeamIds()) do
 		if id ~= active and not S.IsReservedKey(id) then self:ScheduleMaterialize(id) end
 	end

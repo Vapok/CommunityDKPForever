@@ -412,15 +412,14 @@ end)
 -- An auction or loot window this officer opened.
 function Host:OnWindow() opened() end
 
-local sendData = CommDKP.Sync.SendData
-function CommDKP.Sync:SendData(prefix, data, ...)
+-- Called by Sync:SendData (comm.lua) before it routes anything: a BidInfo sent outside a team context
+function Host:OnSendData(prefix, data)
 	if prefix == "CommDKPCommand" and type(data) == "string" and data:sub(1, 8) == "BidInfo#"
 		and not PRM:IsPRMContext(PRM:GetExecContext()) then
 		auctionItem = tonumber(data:match("|Hitem:(%d+)")) or 0
 		local ok, err = pcall(opened)
 		if not ok then geterrorhandler()(err) end
 	end
-	return sendData(self, prefix, data, ...)
 end
 
 local lootHooked = false

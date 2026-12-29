@@ -223,6 +223,10 @@ local function WithStack(e)
 end
 
 function CommDKP.Sync:SendData(prefix, data, target, targetTeam, prio)
+  -- AD-91 §13 (91-28a): HostLive (loads later) notes an opened auction here instead of wrapping SendData (AD-57).
+  local Host = CommDKP.Guest and CommDKP.Guest.HostLive
+  if Host and Host.OnSendData then Host:OnSendData(prefix, data) end
+
   -- AD-37.7.2: in a PRM context only Guild Mode traffic leaves, built under GM; everything else fails closed (§2.7).
   local PRM = CommDKP.PRM
   if PRM and PRM.routing then
@@ -486,7 +490,7 @@ local function ProcessBidderData(data, sender)
   if not (core.BidInProgress and core.IsOfficer) then return end
   if data == nil or data == "pass" then return end  -- TODO: surface passes to the auctioneer at some point.
   -- AD-91 §7.6: HostLive:Classify; an ended Guest Pass is refused in DKP modes (the bidder is told)
-  if CommDKP:ClassifyAndRefuse(sender, data) then return end
+  if CommDKP.ClassifyAndRefuse and CommDKP:ClassifyAndRefuse(sender, data) then return end
   CommDKP_CHAT_MSG_WHISPER(data, sender);
 end
 

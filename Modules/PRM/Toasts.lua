@@ -21,6 +21,7 @@ Toasts.queue = Toasts.queue or {}            -- offers waiting for their turn (s
 Toasts.tray = Toasts.tray or {}              -- offers the player has not answered, oldest first (session only)
 Toasts.stay = Toasts.stay or {}              -- [target] = true: "Stay", until the group ends
 Toasts.listeners = Toasts.listeners or {}    -- { [fn] = true }: fn("held" | "cleared" | "tray")
+Toasts.kinds = Toasts.kinds or {}            -- AD-91 §8: tray-only offer kinds owned by other modules (RegisterKind)
 
 local WIDTH, HEIGHT, HEIGHT_WARN, HEIGHT_COMPACT = 340, 68, 82, 30
 local HEIGHT_NOROSTER = 52
@@ -132,6 +133,7 @@ local function Satisfied(o)
 end
 
 local function KeyOf(o)
+	if Toasts.kinds[o.kind] then return o.kind .. ":" .. tostring(o.id) end
 	if o.kind == "join" then return "join:" .. o.teamId end
 	if o.kind == "switch" then return "switch:" .. o.target end
 	if o.kind == "notroster" then return "nor:" .. o.teamId end
@@ -1129,6 +1131,26 @@ function Toasts:OfferInvite(o)
 	return true
 end
 
+-- AD-91 §8: a tray row for an offer whose first surface is its owner's own dialog. spec:
+--   row(o)  -> text, full text when cut (or nil), glyph (or nil), action label
+--   open(o) -> the row's button. "gone" drops the row; anything else keeps it until Withdraw.
+function Toasts:RegisterKind(kind, spec)
+	self.kinds[kind] = spec
+end
+
+-- o = { kind, id, ... }. Adds or replaces the row; false for an unregistered kind.
+function Toasts:Park(o)
+	if type(o) ~= "table" or not self.kinds[o.kind] or o.id == nil then return false end
+	o.key = KeyOf(o)
+	ToTray(o)
+	return true
+end
+
+-- The offer was answered or closed.
+function Toasts:Withdraw(kind, id)
+	Untray(function(o) return o.kind == kind and o.id == id end)
+end
+
 -- True when "Never" was chosen for this team's inviter or leader this session.
 function Toasts:IsTeamBlocked(teamId)
 	return blockedTeams[teamId] ~= nil
@@ -1167,7 +1189,7 @@ function Toasts:Reset()
 	end
 	local trayKept = {}
 	for _, o in ipairs(self.tray) do
-		if o.invite then trayKept[#trayKept + 1] = o end
+		if o.invite or self.kinds[o.kind] then trayKept[#trayKept + 1] = o end
 	end
 	self.queue, self.stay = kept, {}
 	ClearHeld()
@@ -1195,6 +1217,11 @@ end
 
 -- The tray's own action: the same as the toast button, without the cooldown and snooze limits.
 local function TrayAccept(o)
+	local spec = Toasts.kinds[o.kind]
+	if spec then
+		if spec.open(o) == "gone" then Forget(o.key) end
+		return
+	end
 	local current = Toasts.current
 	local showing = current ~= nil and current.key == o.key
 	if o.kind == "contested" or o.kind == "notroster" then      -- "Choose" brings the toast back
@@ -1226,6 +1253,11 @@ end
 
 -- text, full text when a name was cut, glyph (nil: the warning icon), action label
 local function RowText(o)
+	local spec = Toasts.kinds[o.kind]
+	if spec then
+		local text, full, glyph, action = spec.row(o)
+		return text, full, glyph or "banner", action
+	end
 	if o.kind == "join" then
 		local team, fullTeam = TargetName(o.teamId, o.nm)
 		local by, fullBy = Cut(o.by)

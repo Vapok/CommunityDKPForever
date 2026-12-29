@@ -22,7 +22,7 @@ local LED_CAP, MEMBER_CAP = 5, 10
 local COPIED_SECONDS = 2
 local LABEL_MAX_W = 200
 local NO_ANSWER_SECONDS = 15
-local CODE_MAX_LETTERS = 128
+local CODE_MAX_LETTERS = 255               -- room for a foreign code pasted by mistake (AD-91)
 local TRANSFER_WORD = "TRANSFER"                               -- typed to confirm; deliberately not localized
 local BUCKET = "0"
 
@@ -62,7 +62,13 @@ end
 Dialogs.CODE_PATTERN = "^[Cc][Dd][Kk][Pp]:([0-9a-z]+%.[0-9a-z]+%.[0-9a-z]+)@(.+)$"
 Dialogs.BARE_PATTERN = "^[Cc][Dd][Kk][Pp]:([0-9a-z]+%.[0-9a-z]+%.[0-9a-z]+)$"
 
--- teamId, contact|nil; or nil, nil, "notcode".
+-- AD-91 §6: codes of another kind that get pasted here. The kind's owner sets foreignRedirect[kind] = function(text);
+-- until then only the hint shows.
+Dialogs.GUEST_PATTERN = "^[Cc][Dd][Kk][Pp][Gg][Uu][Ee][Ss][Tt]:"
+Dialogs.foreignRedirect = Dialogs.foreignRedirect or {}
+local FOREIGN = { guest = { hint = "GUEST_IS_GUEST_CODE", button = "GUEST_REDEEM_AS" } }
+
+-- teamId, contact|nil; or nil, nil, "notcode" | "guest".
 function Dialogs.ParseCode(text)
 	if type(text) ~= "string" or (issecretvalue and issecretvalue(text)) then return nil, nil, "notcode" end
 	local code = Trim(text)
@@ -76,6 +82,7 @@ function Dialogs.ParseCode(text)
 	end
 	id = code:match(Dialogs.BARE_PATTERN)
 	if id and PRM.Store.IsValidTeamId(id) then return id, nil end
+	if code:find(Dialogs.GUEST_PATTERN) then return nil, nil, "guest" end
 	return nil, nil, "notcode"
 end
 
@@ -555,7 +562,7 @@ local function JoinLabel()
 	return L["CTEAM_JOIN_BTN"] or "Join"
 end
 
--- States A-D, I and J: what the typed code allows right now. ready, teamId, contact.
+-- States A-D, I and J: what the typed code allows right now. ready, teamId, contact, redirect.
 local function CheckCode(f)
 	local form = f.Entry
 	local text = Trim(form.Code:GetText() or "")
@@ -566,7 +573,11 @@ local function CheckCode(f)
 	local bareNote = L["CTEAM_JOIN_BARE_NOTE"] or "A code without @Contact only works while you are in their group."
 	local ready, label = false, JoinLabel()
 	local member = id ~= nil and MemberOf(id)
-	if text ~= "" and err then
+	local foreign, redirect = FOREIGN[err], nil
+	if foreign then
+		status, redirect = L[foreign.hint], Dialogs.foreignRedirect[err]
+		if redirect then ready, label = true, L[foreign.button] end
+	elseif text ~= "" and err then
 		status = L["CTEAM_JOIN_NOTCODE"] or "That isn't a team code. It looks like CDKP:<teamId>@<ContactName>."
 	elseif member then
 		ready = true                                           -- Join simply opens the team
@@ -587,15 +598,16 @@ local function CheckCode(f)
 			end
 		end
 	end
-	if not member and Dialogs.Counts().member >= MEMBER_CAP then
+	if not (member or foreign) and Dialogs.Counts().member >= MEMBER_CAP then
 		status, colour, ready = L["CTEAM_MEMBER_CAP"]
 			or "You're a member of 10 teams, the most allowed. Leave one to join another.", "warning", false
 	end
 	SetLine(form.Status, status, colour)
 	form.Caption:SetText(caption)
 	form.Join:SetText(label)
+	form.Join:SetWidth(redirect and 150 or 110)
 	form.Join:SetEnabled(ready)
-	return ready, id, contact
+	return ready, id, contact, redirect
 end
 
 local function ShowEntry(f)
@@ -673,8 +685,13 @@ local function SendRequest(f)
 end
 
 local function SubmitCode(f)
-	local ready, id, contact = CheckCode(f)
+	local ready, id, contact, redirect = CheckCode(f)
 	if not ready then return end
+	if redirect then
+		local text = Trim(f.Entry.Code:GetText() or "")
+		f:Hide()
+		return redirect(text)
+	end
 	f.teamCode = { id = id, contact = contact }
 	SendRequest(f)
 end

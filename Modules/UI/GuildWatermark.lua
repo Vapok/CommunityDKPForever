@@ -1,7 +1,7 @@
 -- Guild crest watermark (AD-94, CDKP-094): the player's own guild tabard, drawn faintly behind Guild Mode content.
 -- Built from the client's banner art and SetLargeGuildTabardTextures. Textures only: no mouse, no layout, no sync.
 -- Whether a window shows guild content is read from win.cdkpIsPRM, which its context painter sets.
--- Load order: after Modules/UI/Widgets.lua.
+-- Load order: after Modules/UI/Widgets.lua (MinimapButton.lua stays directly after Widgets, H109).
 local _, core = ...
 local CommDKP = core.CommDKP
 

@@ -1559,7 +1559,16 @@ function CommDKP:Options()
     CommDKP.ConfigTab4.AutoAwardLootCheckbox:SetScript("OnLeave", function(self)
       GameTooltip:Hide()
     end)
-    
+
+    -- AD-94: per account, applies at once, never synced
+    CommDKP.ConfigTab4.GuildCrestCheckbox = W.CreateCheckbox(GenBody(), nil, "");
+    CommDKP.ConfigTab4.GuildCrestCheckbox:SetPoint("TOPLEFT", CommDKP.ConfigTab4.AutoAwardLootCheckbox, "TOPLEFT", OPT_COL2, 0)
+    CommDKP.ConfigTab4.GuildCrestCheckbox:SetChecked(not CommDKP.GuildWatermark or CommDKP.GuildWatermark:IsEnabled())
+    CommDKP.ConfigTab4.GuildCrestCheckbox.text:SetText(L["GUILDCREST"]);
+    CommDKP.ConfigTab4.GuildCrestCheckbox:SetScript("OnClick", function(self)
+      CommDKP.GuildWatermark:SetEnabled(self:GetChecked())
+    end)
+
     -- Suppress Broadcast Notifications checkbox
     CommDKP.ConfigTab4.SuppressTells = W.CreateCheckbox(GenBody(), nil, "");
     CommDKP.ConfigTab4.SuppressTells:SetPoint("TOPLEFT", CommDKP.ConfigTab4.SuppressNotifications, "TOPLEFT", OPT_COL2, 0)

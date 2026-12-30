@@ -19,6 +19,8 @@ local function AutoClose_OnUpdate(self, elapsed)
 end
 LD.Window = Win
 
+local GW = CommDKP.GuildWatermark                            -- AD-94; nil only where a headless suite loads this file alone
+
 local pcall, type, pairs, ipairs, tonumber, tostring, unpack = pcall, type, pairs, ipairs, tonumber, tostring, unpack
 local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
 
@@ -171,6 +173,13 @@ local function View()
 	return Model.View(s, Win:ViewKey())
 end
 
+-- AD-94: did the player's own guild announce this loot? A section with no raid claim resolves to the player's own
+-- context even when an outsider announced it, so the context alone is not enough. Unread guild roster = no.
+local function FromOwnGuild(sec)
+	if not (sec and sec.announcer) then return false end
+	return CommDKP:IsSelf(sec.announcer) or CommDKP:IsGuildMember(sec.announcer) == true
+end
+
 local function ItemName(row)
 	if type(row.name) == "string" and row.name ~= "" then return row.name end
 	if type(row.link) == "string" and not IsSecret(row.link) then return row.link:match("|h%[(.-)%]|h") or "" end
@@ -214,6 +223,10 @@ function Win.OnBid(sec)
 	if not (bi and bi:IsShown()) then CommDKP:BidInterface_Toggle() end
 	bi = core.BidInterface
 	if bi and bi:IsShown() then CommDKP:FocusWindow(bi) end
+	if bi and sec then                                              -- AD-94: no guild crest on an outsider's loot
+		bi.cdkpOutsiderLoot = not FromOwnGuild(sec)
+		if GW then GW:RefreshWindow(bi) end
+	end
 	-- R-48.9: pre-auction only; a running auction's own cdkpCtx is never overwritten.
 	local C = LD.Ctx
 	if bi and sec and sec.cid ~= nil and C and core.BiddingInProgress ~= true and core.BidInProgress ~= true then
@@ -264,6 +277,16 @@ function Win.OnSkip(row)
 		if not sec.localTest and LD.Announce and LD.Announce.SendSkip then pcall(LD.Announce.SendSkip, sec, idx, row) end
 		Win:Refresh()
 	end
+end
+
+-- AD-94: row fills are opaque, so they let the crest through while it shows. Otherwise they are unchanged.
+local ACTIVE_CREST_ALPHA = 0.55
+local function PaintRowFill(rf)
+	local active = rf.data ~= nil and rf.data.state == "ACTIVE"
+	local c = P(active and "bg3" or "bg1")
+	local alpha = c[4] or 1
+	if GW and GW:IsShown(f.Body) then alpha = active and ACTIVE_CREST_ALPHA or 0 end
+	rf.Fill:SetColorTexture(c[1], c[2], c[3], alpha)
 end
 
 local function BuildRow(n)
@@ -497,6 +520,19 @@ local function Build()
 		rail:ClearAllPoints()
 		rail:SetPoint("TOPRIGHT", frame.Body, "TOPRIGHT", 0, 0); rail:SetPoint("BOTTOMRIGHT", frame.Body, "BOTTOMRIGHT", 0, 0)
 	end
+	local panel = Fill(frame.Body, "BACKGROUND", "bg1")             -- AD-94: the rows' own colour, moved below the crest
+	panel:SetAllPoints(); panel:Hide()
+	frame.Body.Panel = panel
+	if GW then
+		CommDKP.GuildWatermark:Attach(frame.Body, {
+			win = frame,
+			allow = function() local secs = View().sections; return FromOwnGuild(secs[#secs]) end,
+			onChange = function(shown)                              -- fills only: this can run inside Win:Refresh
+				panel:SetShown(shown)
+				for i = 1, rowUsed do PaintRowFill(rowPool[i]) end
+			end,
+		})
+	end
 	frame.Child = frame.Body.ScrollChild
 	frame.Child:SetWidth(LD.ROW_W or 434)
 
@@ -597,8 +633,7 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	rf.Icon:SetTexture(row.icon or LD.FALLBACK_ICON)
 	rf.Icon:SetAlpha(st == "WAITING" and 0.78 or 1)
 	CommDKP:SetPixelBorderColor(rf.IconEdges, qc)
-	local rowRole = active and "bg3" or "bg1"
-	rf.Fill:SetColorTexture(unpack(P(rowRole)))
+	PaintRowFill(rf)
 	CommDKP:SetPixelBorderColor(rf.Edges, active and P("trim") or P("rule"))
 	SetShown(rf.Rail, active)
 	rf.Name:SetText(CommDKP.Widgets.SafeText(ItemName(row)))
@@ -855,6 +890,7 @@ function Win:Refresh()
 		f.ctxSig = sig
 		if CommDKP.Widgets and CommDKP.Widgets.RepaintWindowTeam then CommDKP.Widgets.RepaintWindowTeam(f) end
 	end
+	if GW then GW:RefreshWindow(f) end                              -- AD-94: the newest announcer may have changed
 	local busy = LD.Busy()
 	local nSec, contentH = #v.sections, 0
 	for _, sec in ipairs(v.sections) do contentH = contentH + SEC_PITCH + #sec.rows * ROW_PITCH + SEC_GAP end

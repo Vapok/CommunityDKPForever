@@ -1332,6 +1332,11 @@ function CommDKP:BidInterface_Create()
   f.headerButtons = {}
 
   W.CreateTableWell(bc)   -- D-38.11: Community Teams table fill; a body texture, so the strip and rows draw above it
+  -- AD-94: cdkpOutsiderLoot is set by Loot Drops when this window was opened from loot an outsider announced
+  if CommDKP.GuildWatermark then
+    CommDKP.GuildWatermark:Attach(bc, { win = f, card = true, allow = function() return not f.cdkpOutsiderLoot end })
+  end
+  f:HookScript("OnHide", function() f.cdkpOutsiderLoot = nil end)
   f.BidTable_Headers = W.CreateColumnStrip(bc, 20, "CommDKPBidderTableHeaders")
   f.BidTable_Headers:SetPoint("TOPLEFT", bc, "TOPLEFT", 0, 0)
   f.BidTable_Headers:SetPoint("TOPRIGHT", bc, "TOPRIGHT", 0, 0)

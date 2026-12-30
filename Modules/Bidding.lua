@@ -2653,6 +2653,7 @@ function CommDKP:CreateBidWindow()
     mode = core.DB.modes.mode;
 
     W.CreateTableWell(bb)   -- D-38.11: Community Teams table fill; a body texture, so the strip and rows draw above it
+    if CommDKP.GuildWatermark then CommDKP.GuildWatermark:Attach(bb, { win = f, card = true }) end   -- AD-94
     f.BidTable_Headers = W.CreateColumnStrip(bb, 20, "CommDKPDKPTableHeaders")
     f.BidTable_Headers:SetPoint("TOPLEFT", bb, "TOPLEFT", 0, 0)
     f.BidTable_Headers:SetPoint("TOPRIGHT", bb, "TOPRIGHT", 0, 0)

@@ -624,6 +624,7 @@ function CommDKP.PaintMainWindow(owner, Theme)
 	for _, host in ipairs({ owner.TabMenu or false, owner }) do
 		for _, tab in ipairs(host and host.Tabs or {}) do CommDKP:TintPane(tab.content, prm) end
 	end
+	CommDKP.GuildWatermark:RefreshWindow(owner)              -- AD-94: main window and every bound window
 end
 
 -- Pane switch only (no width change): ConfigMenuTabs' shared pane logic on the main TabMenu.
@@ -874,6 +875,7 @@ function CommDKP:CreateMenu()
 	CommDKP.UIConfig.RosterCard = W.CreateCard(CommDKP.UIConfig, L["CARDROSTER"], 516, 524, { page = true, footer = 34 })
 	CommDKP.UIConfig.RosterCard:SetPoint("TOPLEFT", CommDKP.UIConfig.Body, "TOPLEFT", 14, -52)   -- AD-40 §2.1
 	local rosterBody, rosterFooter = CommDKP.UIConfig.RosterCard.Body, CommDKP.UIConfig.RosterCard.Footer
+	CommDKP.GuildWatermark:Attach(rosterBody, { win = CommDKP.UIConfig })   -- AD-94
 	CommDKP:DKPTable_Create();                        -- Create DKPTable and populate rows
 	---------------------------------------
 	-- DKP Table Header and Sort Buttons

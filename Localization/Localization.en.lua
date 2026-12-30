@@ -775,6 +775,7 @@ core.L = {
   AUTOOPENTTDESC = "When checked, bidding window will automatically open when a new item is being auctioned. If unchecked, you will be required to open it manually when needed with \"/dkp bid\".",
   AUTOAWARDLOOT = "Auto Award Loot",
   AUTOAWARDLOOTDESC = "When checked loot will be automatically awarded to the winner. If looting they will be master looted to the winner. If awarding from your bags they will be inserted into the next trade window with the winner.",
+  GUILDCREST = "Guild crest watermark",
   DECREASEDISENCHANT = "Decrease Disenchant Value",
   DECREASEDISENCHANTTTDESC = "Decrease Disenchant Value after 3 disenchants by half every disenchant afterwards until a minimum of 5 DKP",
   DELETETABLES = "Delete Tables",

@@ -38,6 +38,7 @@ Modules/PRM/Gate.lua
 Modules/UI/Theme.lua
 Modules/UI/Widgets.lua
 Modules/UI/MinimapButton.lua
+Modules/UI/GuildWatermark.lua
 Modules/PRM/Compact.lua
 Modules/Sync.lua
 Modules/comm.lua

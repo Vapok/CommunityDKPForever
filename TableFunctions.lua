@@ -241,49 +241,91 @@ local function BuildRosterRegions(row)
 	row.SbText:SetPoint("LEFT", row.SbGlyph, "RIGHT", TAG_TEXT_GAP, 0)
 end
 
--- reader: Roster:StateReader of the viewed team, one per paint pass
-local function PaintRosterRow(row, record, standby, reader)
-	BuildRosterRegions(row)
+-- the name's box narrows to `widest`, then cuts with "..."; it never wraps. RestoreName undoes it.
+local function FitName(row, widest)
 	local name = row.DKPInfo[1]
-	if not row.cdkpRosterPRM then
+	if not row.cdkpNameWrap then
 		local wrap, nonSpace
 		if name.CanWordWrap then wrap = name:CanWordWrap() end
 		if name.CanNonSpaceWrap then nonSpace = name:CanNonSpaceWrap() end
 		row.cdkpNameWrap = { wrap ~= false, nonSpace == true }
-		row.cdkpRosterPRM = true
 	end
-
-	row.cdkpState = reader(record)
-	-- rows are recycled: texture and TexCoord are both set on every paint
-	if row.cdkpState == "notjoined" then
-		row.Flag:SetTexture(TEX_PIPS)
-		row.Flag:SetTexCoord(0.875, 1, 0, 1)                       -- the empty ring
-	else
-		W.SetGlyph(row.Flag, row.cdkpState == "bid" and "bidwave" or "check")
-	end
-	PaintFlagTint(row)
-	row.Flag:Show()
-	row.SbGlyph:SetShown(standby)
-	row.SbText:SetShown(standby)
-
-	-- the name's box narrows for the tag and the flag, then cuts with "..."; it never wraps
-	local widest = NAME_CELL - NAME_FLAG_ROOM
-	if standby then widest = widest - (TAG_GAP + FLAG_SIZE + TAG_TEXT_GAP + TextWidth(row.SbText)) end
 	name:SetWordWrap(false)
 	if name.SetNonSpaceWrap then name:SetNonSpaceWrap(false) end
 	name:SetWidth(math.min(TextWidth(name), widest))
 end
 
+local function RestoreName(row)
+	local name = row.DKPInfo[1]
+	name:SetWidth(0)
+	name:SetWordWrap(row.cdkpNameWrap[1])
+	if name.SetNonSpaceWrap then name:SetNonSpaceWrap(row.cdkpNameWrap[2]) end
+end
+
+-- AD-93 (CDKP-093): the Guest Pass icon of a Guild Mode row, in the Community flag's slot. st: "ACT" or "INV".
+local GUEST_TEAL = "8BDBD2"
+local function PaintGuestRow(row, st)
+	if not row.GuestFlag then
+		row.GuestFlag = row:CreateTexture(nil, "ARTWORK")
+		row.GuestFlag:SetSize(FLAG_SIZE, FLAG_SIZE)
+		row.GuestFlag:SetPoint("RIGHT", row, "LEFT", FLAG_RIGHT, 0)
+		W.SetGlyph(row.GuestFlag, "banner")
+	end
+	row.cdkpGuest = st
+	row.GuestFlag:SetVertexColor(W.Colour(st == "ACT" and GUEST_TEAL or "textMuted"))
+	row.GuestFlag:Show()
+	FitName(row, NAME_CELL - NAME_FLAG_ROOM)
+end
+
+local function ClearGuestRow(row)
+	if not row.cdkpGuest then return end
+	row.cdkpGuest = nil
+	row.GuestFlag:Hide()
+	RestoreName(row)
+end
+
+-- reader: Roster:StateReader of the viewed team, one per paint pass; nil (Guest Team) paints no membership flag
+local function PaintRosterRow(row, record, standby, reader)
+	ClearGuestRow(row)
+	BuildRosterRegions(row)
+	row.cdkpRosterPRM = true
+
+	row.cdkpState = reader and reader(record) or nil
+	-- rows are recycled: texture and TexCoord are both set on every paint
+	if not reader then
+		row.Flag:Hide()
+	elseif row.cdkpState == "notjoined" then
+		row.Flag:SetTexture(TEX_PIPS)
+		row.Flag:SetTexCoord(0.875, 1, 0, 1)                       -- the empty ring
+	else
+		W.SetGlyph(row.Flag, row.cdkpState == "bid" and "bidwave" or "check")
+	end
+	if reader then
+		PaintFlagTint(row)
+		row.Flag:Show()
+	end
+	row.SbGlyph:SetShown(standby)
+	row.SbText:SetShown(standby)
+
+	local widest = NAME_CELL - (reader and NAME_FLAG_ROOM or 0)          -- room for the flag and the tag
+	if standby then widest = widest - (TAG_GAP + FLAG_SIZE + TAG_TEXT_GAP + TextWidth(row.SbText)) end
+	FitName(row, widest)
+end
+
 local function ClearRosterRow(row)
+	ClearGuestRow(row)
 	if not row.cdkpRosterPRM then return end
 	row.cdkpRosterPRM, row.cdkpState = nil, nil
 	row.Flag:Hide()
 	row.SbGlyph:Hide()
 	row.SbText:Hide()
-	local name = row.DKPInfo[1]
-	name:SetWidth(0)
-	name:SetWordWrap(row.cdkpNameWrap[1])
-	if name.SetNonSpaceWrap then name:SetNonSpaceWrap(row.cdkpNameWrap[2]) end
+	RestoreName(row)
+end
+
+-- AD-93 (BR-93.6): a Guest Team is not a Community Team; its rows carry no membership data
+local function IsGuestTeam(teamId)
+	local PRM = CommDKP.PRM
+	return PRM.IsForeign ~= nil and PRM.IsForeign(teamId) == true
 end
 
 local STATE_LINES = {
@@ -300,6 +342,7 @@ local function AddRosterTooltipLines(player, record)
 	if not teamId then return end
 	local _, _, exact = CommDKP:GetDisplayRank(player)                      -- AD-52 D-52.7
 	if exact then GameTooltip:AddLine((L["CTEAM_RANK_TT"] or "Team role: %s"):format(exact), 1.0, 0.82, 0) end
+	if IsGuestTeam(teamId) then return end
 	local Roster = CommDKP.PRM.Roster
 	local state = Roster:StateOf(teamId, record)
 	local text = STATE_LINES[state]
@@ -1241,6 +1284,41 @@ local dispVer, dispSig = 0, nil
 -- FilterDKPTable / SortDKPTable call this at the start of each pass.
 function CommDKP:Roster_InvalidateDisplay() dispVer = dispVer + 1 end
 
+-- AD-93 (CDKP-093): lower(name) -> "ACT" / "INV" for the selected team's Pass holders who are known not to be in the
+-- guild, and a signature of it. nil, "" for non-officers, in Community Teams and until guild data is ready.
+local function ReadGuestMarks()
+	local Guest = CommDKP.Guest
+	local UI = Guest and Guest.OfficerUI
+	if not (UI and UI:Available()) or (CommDKP.PRM and CommDKP.PRM.uiMode == "PRM") then return nil, "" end
+	local map, sig = {}, {}
+	for _, p in ipairs(Guest.Pass:List(CommDKP:GetCurrentTeamIndex())) do
+		if CommDKP:IsGuildMember(p.n) == false then                        -- nil: the guild roster is not loaded
+			local key = p.n:lower()
+			map[key] = p.st
+			sig[#sig + 1] = key .. "=" .. p.st
+		end
+	end
+	return map, table.concat(sig, ";")
+end
+
+-- Read once per display pass, never per row or scroll tick. While unavailable it is asked again on the next paint.
+local guestMarks, guestSig, guestVer, guestOfficer = nil, "", nil, nil
+local function GuestMarks()
+	if guestMarks and guestVer == dispVer and guestOfficer == core.IsOfficer then return guestMarks end
+	guestVer, guestOfficer = dispVer, core.IsOfficer
+	guestMarks, guestSig = ReadGuestMarks()
+	return guestMarks
+end
+
+-- Pass, invite or guild roster changes: repaint only when an icon would change. Hidden window: the next paint re-reads.
+local function FollowGuestMarks()
+	guestMarks = nil
+	local ui = CommDKP.UIConfig
+	if not (ui and ui:IsShown()) then return end
+	local _, sig = ReadGuestMarks()
+	if sig ~= guestSig then CommDKP:DKPTable_Update() end
+end
+
 local function Disp(rec, center, teamId)
 	local d = DISP[rec]
 	if d and d.ver == dispVer then return d end
@@ -1607,10 +1685,11 @@ function CommDKP:DKPTable_Update()
 	local sel = SelectedSet()
 	local teamId, teamCtx = PRMTeam()                      -- AD-43 §5.2: one standby set per pass
 	local standbySet = teamId and StandbySet() or nil
-	local stateReader = teamId and CommDKP.PRM.Roster:StateReader(teamId) or nil
+	local stateReader = teamId and not IsGuestTeam(teamId) and CommDKP.PRM.Roster:StateReader(teamId) or nil
 	-- display-memo signature, once per call (not per row): center column, team, roster revision
 	local sig = tostring(center) .. "|" .. tostring(teamId) .. "|" .. tostring(CommDKP.GuildRoster_GetRev and CommDKP:GuildRoster_GetRev() or 0)
 	if sig ~= dispSig then dispSig = sig; dispVer = dispVer + 1 end
+	local guests = not teamId and GuestMarks() or nil      -- AD-93
 
 	if p1 and numOptions > 0 and #p1Pugs > 0 then p1Pad = #p1Pugs + 1 end   -- divider + display-only rows after the roster
 
@@ -1681,7 +1760,13 @@ function CommDKP:DKPTable_Update()
 				if not p1 then row.DKPInfo[3]:SetText("|cff00ff00"..CommDKP_round(rec.dkp, rounding).."|r") end
 				row:GetNormalTexture():SetAlpha(0.8)
 			end
-			if teamId then PaintRosterRow(row, rec, standbySet[rec.player] == true, stateReader) else ClearRosterRow(row) end
+			if teamId then
+				PaintRosterRow(row, rec, standbySet[rec.player] == true, stateReader)
+			else
+				ClearRosterRow(row)
+				local st = guests and guests[d.key]
+				if st then PaintGuestRow(row, st) end
+			end
 		elseif p1Pad and index <= numOptions then
 			-- CDKP-081 84K (Delta-81.11): divider + "Not on roster" rows live only here, never in core.WorkingTable
 			local j = index - rosterCount
@@ -1801,4 +1886,21 @@ function CommDKP:DKPTable_Create()
 	CommDKP.DKPTable.SeedVerifyPRM = prmPip
 
 	if CommDKP.Theme then CommDKP.Theme:Register(CommDKP.DKPTable, PaintTableKit) end   -- AD-40 §6.3
+end
+
+-- AD-93 (CDKP-093): the Guest icon follows Pass changes and, once CoreIndex's roster debounce has settled, guild joins
+-- and leaves.
+do
+	local Pass = CommDKP.Guest and CommDKP.Guest.Pass
+	if Pass and Pass.Subscribe then
+		Pass:Subscribe(FollowGuestMarks)
+		local gen = 0
+		local ev = CreateFrame("Frame")
+		ev:RegisterEvent("GUILD_ROSTER_UPDATE")
+		ev:SetScript("OnEvent", function()
+			gen = gen + 1
+			local mine = gen
+			C_Timer.After(1, function() if mine == gen then FollowGuestMarks() end end)
+		end)
+	end
 end

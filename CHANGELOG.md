@@ -3,6 +3,28 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0-alpha.3] - 2026-12-30
+
+> **Pre-release for live testing.** This build comes before `v2.1.0` and builds on `v2.1.0-alpha.1` and `v2.1.0-alpha.2`.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Added
+
+- **Guest icons on the Guild Roster.** Officers now see a small teal banner next to players with an active Guild Guest Pass. Players with a pending guest invite get a muted icon instead.
+  - The icon shows in DKP, MS > OS +1 and Loot Council modes.
+  - It updates live, so you don't need to `/reload` to see a change.
+
+### Fixed
+
+- Guest Teams no longer show Community Teams' "Not joined yet" rings or "On team" tooltip lines on guild roster rows.
+
+### Upgrade Notes
+
+- Nothing in your saved data, settings or sync messages changed. Existing teams, DKP and loot history are untouched.
+- Guest Passes still need v2.1.0-alpha.1 or newer on both sides.
+
+---
+
 ## [2.1.0-alpha.2] - 2026-12-29
 
 > **Pre-release for live testing.** This build comes before `v2.1.0` and builds on `v2.1.0-alpha.1`, so it includes Guild Guest Pass.

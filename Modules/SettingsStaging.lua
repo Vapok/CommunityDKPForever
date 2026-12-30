@@ -26,7 +26,8 @@ local sort, concat = table.sort, table.concat
 ------------------------------------------------
 S.TABLES = { "modes", "DKPBonus", "MinBidBySlot", "MaxBidBySlot" }
 S.SLOTS = { "Head", "Neck", "Shoulders", "Cloak", "Chest", "Bracers", "Hands", "Belt", "Legs", "Boots",
-	"Ring", "Trinket", "OneHanded", "TwoHanded", "OffHand", "Range", "Other" }
+	"Ring", "Trinket", "OneHanded", "TwoHanded", "OffHand", "Range", "Other",
+	"Recipes", "TierTokens" }                        -- CDKP-095 (AD-95): unset = uses Other
 S.DKP_BONUS = { "OnTimeBonus", "BossKillBonus", "CompletionBonus", "NewBossKillBonus", "UnexcusedAbsence",
 	"DecayPercentage", "BidTimer" }
 S.SURFACES = { "looting", "dkp" }
@@ -160,6 +161,9 @@ local CHANNEL_KEY = { whisper = "WHISPER", raid = "RAID", guild = "GUILD" }
 
 local function Lx(key, fallback) return L[key] or fallback or key end
 
+local SLOT_LABEL = { Recipes = "RECIPES", TierTokens = "TIERTOKENS" }     -- AD-95; the other keys read as they are
+local function SlotLabel(key) return SLOT_LABEL[key] and Lx(SLOT_LABEL[key], key) or key end
+
 function P.Label(path)
 	if path == "modes.ZeroSumRoll" then return Lx("BIDMETHOD") .. " · " .. Lx("ROLL") end
 	local ch = path:match("^modes%.channels%.([^%.]+)$")
@@ -167,9 +171,9 @@ function P.Label(path)
 		return Lx("COMMANDCHANNELS") .. " · " .. Lx(CHANNEL_KEY[ch])
 	end
 	local minSlot = path:match("^MinBidBySlot%.(.+)$")
-	if minSlot then return (L.STAGE_LBL_MINSLOT or "Min bid: %s"):format(minSlot) end
+	if minSlot then return (L.STAGE_LBL_MINSLOT or "Min bid: %s"):format(SlotLabel(minSlot)) end
 	local maxSlot = path:match("^MaxBidBySlot%.(.+)$")
-	if maxSlot then return (L.STAGE_LBL_MAXSLOT or "Max bid: %s"):format(maxSlot) end
+	if maxSlot then return (L.STAGE_LBL_MAXSLOT or "Max bid: %s"):format(SlotLabel(maxSlot)) end
 	local key = LABEL_KEY[path]
 	if key then return Lx(key, path:match("([^%.]+)$")) end
 	return path:match("([^%.]+)$") or path
@@ -685,11 +689,11 @@ function S:Validate(surface)
 	if not tab then return true end
 	local b = BadBox(tab.default, 6)
 	if b then NumericPopup("INVALIDOPTIONENTRY", b); return false end
-	b = BadBox(tab.DefaultMinBids and tab.DefaultMinBids.SlotBox, 17)
+	b = BadBox(tab.DefaultMinBids and tab.DefaultMinBids.SlotBox, #S.SLOTS)
 	if b then NumericPopup("INVALIDMINBIDENTRY", b); return false end
 	local maxCard = tab.DefaultMaxBids
 	if maxCard and maxCard.IsShown and maxCard:IsShown() then
-		b = BadBox(maxCard.SlotBox, 17)
+		b = BadBox(maxCard.SlotBox, #S.SLOTS)
 		if b then NumericPopup("INVALIDMINBIDENTRY", b); return false end
 	end
 	return true

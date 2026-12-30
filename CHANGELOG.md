@@ -13,9 +13,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Guest icons on the Guild Roster.** Officers now see a small teal banner next to players with an active Guild Guest Pass. Players with a pending guest invite get a muted icon instead.
   - The icon shows in DKP, MS > OS +1 and Loot Council modes.
   - It updates live, so you don't need to `/reload` to see a change.
-- **Guild crest watermark.** A faint version of your guild's tabard crest now sits behind Guild Mode content on the Guild Roster, Loot Drops, Bidding, Submit Bid and Loot Council windows.
+- **Guild crest watermark.** A faint version of your guild's tabard crest now sits behind Guild Mode content on the Guild Roster, Loot Drops, Bidding, Submit Bid and Loot Council windows. The crest sits in a curved shield frame.
   - It is a background only. It does not block clicks or change the layout.
   - A new **Guild crest watermark** checkbox in Options > General turns it off. It is on by default and applies to this account only.
+- **Recipe and Tier Token bid slots.** Recipes and raid Tier Tokens now have their own Minimum and Maximum bid slots, separate from Other.
+  - Until you set a Recipes or Tier Tokens slot, it uses your Other value, so nothing changes for those items.
+  - Items already saved in the Pricing tab keep their saved price. Per-item prices still override the slot defaults.
 
 ### Fixed
 
@@ -23,7 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Upgrade Notes
 
-- Existing saved data, settings and sync messages are unchanged. Existing teams, DKP and loot history are untouched. The new crest option is stored per account and defaults to on.
+- Existing saved data, settings and sync messages are unchanged. Existing teams, DKP and loot history are untouched. Saved Pricing tab item prices are unchanged. The new crest option is stored per account and defaults to on.
 - Guest Passes still need v2.1.0-alpha.1 or newer on both sides.
 
 ---

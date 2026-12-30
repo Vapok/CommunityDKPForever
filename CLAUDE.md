@@ -12,7 +12,7 @@ Addon-specific domain rules and architecture invariants for **CommunityDKP Forev
 
 ## Branch & Version Policy (effective 2026-12-10; v1 EOL 2026-12-22)
 - **`v1` (`release/v1.2.5`, final `v1.2.5`)**: **EOL / retired (2026-12-22).** No further bug fixes, features, or backports. `v1.2.5` is the final 1.x release.
-- **`v2` (`main`, released `v2.0.1`; pre-release `v2.1.0-alpha.3` in progress)**: **Single active release line.** All future updates (bug fixes, features, or otherwise) target `v2.x` (`main`) only. Do not create or target any `release/v1.*` branch.
+- **`v2` (`main`, last shipped `v2.0.1`; release `v2.1.0` in Gate 2 review)**: **Single active release line.** All future updates (bug fixes, features, or otherwise) target `v2.x` (`main`) only. Do not create or target any `release/v1.*` branch.
 
 ## Tickets & Specs Locations
 - **Open work**: new tickets go in `../Harness/projects/CommunityDKPForever/tickets/backlog.md` (ticket index: `../Harness/projects/CommunityDKPForever/tickets/INDEX.md`).

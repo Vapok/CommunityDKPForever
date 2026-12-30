@@ -3,22 +3,37 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.0-alpha.3] - 2026-12-30
+## [2.1.0] - 2026-12-30
 
-> **Pre-release for live testing.** This build comes before `v2.1.0` and builds on `v2.1.0-alpha.1` and `v2.1.0-alpha.2`.
+> **Guild Guest Pass, guild crest watermark and new bid slots.** Guest Passes need v2.1.0 on both sides, so officers update first and then raiders.
 > Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
 
 ### Added
 
-- **Guest icons on the Guild Roster.** Officers now see a small teal banner next to players with an active Guild Guest Pass. Players with a pending guest invite get a muted icon instead.
-  - The icon shows in DKP, MS > OS +1 and Loot Council modes.
-  - It updates live, so you don't need to `/reload` to see a change.
-- **Guild crest watermark.** A faint version of your guild's tabard crest now sits behind Guild Mode content on the Guild Roster, Loot Drops, Bidding, Submit Bid and Loot Council windows. The crest sits in a curved shield frame.
-  - It is a background only. It does not block clicks or change the layout.
-  - A new **Guild crest watermark** checkbox in Options > General turns it off. It is on by default and applies to this account only.
+- **Guild Guest Pass.** A player outside your guild can view one of your guild's teams and take part in its raids. Guild members stay in Guild Mode as before, and no separate copy of the team is made for them.
+  - **Granting access.** Open **Guest Access** from a guild team's Team Overview. You can send a direct invite to a character, or share a Guest Join Code that the player redeems. Either way, an officer approves before the player gets any data. Up to three officers can handle requests, so the team keeps working when one of them is offline.
+  - **Guest Team view.** A guest finds the team in their Community Teams list, marked with a **Guild Guest** badge and the guild's name, such as `Thursday Kara · <Guild Name>`. They see the roster, standings, DKP and loot history, prices, looting mode and Raiding Schedule, plus the team's raids on the WoW Calendar.
+  - **Live raid participation.** Guests can bid, roll and send Loot Council responses in the team's live raids. Officers see each guest once, with a **Guest** tag on their bid or award.
+  - **Pass holders.** **Pass holders** lists everyone who has a pass for the team. A holder whose roster row was removed by an older version shows an **End Pass** button.
+  - **Guest cleanup.** Removing a guest from the roster asks you to confirm and names the guests who will lose their pass. A guest can delete their own Guest Team to leave it. A guest who joins the guild has their pass end automatically.
+- **Guest icons on the Guild Roster.** Officers see a teal banner next to players with an active Guest Pass, and a muted icon for guest invites still waiting on the roster. The icons show in DKP, MS > OS +1 and Loot Council modes and update live, so you don't need to `/reload`.
+- **Guild crest watermark.** A faint version of your guild's crest sits behind Guild Mode content on the Guild Roster, Loot Drops, Bidding, Submit Bid and Loot Council windows. It sits in a curved shield frame and is background only, so it never blocks clicks or changes the layout.
+  - A **Guild crest watermark** checkbox in Options > General turns it off. It is on by default and applies to this account only.
 - **Recipe and Tier Token bid slots.** Recipes and raid Tier Tokens now have their own Minimum and Maximum bid slots, separate from Other.
   - Until you set a Recipes or Tier Tokens slot, it uses your Other value, so nothing changes for those items.
-  - Items already saved in the Pricing tab keep their saved price. Per-item prices still override the slot defaults.
+  - Prices saved for specific items in the Pricing tab keep their saved price and still take priority over the slot defaults.
+- **Lifetime Adjustments and Total on player tooltips.** Hover over a player in the Team Roster or the Officer Bidding window and the tooltip footer shows four lines: Lifetime Earned, Lifetime Spent, Lifetime Adjustments and Total.
+  - **Total** is the player's current DKP.
+  - **Lifetime Adjustments** covers DKP changes that are not awards or loot, such as weekly decay, negative adjustments and corrections.
+  - Lifetime Earned, Lifetime Spent and Lifetime Adjustments always add up to Total, and zero values still show as `0`.
+
+### Changed
+
+- **Only guild members count as officers in a guild raid.** Loot Council members must be guild members too. Guests can send Loot Council responses, but they never vote and never see other players' responses.
+- **Ended passes are refused in DKP modes.** A player whose pass ended while they stay on the roster is refused in DKP raids. Under MS > OS +1 they can still raid as a regular player.
+- **Unanswered guest requests stop after 7 days.** The guest is told once in chat that no officer answered, and the request is removed.
+- **Lifetime tooltip values are colored by sign.** Green when positive, red when negative, and white at zero. A positive adjustment shows a plus sign. The same lines appear in Guild Mode, Community Teams and Guild Guest Teams, using that team's own totals.
+- MS > OS +1 and Loot Council tooltips are unchanged.
 
 ### Fixed
 
@@ -26,65 +41,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Upgrade Notes
 
-- Existing saved data, settings and sync messages are unchanged. Existing teams, DKP and loot history are untouched. Saved Pricing tab item prices are unchanged. The new crest option is stored per account and defaults to on.
-- Guest Passes still need v2.1.0-alpha.1 or newer on both sides.
-
----
-
-## [2.1.0-alpha.2] - 2026-12-29
-
-> **Pre-release for live testing.** This build comes before `v2.1.0` and builds on `v2.1.0-alpha.1`, so it includes Guild Guest Pass.
-> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
-
-### Added
-
-- **Lifetime Adjustments and Total on player tooltips.** Hover over a player in the Team Roster or the Officer Bidding window and the tooltip footer now shows four lines: Lifetime Earned, Lifetime Spent, Lifetime Adjustments and Total.
-  - **Total** is the player's current DKP.
-  - **Lifetime Adjustments** covers DKP changes that are not awards or loot, such as weekly decay, negative adjustments and corrections.
-  - Lifetime Earned, Lifetime Spent and Lifetime Adjustments always add up to Total, so you don't have to do the math yourself.
-  - Zero values still show, so an empty column reads `0` instead of going missing.
-
-### Changed
-
-- Lifetime Earned, Lifetime Spent and Lifetime Adjustments are colored by sign: green when positive, red when negative, and white at zero. A positive adjustment shows a plus sign.
-- The new lines show the same way in Guild Mode, Community Teams and Guild Guest Teams, using that team's own DKP and totals.
-- MS > OS +1 and Loot Council tooltips are unchanged.
-
-### Upgrade Notes
-
-- Nothing in your saved data, settings or sync messages changed. Existing teams, DKP and loot history are untouched.
-- Guest Passes still need v2.1.0-alpha.1 or newer on both sides.
-
----
-
-## [2.1.0-alpha.1] - 2026-12-29
-
-> **Pre-release for live testing.** This build comes before `v2.1.0`. Guests and the officers who run Guest Passes both need this version.
-> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
-
-### Added
-
-- **Guild Guest Pass.** A player outside your guild can view one of your guild's teams and take part in its raids. Guild members stay in Guild Mode as before, and no separate copy of the team is made for them.
-- **Guest Access for officers.** Open **Guest Access** from a guild team's Team Overview. You can send a direct invite to a character, or share a Guest Join Code that the player redeems. Either way, an officer approves before the player gets any data. Up to three officers can handle requests, so the team keeps working when one of them is offline.
-  - Invited players see the team name and the guild name together, such as `Thursday Kara · <Guild Name>`.
-  - A player can decline, or press **Never** to stop invites from that officer.
-  - **Pass holders** lists everyone who has a pass for the team. A holder whose roster row was removed by an older version shows an **End Pass** button.
-- **Guest Team view.** A guest finds the team in their Community Teams list, marked with a **Guild Guest** badge and the guild's name. It shows the roster, standings, DKP and loot history, prices, looting mode and Raiding Schedule, plus the team's raids on the WoW Calendar.
-  - The Team Overview lists every guild officer, with a button to whisper any of them for an update.
-  - **Sync Now** asks any officer who can serve the team, and the sync time shows how old the data is.
-- **Live raid participation.** Guests take part in the team's live raids. They can bid, roll and send Loot Council responses, and they see Loot Drops and bid windows like members do. Officers see each guest once, with a **Guest** tag on their bid or award.
-- **Guest Team cleanup.** Removing a guest from the roster asks you to confirm, and it names the guests who will lose their pass. A guest can delete their own Guest Team to leave it. A guest who joins the guild has their pass end automatically.
-
-### Changed
-
-- **Only guild members count as officers in a guild raid.** Loot Council members must be guild members too. Guests can send Loot Council responses, but they never vote and never see other players' responses.
-- **Ended passes are refused in DKP modes.** A player whose pass ended while they stay on the roster is refused in DKP raids. Under MS > OS +1 they can still raid as a regular player.
-- **Unanswered guest requests stop after 7 days.** The guest is told once in chat that no officer answered, and the request is removed.
-
-### Upgrade Notes
-
-- Guest Passes need this version on both sides. Older versions don't show Guest Teams and ignore the new messages.
-- Your existing teams, DKP, loot history and settings are not changed by this update.
+- Guest Passes need v2.1.0 on both sides. Older versions don't show Guest Teams and ignore the new messages.
+- Existing teams, DKP, loot history, item prices and settings are not changed. The new crest option defaults to on, and the new Recipes and Tier Tokens bid slots fall back to your Other value until you set them.
 - The first guest sync for a large guild can take a few minutes. The Guest Team shows that data is still arriving until it finishes.
 
 ---

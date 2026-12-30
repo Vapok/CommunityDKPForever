@@ -90,6 +90,7 @@ Guild Mode is for your guild's members. If someone raids with your guild's team 
 
 - **Granting a pass.** Officers open **Guest Access** from the team's Team Overview. They can send a direct invite, or share a Guest Join Code that the player redeems. An officer always approves the request, and up to three officers can handle them.
 - **What guests see.** The team appears in their Community Teams list with a **Guild Guest** badge and the guild's name, such as `Thursday Kara · <Guild Name>`. They see the roster, standings, DKP and loot history, prices, looting mode and Raiding Schedule. Officer notes and every edit, award and auction control stay hidden.
+- **Roster icons.** Officers see a teal banner next to players with an active pass, and a muted icon for invites still waiting on the roster.
 - **Raid nights.** Guests take part in the team's live raids. They can bid, roll and send Loot Council responses. Only council members vote.
 - **Ending a pass.** Removing a guest from the roster, deleting their Guest Team, or joining the guild ends the pass. Deleting a Guest Team leaves the team's roster as it is.
 
@@ -147,7 +148,7 @@ The **Team Roster** is on the left. The tabs down the right-hand side change wha
 | **Filters** | Search the roster and filter it by class, group, online status or raid membership. A class distribution graph sits underneath. |
 | **Adjust DKP** | Boss kill bonuses, the Raid Timer, manual adjustments, weekly decay and Zero Sum payouts. Under MS > OS +1 this becomes **Adjust +1**. |
 | **Manage Team Roster** | Add and remove players, set up raid teams, and set the officer whitelist. |
-| **Options** | Default bonus amounts, minimum and maximum bids, bid timer, window scale and accent colors. Badges show which settings are shared with your Guild or Team and which only affect you. The WoW Calendar section sits here too. |
+| **Options** | Default bonus amounts, minimum and maximum bids (including Recipes and Tier Tokens), bid timer, window scale and accent colors. Badges show which settings are shared with your Guild or Team and which only affect you. The WoW Calendar section sits here too. The **Guild crest watermark** checkbox under General turns the faint guild crest behind Guild Mode windows on or off. |
 | **Loot History** | Every item handed out, who got it, what it cost, and which boss and zone it came from. |
 | **DKP History** | Every DKP award, adjustment and decay. Hidden under MS > OS +1. |
 | **Item Prices** | Item prices (minimum bid or fixed cost) and how many times each item has been disenchanted. Under MS > OS +1 this becomes **Disenchants**. |

@@ -4,10 +4,11 @@ local CommDKP = core.CommDKP;
 local L = core.L;
 local W = CommDKP.Widgets
 local DD = CommDKP.DD                     -- AD-16.3: selector protocol (ChatFrame)
+local BS = CommDKP.BidSlots               -- AD-95: unset Recipes / Tier Tokens use Other
 
 -- UX §12.3.5 geometry
 local OPT_CARD_W = 534                    -- 14 px lane on the right for the pane rail
-local OPT_SLOT_CARD_H = 260               -- 3 x 6 slot grid + Broadcast button
+local OPT_SLOT_CARD_H = 290               -- 3 x 7 slot grid + Broadcast button
 local OPT_COL2 = 264                      -- second column offset inside a card body
 local OPT_BTN_W = math.floor((OPT_CARD_W - 6 - 2 * 12 - 2 * 8) / 3)   -- 3 equal action buttons (AD-47 §5.4 O-7)
 local OPT_FOOTER_H = 34                   -- AD-47 §5.4 sticky Save footer
@@ -30,9 +31,11 @@ local function PlaceSlider(slider, body)
   slider:SetParent(body)
 end
 
--- 17 slot boxes in 3 columns x 6 rows; the input sits at its column's right edge (label to its left).
+-- 19 slot boxes in 3 columns: 1..18 fill 6 rows, 19 sits under column 3 (AD-95 §4.1).
+-- The input sits at its column's right edge (label to its left).
 local function SlotGridPoint(box, body, i)
   local col, row = math.floor((i - 1) / 6), (i - 1) % 6
+  if i == 19 then col, row = 2, 6 end
   box:SetPoint("TOPLEFT", body, "TOPLEFT", 12 + col * 172 + 172 - 54 - 12, -10 - row * 30)
 end
 local LibDD = LibStub:GetLibrary("LibUIDropDownMenu-4.0");
@@ -46,7 +49,7 @@ end
 
 -- FOR<key>SLOT locale suffixes, in SlotBox order
 local MIN_BID_SLOT_KEYS = { "HEAD", "NECK", "SHOULDER", "BACK", "CHEST", "WRIST", "HAND", "WAIST", "LEG",
-  "FEET", "FINGER", "TRINKET", "ONEHAND", "TWOHAND", "OFFHAND", "RANGE", "OTHER" }
+  "FEET", "FINGER", "TRINKET", "ONEHAND", "TWOHAND", "OFFHAND", "RANGE", "OTHER", "RECIPE", "TIERTOKEN" }
 
 -- AD-44 §6.1 R-44A.2: the Min Bid card title and slot tooltips follow the mode and cost type of the viewed context
 local function PaintMinBidLabels(card, modes)
@@ -80,7 +83,23 @@ local SD = CommDKP.SettingsDialogs
 
 local BONUS_KEYS = { "OnTimeBonus", "BossKillBonus", "CompletionBonus", "NewBossKillBonus", "UnexcusedAbsence", "DecayPercentage" }
 local SLOT_KEYS = { "Head", "Neck", "Shoulders", "Cloak", "Chest", "Bracers", "Hands", "Belt", "Legs", "Boots", "Ring",
-  "Trinket", "OneHanded", "TwoHanded", "OffHand", "Range", "Other" }
+  "Trinket", "OneHanded", "TwoHanded", "OffHand", "Range", "Other", "Recipes", "TierTokens" }  -- Other before the AD-95 pair
+
+-- N-34.3 (AD-34.8): guarded writes; an older sender with missing keys must not raise inside a comm handler.
+local function PaintBox(box, v)
+  if box and v ~= nil then box:SetText(tostring(v)); box.cdkpPainted = box:GetText(); box.cdkpTyped = nil end
+end
+
+-- AD-95: an unset category shows Other, including an unsaved Other.
+local function PaintInherited(tab4)
+  for _, c in ipairs({ { tab4.DefaultMinBids, "MinBidBySlot" }, { tab4.DefaultMaxBids, "MaxBidBySlot" } }) do
+    local view = S:View(c[2])
+    for i, key in ipairs(SLOT_KEYS) do
+      local box = c[1].SlotBox[i]
+      if view and BS.INHERITS[key] and view[key] == nil and not box.cdkpTyped then PaintBox(box, BS.Value(view, key)) end
+    end
+  end
+end
 
 -- AD-69 §3.3: live = true while the user is typing, so a keystroke never rewrites the box under the cursor.
 local function ReadSharedBoxes(live)
@@ -110,17 +129,29 @@ local function ReadSharedBoxes(live)
     end
     if typed(tab4.bidTimer) then stage("DKPBonus.BidTimer", tab4.bidTimer:GetNumber()) end
 
+    -- AD-95: typing the inherited value back into a category with no saved value leaves it unset (AD-69 D-69.3)
+    local function stageSlot(tbl, key, v)
+      if BS.INHERITS[key] and core.DB[tbl][key] == nil then
+        local view = S:View(tbl)
+        if view and v == tonumber(view.Other) then v = nil end
+      end
+      stage(tbl .. "." .. key, v)
+    end
+
     for i, key in ipairs(SLOT_KEYS) do
       local box = tab4.DefaultMinBids.SlotBox[i]
-      if typed(box) then stage("MinBidBySlot." .. key, box:GetNumber()) end
+      if typed(box) then stageSlot("MinBidBySlot", key, box:GetNumber()) end
     end
     if IsMaxBidMode(core.DB.modes) then            -- saved modes (card visibility follows saved rules)
       for i, key in ipairs(SLOT_KEYS) do
         local box = tab4.DefaultMaxBids.SlotBox[i]
-        if typed(box) then stage("MaxBidBySlot." .. key, box:GetNumber()) end
+        if typed(box) then stageSlot("MaxBidBySlot", key, box:GetNumber()) end
       end
     end
-    if any then S:Changed("dkp") end
+    if any then
+      PaintInherited(tab4)
+      S:Changed("dkp")
+    end
   end
 end
 
@@ -163,16 +194,16 @@ function CommDKP:ApplyOptionsContext()
 
   if not edit then
     for i = 1, 6 do DropFocus(tab4.default[i]) end
-    for i = 1, 17 do DropFocus(minBoxes[i]) end
+    for i = 1, #SLOT_KEYS do DropFocus(minBoxes[i]) end
     DropFocus(tab4.bidTimer)
   end
   if not showMax then
-    for i = 1, 17 do DropFocus(maxBoxes[i]) end
+    for i = 1, #SLOT_KEYS do DropFocus(maxBoxes[i]) end
   end
 
   PaintMinBidLabels(tab4.DefaultMinBids, modes)
 
-  for i = 1, 17 do
+  for i = 1, #SLOT_KEYS do
     minBoxes[i].perc:SetShown(percent)
     maxBoxes[i].perc:SetShown(percent and showMax)
     for _, box in ipairs({ minBoxes[i], maxBoxes[i] }) do
@@ -245,37 +276,32 @@ function CommDKP:RefreshOptionsUI()
   if not tab4 then return end
   -- AD-47 §5.3: merge remote/saved changes under pending edits, then paint the staged view
   if S then S:Rebase() end
-  -- N-34.3 (AD-34.8): guarded writes; an older sender with missing keys must not raise inside a comm handler.
-  local function put(box, v)
-    if box and v ~= nil then box:SetText(tostring(v)); box.cdkpPainted = box:GetText(); box.cdkpTyped = nil end
-  end
   local bonusView = S and S:View("DKPBonus") or core.DB.DKPBonus
   local minView = S and S:View("MinBidBySlot") or core.DB.MinBidBySlot
   local maxView = S and S:View("MaxBidBySlot") or core.DB.MaxBidBySlot
   if tab4.default and tab4.default[1] and bonusView then
     local b = bonusView
-    put(tab4.default[1], b.OnTimeBonus)
-    put(tab4.default[2], b.BossKillBonus)
-    put(tab4.default[3], b.CompletionBonus)
-    put(tab4.default[4], b.NewBossKillBonus)
-    put(tab4.default[5], b.UnexcusedAbsence)
-    put(tab4.default[6], b.DecayPercentage)
+    PaintBox(tab4.default[1], b.OnTimeBonus)
+    PaintBox(tab4.default[2], b.BossKillBonus)
+    PaintBox(tab4.default[3], b.CompletionBonus)
+    PaintBox(tab4.default[4], b.NewBossKillBonus)
+    PaintBox(tab4.default[5], b.UnexcusedAbsence)
+    PaintBox(tab4.default[6], b.DecayPercentage)
     local savedDecay = tonumber(core.DB.DKPBonus and core.DB.DKPBonus.DecayPercentage)
     if savedDecay and CommDKP.ConfigTab2 and CommDKP.ConfigTab2.decayDKP then
       CommDKP.ConfigTab2.decayDKP:SetNumber(savedDecay)
     end
     if tonumber(b.BidTimer) and tab4.bidTimerSlider then tab4.bidTimerSlider:SetValue(tonumber(b.BidTimer)) end
-    put(tab4.bidTimer, b.BidTimer)
+    PaintBox(tab4.bidTimer, b.BidTimer)
   end
-  local SLOTS = { "Head", "Neck", "Shoulders", "Cloak", "Chest", "Bracers", "Hands", "Belt", "Legs", "Boots", "Ring", "Trinket", "OneHanded", "TwoHanded", "OffHand", "Range", "Other" }
   if tab4.DefaultMinBids and tab4.DefaultMinBids.SlotBox and minView then
-    for i = 1, 17 do
-      put(tab4.DefaultMinBids.SlotBox[i], minView[SLOTS[i]])
+    for i, key in ipairs(SLOT_KEYS) do
+      PaintBox(tab4.DefaultMinBids.SlotBox[i], BS.Value(minView, key))
     end
   end
   if tab4.DefaultMaxBids and tab4.DefaultMaxBids.SlotBox and maxView then
-    for i = 1, 17 do
-      put(tab4.DefaultMaxBids.SlotBox[i], maxView[SLOTS[i]])
+    for i, key in ipairs(SLOT_KEYS) do
+      PaintBox(tab4.DefaultMaxBids.SlotBox[i], BS.Value(maxView, key))
     end
   end
   if CommDKP.ApplyPlusOneUI and not p1OptBusy then   -- 85D also hooks RefreshOptionsUI; the hub is idempotent + re-entry guarded
@@ -822,7 +848,7 @@ function CommDKP:Options()
       local SlotBox = {}
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox = SlotBox;
 
-      for i=1, 17 do
+      for i=1, #SLOT_KEYS do
 
         CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i] = CreateFrame("EditBox", nil, minBody, "BackdropTemplate")
         
@@ -860,7 +886,7 @@ function CommDKP:Options()
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[14]:SetFocus()
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[14]:HighlightText()
             ReadSharedBoxes()
-          elseif i == 17 then
+          elseif i == 19 then
             self:HighlightText(0,0)
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[9]:SetFocus()
             CommDKP.ConfigTab4.DefaultMinBids.SlotBox[9]:HighlightText()
@@ -902,7 +928,7 @@ function CommDKP:Options()
         CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i].Header = W.CreateText(minBody, "body", nil, "RIGHT")
         CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i].Header:SetPoint("RIGHT", CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i], "LEFT", -6, 0);
 
-        SlotGridPoint(CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i], minBody, i)   -- §12.3.5: 3 columns x 6 rows
+        SlotGridPoint(CommDKP.ConfigTab4.DefaultMinBids.SlotBox[i], minBody, i)   -- §12.3.5 / AD-95 §4.1
       end
 
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[1].Header:SetText(L["HEAD"]..": ")
@@ -973,6 +999,14 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17]:SetText(core.DB.MinBidBySlot.Other)
       CommDKP.ConfigTab4.DefaultMinBids.SlotBox[17].tooltipText = L["OTHER"]
 
+      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[18].Header:SetText(L["RECIPES"]..": ")
+      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[18]:SetText(BS.Value(core.DB.MinBidBySlot, "Recipes"))
+      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[18].tooltipText = L["RECIPES"]
+
+      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[19].Header:SetText(L["TIERTOKENS"]..": ")
+      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[19]:SetText(BS.Value(core.DB.MinBidBySlot, "TierTokens"))
+      CommDKP.ConfigTab4.DefaultMinBids.SlotBox[19].tooltipText = L["TIERTOKENS"]
+
       -- Broadcast Minimum Bids Button
       CommDKP.ConfigTab4.BroadcastMinBids = self:CreateButton("TOP", CommDKP.ConfigTab4, "BOTTOM", 30, 30, L["BCASTVALUES"]);
       CommDKP.ConfigTab4.BroadcastMinBids:ClearAllPoints();
@@ -1006,7 +1040,7 @@ function CommDKP:Options()
       local SlotBox = {}
       CommDKP.ConfigTab4.DefaultMaxBids.SlotBox = SlotBox;
 
-      for i=1, 17 do
+      for i=1, #SLOT_KEYS do
         CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i] = CreateFrame("EditBox", nil, maxBody, "BackdropTemplate")
 
         
@@ -1044,7 +1078,7 @@ function CommDKP:Options()
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[14]:SetFocus()
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[14]:HighlightText()
             ReadSharedBoxes()
-          elseif i == 17 then
+          elseif i == 19 then
             self:HighlightText(0,0)
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[9]:SetFocus()
             CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[9]:HighlightText()
@@ -1086,7 +1120,7 @@ function CommDKP:Options()
         CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i].Header = W.CreateText(maxBody, "body", nil, "RIGHT")
         CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i].Header:SetPoint("RIGHT", CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i], "LEFT", -6, 0);
 
-        SlotGridPoint(CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i], maxBody, i)   -- §12.3.5: 3 columns x 6 rows
+        SlotGridPoint(CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[i], maxBody, i)   -- §12.3.5 / AD-95 §4.1
       end
 
       local prefix;
@@ -1179,7 +1213,17 @@ function CommDKP:Options()
       CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[17].tooltipText = L["OTHER"]
       CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[17].tooltipDescription = prefix.." "..L["FOROTHERSLOT"].." "..L["MAXIMUMBIDTTDESC"]
 
-      for i=1, 17 do DrawPercFrame(i) end
+      CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[18].Header:SetText(L["RECIPES"]..": ")
+      CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[18]:SetText(BS.Value(core.DB.MaxBidBySlot, "Recipes"))
+      CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[18].tooltipText = L["RECIPES"]
+      CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[18].tooltipDescription = prefix.." "..L["FORRECIPESLOT"].." "..L["MAXIMUMBIDTTDESC"]
+
+      CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[19].Header:SetText(L["TIERTOKENS"]..": ")
+      CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[19]:SetText(BS.Value(core.DB.MaxBidBySlot, "TierTokens"))
+      CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[19].tooltipText = L["TIERTOKENS"]
+      CommDKP.ConfigTab4.DefaultMaxBids.SlotBox[19].tooltipDescription = prefix.." "..L["FORTIERTOKENSLOT"].." "..L["MAXIMUMBIDTTDESC"]
+
+      for i=1, #SLOT_KEYS do DrawPercFrame(i) end
       -- Broadcast Maximum Bids Button
       CommDKP.ConfigTab4.BroadcastMaxBids = self:CreateButton("TOP", CommDKP.ConfigTab4, "BOTTOM", 30, 30, L["BCASTVALUES"]);
       CommDKP.ConfigTab4.BroadcastMaxBids:ClearAllPoints();
@@ -1945,7 +1989,7 @@ function CommDKP:Options()
   -- AD-47 §5.1: baseline of every staged box = the text just painted at build (the flusher writes only typed edits)
   for i = 1, 6 do tab4.default[i].cdkpPainted = tab4.default[i]:GetText() end
   tab4.bidTimer.cdkpPainted = tab4.bidTimer:GetText()
-  for i = 1, 17 do
+  for i = 1, #SLOT_KEYS do
     tab4.DefaultMinBids.SlotBox[i].cdkpPainted = tab4.DefaultMinBids.SlotBox[i]:GetText()
     tab4.DefaultMaxBids.SlotBox[i].cdkpPainted = tab4.DefaultMaxBids.SlotBox[i]:GetText()
   end
@@ -1959,7 +2003,7 @@ function CommDKP:Options()
   end
   for i = 1, 6 do tab4.default[i]:HookScript("OnTextChanged", LiveStage) end
   tab4.bidTimer:HookScript("OnTextChanged", LiveStage)
-  for i = 1, 17 do
+  for i = 1, #SLOT_KEYS do
     tab4.DefaultMinBids.SlotBox[i]:HookScript("OnTextChanged", LiveStage)
     tab4.DefaultMaxBids.SlotBox[i]:HookScript("OnTextChanged", LiveStage)
   end

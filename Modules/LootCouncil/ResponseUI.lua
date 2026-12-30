@@ -274,6 +274,7 @@ local function Build()
 		LK("LC_RESP_TITLE", "Loot Response"), { style = "window" })
 	f:SetPoint("CENTER", UIParent, "CENTER", 0, 60)
 	W.BindWindowTeam(f, function(self) return LC.CtxFor(self) end)
+	if CommDKP.GuildWatermark then CommDKP.GuildWatermark:Attach(content, { win = f }) end   -- AD-94
 
 	BuildHeader(f, content)
 	BuildTimer(f, content)

@@ -624,6 +624,7 @@ local function Build()
 		LK("LC_VOTE_TITLE", "Council Voting"), { style = "window" })
 	f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
 	W.BindWindowTeam(f, function(self) return LC.CtxFor(self) end)
+	if CommDKP.GuildWatermark then CommDKP.GuildWatermark:Attach(content, { win = f }) end   -- AD-94
 
 	f.Icon, f.ItemName = ItemHeader(f, content, 520)
 	f.Index = W.CreateText(content, "caption", nil, "RIGHT", "textMuted")

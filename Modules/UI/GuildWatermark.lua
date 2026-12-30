@@ -1,5 +1,6 @@
 -- Guild crest watermark (AD-94, CDKP-094): the player's own guild tabard, drawn faintly behind Guild Mode content.
--- Built from the client's banner art and SetLargeGuildTabardTextures. Textures only: no mouse, no layout, no sync.
+-- Built from our heater shield textures and the emblem from SetLargeGuildTabardTextures.
+-- Textures only: no mouse, no layout, no sync.
 -- Whether a window shows guild content is read from win.cdkpIsPRM, which its context painter sets.
 -- Load order: after Modules/UI/Widgets.lua (MinimapButton.lua stays directly after Widgets, H109).
 local _, core = ...
@@ -11,11 +12,12 @@ CommDKP.GuildWatermark = GW
 local type, pcall, ipairs = type, pcall, ipairs
 local min, max, floor = math.min, math.max, math.floor
 
--- Blizzard's Guild Finder card banner: 140 x 96, emblem 74 tall and 15 above the centre.
+-- AD-94 §12: our heater shield (white, shape in alpha, square canvas). Sizes are shares of the crest's side.
+local MEDIA = "Interface\\AddOns\\CommunityDKPForever\\Media\\Textures\\"
 local ART = {
-	shield = "guildfinder-card-guildbanner-background",
-	border = "guildfinder-card-guildbanner-border",
-	aspect = 140 / 96, emblemH = 74 / 96, emblemY = 15 / 96,
+	shield = MEDIA .. "cdkp-guild-shield-fill",
+	border = MEDIA .. "cdkp-guild-shield-border",
+	emblemW = 0.525, emblemH = 0.60, emblemY = 0.02,
 }
 -- UX §1: opacity by the luminance of the layer's own colour.
 local DARK, LIGHT = 0.25, 0.60
@@ -36,18 +38,15 @@ local function LayerAlpha(layer, color)
 end
 GW._LayerAlpha = LayerAlpha                                -- headless entry point
 
--- The crest's height; its width is height * ART.aspect.
+-- The side of the square crest canvas.
 local function CrestSize(w, h, card)
-	local fit = (w - 8) / ART.aspect
-	if card then return floor(min(MAX_SIZE, fit, h - 12)) end
-	return floor(min(MAX_SIZE, max(MIN_SIZE, WINDOW_SHARE * min(w, h)), fit, h - 8))
+	if card then return floor(min(MAX_SIZE, w - 8, h - 12)) end
+	return floor(min(MAX_SIZE, max(MIN_SIZE, WINDOW_SHARE * min(w, h)), w - 8, h - 8))
 end
 GW._CrestSize = CrestSize                                  -- headless entry point
 
 local function HasArt()
-	local info = C_Texture and C_Texture.GetAtlasInfo
-	return info ~= nil and type(SetLargeGuildTabardTextures) == "function"
-		and info(ART.shield) ~= nil and info(ART.border) ~= nil
+	return type(SetLargeGuildTabardTextures) == "function"
 end
 
 -- The guild's tabard, or nil: unguilded, no design, or not received yet.
@@ -78,22 +77,29 @@ local function BuildCrest(host)
 		return t
 	end
 	local c = { shield = Layer(3), border = Layer(4), emblem = Layer(5) }
-	c.shield:SetAtlas(ART.shield)
-	c.border:SetAtlas(ART.border)
+	c.shield:SetTexture(ART.shield)
+	c.border:SetTexture(ART.border)
 	return c
 end
 
+-- False when the client helper raised: the surface then stays hidden.
 local function PaintCrest(s, tabard, size)
 	s.crest = s.crest or BuildCrest(s.host)
 	local c = s.crest
-	c.shield:SetSize(size * ART.aspect, size)
-	c.border:SetSize(size * ART.aspect, size)
-	c.emblem:SetHeight(size * ART.emblemH)                  -- the client helper derives the width from it
+	c.shield:SetSize(size, size)
+	c.border:SetSize(size, size)
+	c.emblem:SetHeight(size * ART.emblemH)                  -- set before the helper, which reads it
 	c.emblem:SetPoint("CENTER", s.host, "CENTER", 0, size * ART.emblemY)
-	SetLargeGuildTabardTextures("player", c.emblem, c.shield, c.border, tabard)
-	c.shield:SetAlpha(LayerAlpha("shield", tabard.backgroundColor))
+	-- nil, nil: the helper must never touch our shield and border
+	if not pcall(SetLargeGuildTabardTextures, "player", c.emblem, nil, nil, tabard) then return false end
+	c.emblem:SetSize(size * ART.emblemW, size * ART.emblemH)
+	c.shield:SetVertexColor(tabard.backgroundColor:GetRGB())
+	c.border:SetVertexColor(tabard.borderColor:GetRGB())
+	c.emblem:SetVertexColor(tabard.emblemColor:GetRGB())
+	c.shield:SetAlpha(LayerAlpha("shield", tabard.backgroundColor))   -- alpha after the vertex colour
 	c.border:SetAlpha(LayerAlpha("border", tabard.borderColor))
 	c.emblem:SetAlpha(LayerAlpha("emblem", tabard.emblemColor))
+	return true
 end
 
 local function RefreshSurface(s)
@@ -104,7 +110,7 @@ local function RefreshSurface(s)
 		size = CrestSize(s.host:GetWidth() or 0, s.host:GetHeight() or 0, s.card)
 	end
 	local shown = tabard ~= nil and size > 0
-	if shown then PaintCrest(s, tabard, size) end
+	if shown then shown = PaintCrest(s, tabard, size) end
 	if s.crest then
 		s.crest.shield:SetShown(shown)
 		s.crest.border:SetShown(shown)

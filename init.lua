@@ -101,17 +101,21 @@ CommDKP.Commands = {
 	  -- AD-12.3: cold-cache safe; MinBids is keyed by the STRING item ID.
 	  local itemName, itemLink, _, _, itemKey = CommDKP:ParseItemLink(item)
 	  if not itemKey then CommDKP:Print(L["AWARDWARNING"]) return end
-	  local cost = 0;
+	  local function open()
+		local cost = 0;
 
-	  local search = CommDKP:GetTable(CommDKP_MinBids, true)[itemKey];
+		local search = CommDKP:GetTable(CommDKP_MinBids, true)[itemKey];
 
-	  if not search then
-		cost = CommDKP:GetMinBid(item)
-	  else
-		cost = search.minbid;
+		if not search then
+		  cost = CommDKP:GetMinBid(item)
+		else
+		  cost = search.minbid;
+		end
+
+		CommDKP:AwardConfirm(nil, cost, CommDKP:GetLootSourceName() or core.DB.bossargs.LastKilledBoss, core.DB.bossargs.CurrentRaidZone, item)	-- AD-51 D-51.6
 	  end
-
-	  CommDKP:AwardConfirm(nil, cost, CommDKP:GetLootSourceName() or core.DB.bossargs.LastKilledBoss, core.DB.bossargs.CurrentRaidZone, item)	-- AD-51 D-51.6
+	  local BS = CommDKP.BidSlots
+	  if BS and not CommDKP:GetTable(CommDKP_MinBids, true)[itemKey] then BS.WhenReady(item, 2, open) else open() end   -- AD-95
     else
       CommDKP:Print(L["NOPERMISSION"])
     end

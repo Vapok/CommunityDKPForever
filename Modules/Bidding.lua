@@ -29,6 +29,7 @@ local function MutedHex() -- Forever/Legacy textMuted -> "|cffb9a789"
   return string.format("|cff%02x%02x%02x", ToByte(r), ToByte(g), ToByte(b))
 end
 local CurrItemForBid;
+local slotSeed   -- AD-95: prices painted before the item's data arrived
 local CurrItemIcon;
 local SelectedBidder = {}
 local CurZone;
@@ -914,6 +915,8 @@ function CommDKP:GetItemLocBid(from, itemLink)
   elseif loc == "INVTYPE_RANGED" or loc == "INVTYPE_THROWN" or loc == "INVTYPE_RANGEDRIGHT" or loc == "INVTYPE_RELIC" then
     return from.Range
   else
+    local BS = CommDKP.BidSlots                    -- AD-95: Recipes / Tier Tokens, else Other
+    if BS then return BS.Value(from, (BS.Of(itemLink))) end
     return from.Other
   end
 end
@@ -1236,6 +1239,33 @@ function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
         CommDKP:HideButtonGlow(core.BiddingWindow.ItemIconButton)
         GameTooltip:Hide()
       end)
+
+      -- AD-95 §3.2: repaint once the item is known to be a token. Typed text is never replaced.
+      slotSeed = nil
+      local BS = CommDKP.BidSlots
+      if BS and not select(2, BS.Of(loot)) then
+        local bw, db = core.BiddingWindow, core.DB
+        local seed = { min = bw.minBid:GetText(), max = bw.maxBid:GetText(), cost = bw.cost:GetText() }
+        local function swap(box, was, value)
+          if box:GetText() == was then box:SetText(CommDKP_round(value, db.modes.rounding)) end
+        end
+        function seed.apply()
+          if slotSeed ~= seed then return end                 -- cleared, or another item was loaded
+          slotSeed = nil
+          if core.BidInProgress or core.DB ~= db then return end
+          if not CommDKP:GetTable(CommDKP_MinBids, true)[itemID] then
+            minBid = CommDKP:GetMinBid(loot)
+            if maxBid ~= nil then swap(bw.minBid, seed.min, minBid) end
+            swap(bw.cost, seed.cost, minBid)
+          end
+          if maxBid ~= nil and not CommDKP:Table_Search(CommDKP:GetTable(CommDKP_MaxBids, true), itemName, "item", 1) then
+            maxBid = CommDKP:GetMaxBid(loot)
+            if seed.max ~= "MAX" then swap(bw.maxBid, seed.max, maxBid) end
+          end
+        end
+        slotSeed = seed
+        BS.WhenReady(loot, 10, seed.apply)
+      end
     else
       UpdateBidWindow()
     end
@@ -1473,6 +1503,7 @@ local function ToggleTimerBtn(self)
   end
 
   if timerToggle == 0 then
+    if slotSeed and select(2, CommDKP.BidSlots.Of(CurrItemForBid)) then slotSeed.apply() end   -- AD-95: data landed since the last poll
     --if not IsInRaid() then CommDKP:Print("You are not in a raid.") return false end
     if (mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid")) and (not core.BiddingWindow.item:GetText() or core.BiddingWindow.minBid:GetText() == "" or core.BiddingWindow.maxBid:GetText() == "") then CommDKP:Print(L["NOMINBIDORITEM"]) return false end
     if (mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid")) and ((core.BiddingWindow.maxBid:GetNumber() ~= 0) and (core.BiddingWindow.minBid:GetNumber() > core.BiddingWindow.maxBid:GetNumber())) then CommDKP:Print(L["MAXGTMIN"]) return false end
@@ -1506,6 +1537,7 @@ function CommDKP:ClearBidWindow()
   core.AuctionMsOs = nil
   core.AuctionPlus1 = nil                      -- AD-84 §8.1
   lastTie = nil
+  slotSeed = nil                               -- AD-95
   if core.DB.modes.BroadcastBids then
     ShareBids(true)
   end

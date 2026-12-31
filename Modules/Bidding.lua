@@ -140,6 +140,66 @@ end
 local function InnerBid(a, b) return (tonumber(a.bid) or 0) > (tonumber(b.bid) or 0) end
 local function InnerDkp(a, b) return (tonumber(a.dkp) or 0) > (tonumber(b.dkp) or 0) end
 
+-- AD-102 §4.2: a value in whole steps of DKP Rounding, rounded down (never CommDKP_round).
+local function BidSteps(v, scale) return math.floor((tonumber(v) or 0) * scale + 1e-6) end
+
+-- AD-102: true when `player` cannot bid more than `bid`: all of their DKP, or the item's Max Bid.
+local function CappedOut(player, bid)
+  local m, bw = core.DB.modes, core.BiddingWindow
+  local max = bw.maxBid and bw.maxBid:GetNumber() or 0
+  local limit = max > 0 and max or nil
+  if m.SubZeroBidding ~= true then
+    local dkp = tonumber(CommDKP:GetPlayerDKP(player))
+    if not dkp then return false end
+    if not limit or dkp < limit then limit = dkp end
+  end
+  if not limit then return false end
+  local scale = 10 ^ (tonumber(m.rounding) or 0)
+  local top = BidSteps(limit, scale)
+  return top > 0 and BidSteps(bid, scale) >= top
+end
+
+-- AD-102 §4.8 (BR-102.8): the raid line for a bid accepted as an all-in tie. Same settings as the high-bid line.
+local function AnnounceAllInTie(name, bid, rank)
+  local m = core.DB.modes
+  if not m.AnnounceBid then return end
+  local line
+  if m.AnnounceBidName then
+    line = L["ALLINTIEBIDDER"]:format(name, tostring(bid))
+  else
+    line = L["ALLINTIEBID"]:format(tostring(bid))
+  end
+  CommDKP:SendChat(line..SpecTag(rank == 2 and "OS" or "MS"), m.AnnounceRaidWarning and "RAID_WARNING" or "RAID")
+end
+
+-- AD-101: other players' bids in the same tier decide. Returns nil when `bid` can still win a copy, else the amount to
+-- beat (the N-th best of them) and N.
+local function LowBidFloor(rank, name, bid)
+  local S, n = CommDKP.SpecTier, Copies()
+  local above, tied, values = 0, {}, {}
+  for i = 1, #Bids_Submitted do
+    local e = Bids_Submitted[i]
+    if e and S.Rank(e) == rank and not CommDKP:SamePlayer(e.player, name) then
+      local v = tonumber(e.bid) or 0
+      values[#values + 1] = v
+      if v > bid then above = above + 1 elseif v == bid then tied[#tied + 1] = e end
+    end
+  end
+  if above + #tied < n then return nil end
+  if above < n and core.DB.modes.AllowAllInTies == true and CappedOut(name, bid) then   -- AD-102 §4.1
+    local all = true
+    for i = 1, #tied do
+      if not CappedOut(tied[i].player, bid) then all = false; break end
+    end
+    if all then
+      AnnounceAllInTie(name, bid, rank)   -- AD-102 §4.8
+      return nil
+    end
+  end
+  table.sort(values, function(a, b) return a > b end)
+  return values[n], n
+end
+
 -- AD-84 §7.2: p1 snapshot on an entry of a `#P` auction (the latched team). OS with Track OFF: 0 + p1x (en dash).
 local function StampP1(e)
   local a = core.AuctionPlus1
@@ -596,11 +656,11 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
                   return
                 end
                 local declined
-                if core.DB.modes.DeclineLowerBids then       -- declines bids not above the best bid of the same tier (R-73-3: scan, not [1])
-                  local top = S.BestInTier(Bids_Submitted, InnerBid, newRank, name)
-                  if top and cmd <= (tonumber(top.bid) or 0) then
+                if core.DB.modes.DeclineLowerBids then       -- AD-101: declines a bid that cannot win a copy in its tier
+                  local beat, copies = LowBidFloor(newRank, name, cmd)
+                  if beat then
                     declined = true
-                    response = "Bid Declined! Current highest bid is "..top.bid;
+                    response = copies > 1 and L["BIDDECLINED_COPIES"]:format(copies, tostring(beat)) or "Bid Declined! Current highest bid is "..beat;
                   end
                 end
                 if not declined then
@@ -625,7 +685,7 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
                 if core.DB.modes.BroadcastBids then
                   ShareBids()
                 end
-                if Timer ~= 0 and Timer > (core.BiddingWindow.bidTimer:GetText() - 10) and core.DB.modes.AntiSnipe > 0 then
+                if not declined and Timer ~= 0 and Timer > (core.BiddingWindow.bidTimer:GetText() - 10) and core.DB.modes.AntiSnipe > 0 then
                   seconds = core.BiddingWindow.bidTimer:GetText().."{"..core.DB.modes.AntiSnipe
                   if core.BiddingWindow.maxBid:GetNumber() ~= 0 then
                     CommDKP:BroadcastBidTimer(seconds, core.BiddingWindow.item:GetText().." Min Bid: "..core.BiddingWindow.minBid:GetText().." Max Bid: "..core.BiddingWindow.maxBid:GetText(), core.BiddingWindow.itemIcon:GetTexture());

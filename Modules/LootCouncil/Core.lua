@@ -269,7 +269,9 @@ local STATE = {
 		if not (IsText(d.i, LINK_MAX) and d.i:find("item:", 1, true) and IsInt(d.n, 1, 999) and IsInt(d.t, 1, 999)
 			and not IsSecret(d.tb) and type(d.tb) == "boolean" and IsName(d.o)) then return nil end
 		if IsSecret(d.tm) or not (d.tm == nil or d.tm == "auto" or d.tm == "player") then return nil end
-		return { i = d.i, n = d.n, t = d.t, tb = d.tb, tm = d.tm, o = d.o }
+		-- AD-98 §3.1: q = copy count, 2..10. Anything else reads as absent; the frame is never rejected for it.
+		local q = IsInt(d.q, 2, 10) and d.q or nil
+		return { i = d.i, n = d.n, t = d.t, tb = d.tb, tm = d.tm, o = d.o, q = q }
 	end,
 	R = function(d)
 		if not (IsName(d.p) and IsText(d.cl, 12) and d.cl:match("^%u+$") and IsResponse(d.r) and IsNote(d.o)

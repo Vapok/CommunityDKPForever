@@ -91,7 +91,7 @@ function UI.CreateStepper(parent, onPick)
 	local function tooltip(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText(L["MULTI_COPIES"], 0.25, 0.75, 0.90, 1, true)
-		GameTooltip:AddLine(L["MULTI_COPIES_TT"]:format(f.found), 1.0, 1.0, 1.0, true)
+		GameTooltip:AddLine(L[f.ttKey or "MULTI_COPIES_TT"]:format(f.found), 1.0, 1.0, 1.0, true)
 		GameTooltip:Show()
 	end
 	local function hide() GameTooltip:Hide() end
@@ -127,6 +127,32 @@ function UI.CreateStepper(parent, onPick)
 		self.Plus:SetEnabled(self.on and n < MD().LIMIT)
 	end
 	return f
+end
+
+local RED = { 0xE8 / 255, 0x57 / 255, 0x4A / 255, 1 }
+local CROSS = "Interface\\RaidFrame\\ReadyCheck-NotReady"
+
+-- 098.12 C: the red "Nothing was awarded" strip (strip.Text). Loot Council's Award window reuses it.
+function UI.CreateRefusedStrip(parent, width)
+	local strip = CreateFrame("Frame", nil, parent)
+	strip:SetSize(width, 34)
+	strip.cdkpNoTint = true
+	strip.Fill = strip:CreateTexture(nil, "BACKGROUND")
+	strip.Fill:SetAllPoints()
+	strip.Fill:SetColorTexture(RED[1], RED[2], RED[3], 0.10)
+	strip.Edges = CommDKP:CreatePixelBorder(strip, { RED[1], RED[2], RED[3], 0.55 })
+	strip.Glyph = strip:CreateTexture(nil, "ARTWORK")
+	strip.Glyph:SetSize(14, 14)
+	strip.Glyph:SetPoint("LEFT", strip, "LEFT", 8, 0)
+	strip.Glyph:SetTexture(CROSS)
+	strip.Text = W.CreateText(strip, "caption", nil, "LEFT")
+	strip.Text:SetPoint("LEFT", strip, "LEFT", 28, 0)
+	strip.Text:SetPoint("RIGHT", strip, "RIGHT", -8, 0)
+	strip.Text:SetTextColor(unpack(RED))
+	if strip.Text.SetWordWrap then strip.Text:SetWordWrap(true) end
+	if strip.Text.SetMaxLines then strip.Text:SetMaxLines(2) end
+	strip:Hide()
+	return strip
 end
 
 ------------------------------------------------
@@ -539,8 +565,6 @@ end
 ------------------------------------------------
 local CF = { W = 460, CARD = 444, ROW_H = 28, ROWS_Y = 66, COL_W = 132,
 	name = 28, nameW = 146, spec = 180, count = 252, price = 62 }
-local RED = { 0xE8 / 255, 0x57 / 255, 0x4A / 255, 1 }
-local CROSS = "Interface\\RaidFrame\\ReadyCheck-NotReady"
 
 -- Filled slots in rank order: { k = slot index, slot }.
 local function Filled(s)
@@ -850,25 +874,7 @@ local function CreateConfirm()
 	f.bossDropDown = selector("BOSS", "CommDKPAwardMultiBossDropDown", 2)
 	f.zoneDropDown = selector("ZONE", "CommDKPAwardMultiZoneDropDown", 3)
 
-	local strip = CreateFrame("Frame", nil, content)
-	strip:SetSize(CF.CARD, 34)
-	strip.cdkpNoTint = true
-	strip.Fill = strip:CreateTexture(nil, "BACKGROUND")
-	strip.Fill:SetAllPoints()
-	strip.Fill:SetColorTexture(RED[1], RED[2], RED[3], 0.10)
-	strip.Edges = CommDKP:CreatePixelBorder(strip, { RED[1], RED[2], RED[3], 0.55 })
-	strip.Glyph = strip:CreateTexture(nil, "ARTWORK")
-	strip.Glyph:SetSize(14, 14)
-	strip.Glyph:SetPoint("LEFT", strip, "LEFT", 8, 0)
-	strip.Glyph:SetTexture(CROSS)
-	strip.Text = W.CreateText(strip, "caption", nil, "LEFT")
-	strip.Text:SetPoint("LEFT", strip, "LEFT", 28, 0)
-	strip.Text:SetPoint("RIGHT", strip, "RIGHT", -8, 0)
-	strip.Text:SetTextColor(unpack(RED))
-	if strip.Text.SetWordWrap then strip.Text:SetWordWrap(true) end
-	if strip.Text.SetMaxLines then strip.Text:SetMaxLines(2) end
-	strip:Hide()
-	f.Refused = strip
+	f.Refused = UI.CreateRefusedStrip(content, CF.CARD)
 
 	f.Total = W.CreateText(content, "body", nil, "LEFT")
 

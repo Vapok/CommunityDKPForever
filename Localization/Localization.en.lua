@@ -2183,6 +2183,7 @@ core.L = {
   -- Loot Council
   MULTI_LC_WINNERS = "Winners %d/%d",
   MULTI_LC_ADD = "Add Winner",
+  MULTI_LC_COPIES_TT = "%d found in this loot. You can change this until you award.",
   MULTI_LC_AWARD = "Award %d...",
   MULTI_LC_ALL_ASSIGNED = "All copies assigned. Remove one to change it.",
 

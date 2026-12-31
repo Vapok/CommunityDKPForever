@@ -1,7 +1,8 @@
 --[[
 	Loot Council voting and award windows (AD-86 §5.4-5.5, §6.1, §6.3, §7, CDKP-084 chunk 86Q): LC:ShowVoting().
 	Paints LC:Current() and acts through Session.lua. The award commits through CommDKP:GateCommit. No SavedVariables
-	writes of its own. Frames are built on first show. Load order: after Modules/LootCouncil/ResponseUI.lua.
+	writes of its own. With 2+ copies (AD-98 §8.2) the owner picks winners, up to the count, and the multi Award window
+	commits them through CommDKP:AwardItems. Frames are built on first show. Load order: after Modules/LootCouncil/ResponseUI.lua.
 --]]
 
 local _, core = ...
@@ -16,6 +17,8 @@ local sort, concat = table.sort, table.concat
 
 local WIDTH, HEIGHT, ROW_H, VISIBLE_ROWS, LIST_W = 850, 372, 34, 5, 812
 local AWARD_W, AWARD_H = 420, 308
+local MULTI_W, MULTI_ROW_H, CHIP_ROW_H = 560, 34, 22
+local ITEM_W = 520
 local DEFAULT_ICON = 134400
 local TIMER_STEP = 0.2
 
@@ -37,7 +40,7 @@ local REASONS = {
 	{ "Bank", "LC_REASON_BANK", "Bank" }, { "DE", "LC_REASON_DE", "Disenchant" },
 }
 
-local win, awardWin, paintPending, infoFrame, infoWaiting
+local win, awardWin, multiWin, paintPending, infoFrame, infoWaiting
 
 local function IsSecret(v)
 	return issecretvalue ~= nil and issecretvalue(v) and true or false
@@ -71,7 +74,8 @@ end
 local Paint
 
 local function SchedulePaint()
-	if paintPending or not ((win and win:IsShown()) or (awardWin and awardWin:IsShown())) then return end
+	if paintPending or not ((win and win:IsShown()) or (awardWin and awardWin:IsShown())
+		or (multiWin and multiWin:IsShown())) then return end
 	if not (C_Timer and C_Timer.After) then return Paint() end
 	paintPending = true
 	C_Timer.After(0, function()
@@ -135,6 +139,18 @@ local function ItemHeader(owner, content, width)
 		if owner.link and HandleModifiedItemClick then HandleModifiedItemClick(owner.link) end
 	end)
 	return icon, text
+end
+
+-- AD-98 / UX 098.1: the xN chip sits before the name, so truncation cannot drop it.
+local function PaintCopyChip(f, icon, text, width, q)
+	local UI = CommDKP.MultiDropUI
+	if not UI then return end
+	f.CopyChip = f.CopyChip or UI.CreateChip(icon:GetParent())
+	f.CopyChip:SetPoint("LEFT", icon, "RIGHT", 8, 9)
+	f.CopyChip:SetCount(q)
+	local shift = q > 1 and 32 or 0
+	text:SetPoint("TOPLEFT", icon, "TOPRIGHT", 8 + shift, -2)
+	text:SetWidth(width - 44 - shift)
 end
 
 local function PaintItem(f, icon, text, s)
@@ -380,6 +396,264 @@ local function ShowAward(name)
 end
 
 ------------------------------------------------
+-- AD-98 §8.2 Award window for 2+ copies: one row per pick
+------------------------------------------------
+local function Copies(s)
+	return s and s.q or 1
+end
+
+local function PickSignature(s)
+	return s.cid .. "\t" .. Copies(s) .. "\t" .. concat(s.picks or {}, "\t")
+end
+
+local function CopyWinner(it)
+	if UsesRecipient(it.reason) then return it.recipient end
+	return it.name
+end
+
+-- Players given 2+ copies, when duplicates are off. Bank and DE recipients never count.
+local function Duplicates(items)
+	local out, seen = {}, {}
+	if CommDKP.RollRules.MultiDup(core.DB.modes) then return out end
+	for _, it in ipairs(items) do
+		if not UsesRecipient(it.reason) then
+			local d = seen[it.name]
+			if not d then d = { player = it.name, count = 0 }; seen[it.name] = d end
+			d.count = d.count + 1
+			if d.count == 2 then out[#out + 1] = d end
+		end
+	end
+	return out
+end
+
+local function TickKey(d)
+	return d.player .. "\t" .. d.count                          -- a changed count needs a new tick
+end
+
+local function EditSignature(f)
+	local parts = {}
+	for i, it in ipairs(f.items) do parts[i] = it.reason .. ":" .. tostring(CopyWinner(it)) end
+	return concat(parts, ",")
+end
+
+local PaintMulti
+
+local function MultiRow(f, i)
+	local row = f.rows[i]
+	if row then return row end
+	local content = f.Content
+	row = CreateFrame("Frame", nil, content)
+	row:SetSize(MULTI_W - 24, MULTI_ROW_H)
+	row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(68 + (i - 1) * MULTI_ROW_H))
+	row.Name = W.CreateText(row, "body", nil, "LEFT")
+	row.Name:SetPoint("LEFT", row, "LEFT", 0, 0)
+	row.Name:SetWidth(170)
+	if row.Name.SetWordWrap then row.Name:SetWordWrap(false) end
+	row.Guest = GuestChip(row)
+	row.Guest:SetPoint("LEFT", row, "LEFT", 172, 0)
+	row.To = W.CreateText(row, "body", nil, "LEFT")
+	row.To:SetPoint("LEFT", row, "LEFT", 222, 0)
+	row.To:SetWidth(150)
+	if row.To.SetWordWrap then row.To:SetWordWrap(false) end
+
+	local function Dropdown(name, x, width)
+		local dd = DD:Create_UIDropDownMenu(name .. i, row)
+		dd:SetPoint("LEFT", row, "LEFT", x, -2)
+		DD:UIDropDownMenu_SetWidth(dd, width)
+		return dd
+	end
+	row.Recipient = Dropdown("CommDKP_LCMultiRecipient", 206, 130)
+	row.Reason = Dropdown("CommDKP_LCMultiReason", 376, 120)
+
+	local function Entry(text, value, checked, set)
+		local info = DD:UIDropDownMenu_CreateInfo()
+		info.text, info.arg1, info.checked = text, value, checked
+		info.func = function(_, picked)
+			set(picked)
+			f.refused = nil
+			DD:CloseDropDownMenus()
+			PaintMulti()
+		end
+		DD:UIDropDownMenu_AddButton(info)
+	end
+	DD:UIDropDownMenu_Initialize(row.Recipient, function()
+		local it = f.items[i]
+		if not it then return end
+		for _, name in ipairs(GroupMembers()) do
+			Entry(name, name, name == it.recipient, function(v) it.recipient = v end)
+		end
+	end)
+	DD:UIDropDownMenu_Initialize(row.Reason, function()
+		local it = f.items[i]
+		if not it then return end
+		for _, def in ipairs(REASONS) do
+			Entry(ReasonLabel(def[1]), def[1], def[1] == it.reason, function(v) it.reason = v end)
+		end
+	end)
+	f.rows[i] = row
+	return row
+end
+
+local function DupTick(f, i)
+	local cb = W.CreateCheckbox(f.Content, nil, "", function(self)
+		f.ticks[self.key] = self:GetChecked() and true or nil
+		f.refused = nil
+		PaintMulti()
+	end)
+	f.Ticks[i] = cb
+	return cb
+end
+
+function PaintMulti()
+	local f, s = multiWin, LC.session
+	if not (f and s) then return end
+	local ready = #f.items > 0
+	for i, it in ipairs(f.items) do
+		local row = MultiRow(f, i)
+		local bank = UsesRecipient(it.reason)
+		row.Name:SetText("#" .. i .. "  " .. ClassName(it.name, it.class))
+		row.Guest.player = it.name
+		row.Guest:SetShown(IsGuest(it.name, s, f.cdkpCtx))
+		row.To:SetShown(not bank)
+		row.To:SetText(ClassName(it.name, it.class))
+		row.Recipient:SetShown(bank)
+		DD:UIDropDownMenu_SetText(row.Recipient, W.SafeText(it.recipient or ""))
+		DD:UIDropDownMenu_SetText(row.Reason, ReasonLabel(it.reason))
+		row:Show()
+		if not CopyWinner(it) then ready = false end
+	end
+	for i = #f.items + 1, #f.rows do f.rows[i]:Hide() end
+
+	local y = 68 + #f.items * MULTI_ROW_H + 4
+	local dups = Duplicates(f.items)
+	for i, d in ipairs(dups) do
+		local cb = f.Ticks[i] or DupTick(f, i)
+		cb.key = TickKey(d)
+		cb.Text:SetText(LK("MULTI_DUP_ANYWAY", "Give %s %d copies anyway"):format(W.SafeText(d.player), d.count))
+		cb:SetChecked(f.ticks[cb.key] and true or false)
+		if not f.ticks[cb.key] then ready = false end
+		cb:ClearAllPoints()
+		cb:SetPoint("TOPLEFT", f.Content, "TOPLEFT", 0, -y)
+		cb:Show()
+		y = y + 22
+	end
+	for i = #dups + 1, #f.Ticks do f.Ticks[i]:Hide() end
+
+	f.Cost:ClearAllPoints()
+	f.Cost:SetPoint("TOPLEFT", f.Content, "TOPLEFT", 0, -y)
+	y = y + 20
+
+	if f.refused and f.refused.sig ~= EditSignature(f) then f.refused = nil end
+	f.Refused:SetShown(f.refused ~= nil)
+	if f.refused then
+		f.Refused.Text:SetText(LK("MULTI_REFUSED", "Nothing was awarded: %s."):format(f.refused.text))
+		f.Refused:ClearAllPoints()
+		f.Refused:SetPoint("TOPLEFT", f.Content, "TOPLEFT", 0, -y)
+		y = y + f.Refused:GetHeight() + 6
+	end
+
+	f.Award:SetText(LK("MULTI_AWARD_BTN", "Award %d Copies"):format(#f.items))
+	f.Award:SetEnabled(ready)
+
+	local h = 34 + y + 8 + W.H + (f.cdkpGrowH or 0)              -- 26 above and 8 below Content
+	if f:GetHeight() ~= h then
+		local left, top = f:GetLeft(), f:GetTop()
+		if left and top then f:ClearAllPoints(); f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top) end
+		f:SetHeight(h)
+	end
+end
+
+local function CommitMulti()
+	local f, s = multiWin, LC.session
+	if not (s and PickSignature(s) == f.sig) then return end
+	f.refused = nil
+	PaintMulti()
+	for _, d in ipairs(Duplicates(f.items)) do
+		if not f.ticks[TickKey(d)] then return end
+	end
+	local copies = {}                                             -- the award as clicked (AD-40 §7.3)
+	for i, it in ipairs(f.items) do
+		local winner = CopyWinner(it)
+		if not winner then return end
+		copies[i] = { player = winner, price = 0, lcr = it.reason }
+	end
+	local cid = s.cid
+	local batch = { loot = s.link, boss = f.boss, zone = f.zone, ctx = s.ctx, n = s.q, copies = copies }
+	CommDKP:GateCommit{
+		action = "loot.award",
+		owner = f,
+		describe = ("award %d copies of %s"):format(#copies, tostring(batch.loot)),
+		commit = function()
+			if not (LC.session and LC.session.cid == cid) then return end
+			local ok, _, text = CommDKP:AwardItems(batch)          -- records DE and ends the session itself
+			if ok then
+				f:Hide()
+			else
+				f.refused = { text = text, sig = EditSignature(f) }
+				PaintMulti()
+			end
+		end,
+	}
+end
+
+local function BuildMulti()
+	local f, content = CommDKP:CreateForeverWindow("CommDKP_LCAwardMulti", MULTI_W, AWARD_H,
+		LK("LC_AWARD_TITLE", "Award Item"), { style = "window" })
+	f:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
+	W.BindWindowTeam(f, function(self) return LC.CtxFor(self) end)
+	f.Icon, f.ItemName = ItemHeader(f, content, MULTI_W - 24)
+
+	local function Head(key, fallback, x)
+		local fs = W.CreateText(content, "label", LK(key, fallback), "LEFT")
+		fs:SetPoint("TOPLEFT", content, "TOPLEFT", x, -48)
+	end
+	Head("LC_COL_PLAYER", "Player", 0)
+	Head("LC_AWARD_TO", "Award to", 222)
+	Head("LC_REASON", "Award Reason", 392)
+
+	f.rows, f.Ticks, f.items, f.ticks = {}, {}, {}, {}
+	f.Cost = W.CreateText(content, "caption", LK("LC_COST_NONE", "Cost: none. No DKP changes."), "LEFT", "textMuted")
+	f.Refused = CommDKP.MultiDropUI.CreateRefusedStrip(content, MULTI_W - 24)
+
+	local cancel = W.CreateButton(content, CANCEL or "Cancel", function() f:Hide() end, { width = 100, tone = "secondary" })
+	cancel:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
+	f.Award = W.CreateButton(content, "", CommitMulti, { width = 150, tone = "primary" })
+	f.Award:SetPoint("RIGHT", cancel, "LEFT", -8, 0)
+
+	f:HookScript("OnHide", function(self)
+		HideTooltip()
+		DD:CloseDropDownMenus()
+		if not self:IsShown() then CommDKP:CancelGate(self) end
+	end)
+	return f
+end
+
+local function ShowMulti()
+	local s = LC.session
+	if not (s and LC:IsOwner() and #s.picks > 0) then return end
+	if awardWin then awardWin:Hide() end
+	multiWin = multiWin or BuildMulti()
+	local f = multiWin
+	CommDKP:CancelGate(f)                                             -- a re-fill voids an open confirmation
+	f.sig, f.cdkpCtx, f.refused, f.ticks, f.items = PickSignature(s), s.ctx, nil, {}, {}
+	local me = CommDKP:GetPlayerName()
+	for i, name in ipairs(s.picks) do
+		local row = s.rows[name]
+		-- a pick who now passes has no response reason: the owner sees BiS and can change it
+		f.items[i] = { name = name, class = row and row.cl, recipient = me,
+			reason = row and LC.RESPONSES[row.r].lcr or "BiS" }
+	end
+	local args = core.DB.bossargs
+	f.boss = (CommDKP.GetLootSourceName and CommDKP:GetLootSourceName()) or args.LastKilledBoss
+	f.zone = args.CurrentRaidZone
+	PaintItem(f, f.Icon, f.ItemName, s)
+	PaintCopyChip(f, f.Icon, f.ItemName, MULTI_W - 24, Copies(s))
+	if f:IsShown() then CommDKP:FocusWindow(f) else f:Show() end
+	W.RepaintWindowTeam(f)
+	PaintMulti()
+end
+
+------------------------------------------------
 -- Voting window: rows
 ------------------------------------------------
 local function Select(name)
@@ -578,6 +852,14 @@ local function PaintRow(row, data, s, view)
 	row.Vote:SetText(row.voted and LK("LC_VOTED", "Voted") or LK("LC_VOTE", "Vote"))
 	W.StyleButton(row.Vote, row.voted and "primary" or "secondary")
 	row.Vote:SetEnabled(not s.timedOut)
+	local ranks = view.ranks[name]                              -- AD-98: a rank chip replaces Vote on a picked row
+	if ranks then
+		row.Rank = row.Rank or Chip(row, COLUMNS[#COLUMNS][2])
+		PaintChip(row.Rank, concat(ranks, " "), HexRGB("FFD100"))
+		row.Vote:Hide()
+	elseif row.Rank then
+		row.Rank:Hide()
+	end
 
 	W.SetRowSelected(row, win.selected == name)
 	row:Show()
@@ -604,7 +886,22 @@ local function BuildFooter(f, content)
 	local function Button(text, width, tone, onClick)
 		return W.CreateButton(content, text, onClick, { width = width, tone = tone })
 	end
-	f.Award = Button(LK("LC_AWARD", "Award..."), 110, "primary", function() ShowAward(f.selected) end)
+	f.Award = Button(LK("LC_AWARD", "Award..."), 110, "primary", function()
+		if Copies(LC.session) > 1 then ShowMulti() else ShowAward(f.selected) end
+	end)
+	f.AddWinner = Button(LK("MULTI_LC_ADD", "Add Winner"), 100, "secondary", function() LC:AddPick(f.selected) end)
+	f.AddWinner:SetPoint("RIGHT", f.Award, "LEFT", -8, 0)
+	f.AddWinner:Hide()
+	if f.AddWinner.SetMotionScriptsWhileDisabled then f.AddWinner:SetMotionScriptsWhileDisabled(true) end
+	f.AddWinner:HookScript("OnEnter", function(self)
+		local s = LC.session
+		local tip = s and #s.picks >= Copies(s) and Tooltip(self)
+		if tip then
+			tip:SetText(W.SafeText(LK("MULTI_LC_ALL_ASSIGNED", "All copies assigned. Remove one to change it.")), 1, 1, 1, 1, true)
+			tip:Show()
+		end
+	end)
+	f.AddWinner:HookScript("OnLeave", HideTooltip)
 	f.Skip = Button(LK("LC_SKIP", "Skip Item"), 100, "secondary", function() LC:SkipItem() end)
 	f.Clear = Button(LK("LC_CLEAR", "Clear"), 64, "secondary", function() LC:TieClear() end)
 	f.Reroll = Button(LK("LC_REROLL", "Re-roll"), 80, "secondary", function() LC:TieReroll() end)
@@ -626,13 +923,21 @@ local function Build()
 	W.BindWindowTeam(f, function(self) return LC.CtxFor(self) end)
 	if CommDKP.GuildWatermark then CommDKP.GuildWatermark:Attach(content, { win = f }) end   -- AD-94
 
-	f.Icon, f.ItemName = ItemHeader(f, content, 520)
+	f.Icon, f.ItemName = ItemHeader(f, content, ITEM_W)
 	f.Index = W.CreateText(content, "caption", nil, "RIGHT", "textMuted")
 	f.Index:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, -2)
 	f.Timer = W.CreateText(content, "caption", nil, "RIGHT", "textMuted")
 	f.Timer:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, -20)
 	f.Counts = W.CreateText(content, "caption", nil, "LEFT", "textMuted")
 	f.Counts:SetPoint("TOPLEFT", content, "TOPLEFT", 44, -22)
+	local UI = CommDKP.MultiDropUI
+	if UI then                                                   -- UX 098.12 A: shown to the owner, at x1 too
+		f.Copies = UI.CreateStepper(content, function(n) LC:SetCopies(n) end)
+		f.Copies.ttKey = "MULTI_LC_COPIES_TT"
+		f.Copies:SetPoint("LEFT", f.Counts, "RIGHT", 16, 0)
+		f.Copies:SetFrameLevel((content:GetFrameLevel() or 0) + 5)   -- above the item header's hover button
+		f.Copies:Hide()
+	end
 	f.Passed = W.CreateText(content, "caption", nil, "LEFT", "textMuted")
 	f.Passed:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -42)
 	f.Passed:SetWidth(WIDTH - 24)
@@ -654,6 +959,11 @@ local function Build()
 
 	BuildFooter(f, content)
 
+	-- AD-98: the owner's winner strip, between the list and the buttons
+	f.PickLabel = W.CreateText(content, "label", nil, "LEFT")
+	f.PickLabel:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(76 + ROW_H * VISIBLE_ROWS + 12))
+	f.PickChips = {}
+
 	local waited = 0
 	f:HookScript("OnUpdate", function(self, elapsed)
 		waited = waited + (elapsed or 0)
@@ -665,6 +975,47 @@ local function Build()
 	return f
 end
 
+local function PickChip(i)
+	local chip = win.PickChips[i]
+	if chip then return chip end
+	chip = CreateFrame("Button", nil, win.Content)
+	chip:SetHeight(18)
+	chip.Edges = CommDKP:CreatePixelBorder(chip, C("trimQuiet"))
+	chip.Text = W.CreateText(chip, "caption", nil, "CENTER")
+	chip.Text:SetPoint("CENTER")
+	chip:SetScript("OnClick", function() LC:RemovePick(i) end)
+	win.PickChips[i] = chip
+	return chip
+end
+
+-- "Winners k/q" and one removable chip per pick, wrapping inside the list width. Amber: the pick now passes.
+local function PaintPicks(s, picks, q)
+	win.PickLabel:SetShown(q > 1)
+	local count = 0
+	if q > 1 then
+		win.PickLabel:SetText(LK("MULTI_LC_WINNERS", "Winners %d/%d"):format(#picks, q))
+		local left = (win.PickLabel:GetStringWidth() or 0) + 10
+		local x, y = left, 76 + ROW_H * VISIBLE_ROWS + 9
+		for i, name in ipairs(picks) do
+			local chip, row = PickChip(i), s.rows[name]
+			local passed = row ~= nil and row.r == "pass"
+			chip.passed = passed
+			chip.Text:SetText("#" .. i .. " " .. W.SafeText(name) .. "  x")
+			Colour(chip.Text, passed and "warning" or "text")
+			CommDKP:SetPixelBorderColor(chip.Edges, C(passed and "warning" or "trimQuiet"))
+			local width = (chip.Text:GetStringWidth() or 0) + 12
+			chip:SetWidth(width)
+			if x > left and x + width > LIST_W then x, y = left, y + CHIP_ROW_H end
+			chip:ClearAllPoints()
+			chip:SetPoint("TOPLEFT", win.Content, "TOPLEFT", x, -y)
+			chip:Show()
+			x = x + width + 4
+			count = i
+		end
+	end
+	for i = count + 1, #win.PickChips do win.PickChips[i]:Hide() end
+end
+
 local function PaintFooter(s, view, selected)
 	local owner = LC:IsOwner()
 	local rolls = owner and s.tb and true or false
@@ -673,7 +1024,28 @@ local function PaintFooter(s, view, selected)
 	win.Roll:SetShown(rolls)
 	win.Reroll:SetShown(rolls)
 	win.Clear:SetShown(rolls)
-	win.Award:SetEnabled(selected)
+	local q = owner and Copies(s) or 1
+	local picks = s.picks or {}
+	win.AddWinner:SetShown(q > 1)
+	win.AddWinner:SetEnabled(selected and #picks < q)
+	win.Skip:ClearAllPoints()
+	win.Skip:SetPoint("RIGHT", q > 1 and win.AddWinner or win.Award, "LEFT", -8, 0)
+	if q > 1 then
+		win.Award:SetText(LK("MULTI_LC_AWARD", "Award %d..."):format(#picks))
+		win.Award:SetEnabled(#picks > 0)
+	else
+		win.Award:SetText(LK("LC_AWARD", "Award..."))
+		win.Award:SetEnabled(selected)
+	end
+	PaintPicks(s, picks, q)
+	if win.Copies then
+		win.Copies:SetShown(owner)
+		local box = win.Copies.Box
+		if owner and not (box.HasFocus and box:HasFocus()) then
+			win.Copies:SetValue(Copies(s), true, s.found)
+			win.Copies.Minus:SetEnabled(Copies(s) > math.max(1, #picks))
+		end
+	end
 	if rolls then
 		local set, tie = LC:TieState()
 		win.Roll:SetEnabled(set ~= nil and tie == nil)
@@ -706,10 +1078,17 @@ local function PaintVoting(s)
 	local view = {
 		ctx = ctx, counts = counts, voters = voters, mine = mine, tied = tied,
 		slots = LC.EQUIP_SLOTS[equipLoc or ""] or {},
-		council = LC:IsOwner() or LC:IsCouncil(nil, ctx, s.team),
+		council = LC:IsOwner() or LC:IsCouncil(nil, ctx, s.team), ranks = {},
 	}
+	if LC:IsOwner() and Copies(s) > 1 then
+		for i, name in ipairs(s.picks) do
+			view.ranks[name] = view.ranks[name] or {}
+			view.ranks[name][#view.ranks[name] + 1] = "#" .. i
+		end
+	end
 
 	PaintItem(win, win.Icon, win.ItemName, s)
+	PaintCopyChip(win, win.Icon, win.ItemName, ITEM_W, Copies(s))
 	win.Index:SetText((s.n and s.t) and LK("LC_ITEM_OF", "Item %d of %d"):format(s.n, s.t) or "")
 	win.Counts:SetText(W.SafeText(LK("LC_COUNTS", "Replies: %d. Passed: %d."):format(#list + #passed, #passed)))
 	win.Passed:SetText(#passed > 0 and W.SafeText(LK("LC_PASSED", "Passed: %s"):format(concat(passed, ", "))) or "")
@@ -733,7 +1112,11 @@ end
 function Paint()
 	local s = LC:Current()
 	if awardWin and awardWin:IsShown() then
-		if not (LC.session and LC.session.cid == awardWin.cid) then awardWin:Hide() end
+		if not (LC.session and LC.session.cid == awardWin.cid) or Copies(LC.session) > 1 then awardWin:Hide() end
+	end
+	if multiWin and multiWin:IsShown() then
+		local session = LC.session
+		if not (session and Copies(session) > 1 and PickSignature(session) == multiWin.sig) then multiWin:Hide() end
 	end
 	if not (win and win:IsShown()) then return end
 	if IsEnded(s) then win:Hide(); return end

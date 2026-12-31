@@ -75,7 +75,7 @@ function CommDKP:DKPModes_Misc()
 		end)
 
 	-- Announce Highest Bidder Container
-	f.AnnounceBidContainer = W.CreateCard(f, L["CARDANNOUNCE"], CARD_W, 88)
+	f.AnnounceBidContainer = W.CreateCard(f, L["CARDANNOUNCE"], CARD_W, 112)
     f.AnnounceBidContainer:SetPoint("TOPLEFT", f.AutoAwardContainer, "BOTTOMLEFT", 0, -8)
 
 		-- Announce Highest Bid
@@ -154,6 +154,26 @@ function CommDKP:DKPModes_Misc()
 			GameTooltip:Show();
 		end)
 		f.AnnounceBidContainer.DeclineLowerBids:SetScript("OnLeave", function(self)
+			GameTooltip:Hide()
+		end)
+
+		-- CDKP-102 (AD-102 §4.6): sub-option of Decline Low Bids; ApplyPlusOneLayout sets its value and enabled state
+		f.AnnounceBidContainer.AllowAllInTies = W.CreateCheckbox(f.AnnounceBidContainer.Body, nil, L["ALLOWALLINTIES"]);
+		PlaceCheck(f.AnnounceBidContainer.AllowAllInTies, f.AnnounceBidContainer, 2, 3)
+		if f.AnnounceBidContainer.AllowAllInTies.SetMotionScriptsWhileDisabled then
+			f.AnnounceBidContainer.AllowAllInTies:SetMotionScriptsWhileDisabled(true)   -- tooltip also when greyed out
+		end
+		f.AnnounceBidContainer.AllowAllInTies:SetScript("OnClick", function(self)
+			M().AllowAllInTies = self:GetChecked() and true or false
+			PlaySound(808)
+		end)
+		f.AnnounceBidContainer.AllowAllInTies:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
+			GameTooltip:SetText(L["ALLOWALLINTIES"], 0.25, 0.75, 0.90, 1, true);
+			GameTooltip:AddLine(L["ALLOWALLINTIESTTDESC"], 1.0, 1.0, 1.0, true);
+			GameTooltip:Show();
+		end)
+		f.AnnounceBidContainer.AllowAllInTies:SetScript("OnLeave", function(self)
 			GameTooltip:Hide()
 		end)
 
@@ -386,6 +406,7 @@ function CommDKP:DKPModes_Misc()
 		f.AutoAwardContainer.AutoAward, f.AutoAwardContainer.IncStandby,
 		f.AnnounceBidContainer.AnnounceBid, f.AnnounceBidContainer.AnnounceBidName,
 		f.AnnounceBidContainer.AnnounceRaidWarning, f.AnnounceBidContainer.DeclineLowerBids,
+		f.AnnounceBidContainer.AllowAllInTies,
 		f.MiscContainer.Standby, f.MiscContainer.AnnounceAward, f.MiscContainer.BroadcastBids, f.MiscContainer.StoreBids,
 		f.DKPAwardContainer.OnlineOnly, f.DKPAwardContainer.SameZoneOnly, f.LootAnnounceCard.AnnounceLoot,
 	}) do
@@ -393,8 +414,8 @@ function CommDKP:DKPModes_Misc()
 	end
 
 	-- Pane height = the 4 cards + 3 gaps (328) + gap 8 + Loot Announcements card 268 + 90 px bottom padding so the
-	-- quality dropdown can expand (AD-48 binding #5) = 694.
-	f:SetHeight(328 + 8 + 268 + 90)
+	-- quality dropdown can expand (AD-48 binding #5) = 694, + 24 for the Allow All-In Ties row (AD-102 §4.6) = 718.
+	f:SetHeight(328 + 8 + 268 + 90 + 24)
 
 	-- AD-35.6 (BR-27.7, G-27.10): read-only refresh. SetChecked from stored values only: no OnClick, no core.DB write
 	-- (the build-time OnlineOnly/SameZoneOnly nil -> false defaults are NOT repeated here; AC-27.11).
@@ -422,8 +443,8 @@ function CommDKP:DKPModes_Misc()
 		if f.ApplyPlusOneLayout then f.ApplyPlusOneLayout() end
 	end
 
-	-- AD-85 §6 (Δ4, 85H) / AD-86 §2.2: non-DKP modes hide the DKP-only controls and re-pack the pane (694 -> 550).
-	-- View-only: no saved or staged value is written; the DKP anchors and 694 are restored exactly in DKP modes.
+	-- AD-85 §6 (Δ4, 85H) / AD-86 §2.2: non-DKP modes hide the DKP-only controls and re-pack the pane (718 -> 550).
+	-- View-only: no saved or staged value is written; the DKP anchors and 718 are restored exactly in DKP modes.
 	local function IsP1()
 		local RR = CommDKP.RollRules
 		return (RR and RR.IsNonDKP and RR.IsNonDKP(S:View("modes") or core.DB.modes)) and true or false
@@ -435,6 +456,12 @@ function CommDKP:DKPModes_Misc()
 		ac:SetShown(not on)
 		f.DKPAwardContainer:SetShown(not on)
 		an.DeclineLowerBids:SetShown(not on)
+		an.AllowAllInTies:SetShown(not on)
+		an:SetHeight(on and 88 or 112)
+		-- AD-102 §4.6: greyed out while Decline Low Bids is off; the stored value is kept.
+		local m = S:View("modes") or core.DB.modes
+		an.AllowAllInTies:SetChecked(m.AllowAllInTies == true)
+		if m.DeclineLowerBids == true then an.AllowAllInTies:Enable() else an.AllowAllInTies:Disable() end
 		mc.Standby:SetShown(not on)
 		an:ClearAllPoints()
 		if on then
@@ -452,7 +479,7 @@ function CommDKP:DKPModes_Misc()
 			PlaceCheck(mc.AnnounceAward, mc, 2, 1)
 			f.LootAnnounceCard:ClearAllPoints()
 			f.LootAnnounceCard:SetPoint("TOPLEFT", f.DKPAwardContainer, "BOTTOMLEFT", 0, -8)
-			f:SetHeight(328 + 8 + 268 + 90)
+			f:SetHeight(328 + 8 + 268 + 90 + 24)
 		end
 		mc.AnnounceAward:SetShown(not ViewingTeam())
 	end

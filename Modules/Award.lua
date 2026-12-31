@@ -34,6 +34,11 @@ local function SetItemPrice(cost, loot)
 
 end
 
+-- The one Guild chat send of both award paths. Callers refuse team awards first (D-38.15).
+local function GuildAward(line)
+	CommDKP:SendGuildChat(line, CommDKP.PRM.GM_CTX)
+end
+
 -- AD-84 §8.6: `p1` is nil outside `MS > OS +1`; then `{ p1c = 1|0 }` (counted / free).
 -- AD-86 §6.1: Loot Council passes `{ lcr = reason }`. Returns true once the loot row is written.
 local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
@@ -308,7 +313,7 @@ local function AwardItem(player, cost, boss, zone, loot, reassign, spec, p1)
 			local owner = (core.AwardConfirm and core.AwardConfirm.cdkpCtx) or PRM:GetExecContext()
 			if not (PRM:IsPRMContext(owner) or PRM:IsPRMContext(PRM:GetExecContext())
 				or (core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx))) then
-				CommDKP:SendGuildChat(line, PRM.GM_CTX)
+				GuildAward(line)
 			end
 		end
 
@@ -357,6 +362,425 @@ function CommDKP:AwardItemNonDKP(player, boss, zone, loot, lcr)
 	local ok = AwardItem(player, 0, boss, zone, loot, nil, nil, { lcr = lcr })
 	if ok and lcr == "DE" then CommDKP:CountDisenchant(loot) end   -- G1-Q3 = A
 	return ok
+end
+
+------------------------------------------------
+-- CDKP-098 (AD-98 §5, §9): the atomic multi-winner award. AwardItem above stays the x1 and reassign path.
+------------------------------------------------
+local function Secret(v)
+	return issecretvalue ~= nil and v ~= nil and issecretvalue(v) and true or false
+end
+
+local function PlainText(v)
+	return not Secret(v) and type(v) == "string" and v ~= ""
+end
+
+local function Finite(v)
+	v = tonumber(v)
+	if v and v == v and v ~= math.huge and v ~= -math.huge then return v end
+	return nil
+end
+
+local function ReportError(err)
+	if geterrorhandler then geterrorhandler()(err) end
+	return err
+end
+
+-- After the commit nothing may stop the remaining finish steps.
+local function Safe(fn, ...)
+	local ok, err = pcall(fn, ...)
+	if not ok then ReportError(err) end
+end
+
+-- The StoreBids list of this auction: the field the x1 row uses and its entries, or nil with no bids.
+local function BidList()
+	local submitted = CommDKP:BidsSubmitted_Get()
+	local first = submitted[1]
+	local field = first and ((first.bid and "bids") or (first.roll and "rolls") or (first.dkp and "dkp"))
+	if not field then return nil end
+	local key = field == "bids" and "bid" or field == "rolls" and "roll" or "dkp"
+	local values, specs = {}, {}
+	for i = 1, #submitted do
+		local e = submitted[i]
+		specs[e.player] = CommDKP.SpecTier.Norm(e.spec)
+		if e.bid then values[e.player] = e.bid
+		elseif e.roll then values[e.player] = e.roll .. e.range
+		elseif e.dkp then values[e.player] = e.dkp end
+	end
+	local list = {}
+	for player, v in pairs(values) do
+		list[#list + 1] = { bidder = player, [key] = v, spec = specs[player] }
+	end
+	return field, list
+end
+
+local function RollOf(player)
+	local list = CommDKP:BidsSubmitted_Get()
+	for i = 1, #list do
+		local e = list[i]
+		if e.player and e.roll ~= nil and CommDKP:SamePlayer(e.player, player) then
+			return CommDKP.RollRules.RollValue(e.roll)
+		end
+	end
+	return nil
+end
+
+local REFUSAL = {
+	lockdown = "MULTI_REFUSED_LOCKDOWN", permission = "MULTI_REFUSED_PERMISSION", notready = "MULTI_REFUSED_NOTREADY",
+	noentry = "MULTI_REFUSED_NOENTRY", noprice = "MULTI_REFUSED_NOPRICE", toolarge = "MULTI_REFUSED_TOOLARGE",
+	error = "MULTI_REFUSED_ERROR",
+}
+
+-- Returns false, code, text (the "%s" of MULTI_REFUSED, also shown by the Confirm window) and prints the one line.
+local function Refuse(code, player)
+	local text = L[REFUSAL[code] or REFUSAL.error]
+	if player then text = text:format(player) end
+	CommDKP:Print(L["MULTI_REFUSED"]:format(text))
+	return false, code, text
+end
+
+-- §5.3: writes nothing. Returns the plan of the batch, or nil, code, player.
+local function Preflight(batch)
+	local loot = batch.loot
+	local copies = batch.copies
+	if not PlainText(loot) or type(copies) ~= "table" then return nil, "error" end
+	-- Bidding window: the count is the session's. Loot Council has no session here and passes `n`.
+	local MD = CommDKP.MultiDrop
+	local total
+	if batch.gen ~= nil then
+		local s = MD.state
+		if not s or s.gen ~= batch.gen then return nil, "error" end
+		total = s.n
+	else
+		total = tonumber(batch.n) or #copies
+	end
+	if #copies < 1 or #copies > total or total > MD.LIMIT then return nil, "error" end
+	for _, c in ipairs(copies) do
+		if type(c) ~= "table" or not PlainText(c.player) or Secret(c.price) then return nil, "error" end
+		if batch.gen == nil and c.lcr == nil then return nil, "error" end
+	end
+
+	CommDKP:StatusVerify_Update()
+	if not CommDKP:CanManage("loot.award") then return nil, "permission" end
+	local officer = CommDKP:GetPlayerName()
+	if not officer then return nil, "notready" end
+	if CommDKP:IsMessagingRestricted() then return nil, "lockdown" end
+
+	local PRM = CommDKP.PRM
+	local exec = PRM and PRM:GetExecContext()
+	local teamId = PRM and PRM:IsPRMContext(exec) and exec.teamId or nil
+	if not teamId and IsInGuild() then
+		local ready, why = CommDKP.GuildSync.Adapter:CanAuthorNow()
+		if not ready then return nil, why == "role" and "permission" or "notready" end
+	end
+
+	local now = time()
+	local mode = core.DB.modes.mode
+	local rounding = core.DB.modes.rounding
+	local percent = core.DB.modes.costvalue == "Percent"
+	local dkpRows = CommDKP:GetTable(CommDKP_DKPTable, true)
+	local serverTime = (GetServerTime and GetServerTime()) or now
+	local field, list
+	if core.DB.modes.StoreBids and batch.gen ~= nil then field, list = BidList() end
+
+	local plan = { total = total, mode = mode, items = {} }
+	local balance = {}                               -- per DKP row: what the earlier copies leave (percent prices)
+	for k, c in ipairs(copies) do
+		local isLC, isP1 = c.lcr ~= nil, c.lcr == nil and c.p1c ~= nil
+		local zero = isLC or isP1
+		local cost, row = 0, nil
+		if not zero then
+			local name = c.player
+			row = CommDKP:Index_FindRow(dkpRows, "player", name) or CommDKP:Index_FindRowCI(dkpRows, "player", name)
+			if not row then return nil, "noentry", name end
+			cost = Finite(c.price)
+			if not cost then return nil, "noprice", name end
+			local have = balance[row] or Finite(row.dkp)
+			if not have then return nil, "noentry", name end
+			if percent then cost = have * (cost / 100) end
+			cost = Finite(CommDKP_round(cost, rounding))
+			if not cost then return nil, "noprice", name end
+			if cost > 0 then cost = cost * -1 end
+			balance[row] = CommDKP_round(have + cost, rounding)
+		end
+		local index = officer .. "-" .. now
+		if total > 1 then index = index .. ("-C%02d"):format(k) end
+		local entry = { player = c.player, loot = loot, zone = batch.zone, date = now, boss = batch.boss,
+			cost = cost, index = index, spec = c.spec }
+		if field and not isLC then
+			local own = {}
+			for i, b in ipairs(list) do own[i] = { bidder = b.bidder, bid = b.bid, roll = b.roll, dkp = b.dkp, spec = b.spec } end
+			entry[field] = own
+		end
+		if isP1 then
+			entry.p1c = c.p1c == 1 and 1 or 0
+			entry.p1t = serverTime
+		end
+		if isLC then entry.lcr = c.lcr end
+		plan.items[k] = { entry = entry, row = row, price = Finite(c.price), isLC = isLC, isP1 = isP1,
+			zero = zero, roll = isP1 and RollOf(c.player) or nil }
+	end
+
+	if teamId then                                   -- every row must fit a team op before anything is written
+		local function Fits()
+			for _, it in ipairs(plan.items) do
+				local ok, why = PRM.Ops:DryRun(teamId, "LOOT", it.entry)
+				if not ok then return false, why end
+			end
+			return true
+		end
+		local ok, why = Fits()
+		if not ok and why == "op_too_large" then
+			for _, it in ipairs(plan.items) do it.entry.bids, it.entry.rolls, it.entry.dkp = nil, nil, nil end
+			ok, why = Fits()
+		end
+		if not ok then
+			return nil, why == "op_too_large" and "toolarge" or why == "not_ready" and "notready" or "error"
+		end
+	end
+	return plan
+end
+
+-- §5.4: every local write in one block, with an undo list. Returns the new Zero Sum entries, or nil on an error.
+local function WriteLocal(plan, bankIt)
+	local loots = CommDKP:GetTable(CommDKP_Loot, true)
+	local dkpRows = CommDKP:GetTable(CommDKP_DKPTable, true)
+	local rounding = core.DB.modes.rounding
+	local undo, banked = {}, {}
+	local function Touch()
+		CommDKP:Index_Touch(loots)
+		CommDKP:Index_Touch(dkpRows)
+	end
+	local ok = xpcall(function()
+		for k, it in ipairs(plan.items) do
+			local entry = it.entry
+			undo[#undo + 1] = function()
+				for i = #loots, 1, -1 do
+					if loots[i] == entry then table.remove(loots, i) end
+				end
+			end
+			tinsert(loots, k, entry)
+		end
+		for _, it in ipairs(plan.items) do
+			local row, cost = it.row, it.entry.cost
+			if row then
+				local dkp, spent = row.dkp, row.lifetime_spent
+				undo[#undo + 1] = function() row.dkp, row.lifetime_spent = dkp, spent end
+				row.dkp = CommDKP_round(tonumber(row.dkp + cost), rounding)
+				if cost < 0 then row.lifetime_spent = CommDKP_round(tonumber((spent or 0) + cost), rounding) end
+			end
+		end
+		if bankIt then
+			local bank = core.DB.modes.ZeroSumBank
+			local balance, length = bank.balance, #bank
+			undo[#undo + 1] = function()
+				bank.balance = balance
+				for i = #bank, length + 1, -1 do bank[i] = nil end
+			end
+			for _, it in ipairs(plan.items) do
+				if not it.zero then
+					local paid = -tonumber(it.entry.cost)
+					bank.balance = bank.balance + paid
+					local line = { loot = it.entry.loot, cost = paid }
+					tinsert(bank, line)
+					banked[#banked + 1] = line
+				end
+			end
+		end
+		Touch()
+	end, ReportError)
+	if ok then return banked end
+	for i = #undo, 1, -1 do Safe(undo[i]) end
+	Safe(Touch)
+	return nil
+end
+
+-- §5.6: one min-bid record for the item; `lastbid` is the lowest confirmed price, `minbid` follows the x1 rule.
+local function RecordMinBid(loot, lowest, mode)
+	local itemName, itemLink, itemIcon, _, itemID = CommDKP:ParseItemLink(loot)
+	if not itemID then return end
+	local f = core.BiddingWindow
+	local rounding = core.DB.modes.rounding
+	local static = mode == "Static Item Values" or mode == "Roll Based Bidding"
+		or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")
+	local minBid = CommDKP_round(CommDKP:GetMinBid(loot), rounding)
+	if static then
+		if f.CustomMinBid:GetChecked() ~= false and f.cost:GetNumber() ~= tonumber(minBid) then
+			minBid = CommDKP_round(f.cost:GetNumber(), rounding)
+		end
+	elseif f.CustomMinBid:GetChecked() == true then
+		minBid = CommDKP_round(f.minBid:GetNumber(), rounding)
+	end
+	local entry = { item = itemName, minbid = minBid, link = itemLink, icon = itemIcon,
+		lastbid = CommDKP_round(lowest, rounding), itemID = itemID }
+	local minBids = CommDKP:GetTable(CommDKP_MinBids, true)
+	local old = minBids[itemID]
+	if static and (not old or old.minbid ~= minBid) then
+		f.CustomMinBid:SetShown(true)
+		f.CustomMinBid:SetChecked(core.DB.defaults.CustomMinBid)
+	end
+	if old then
+		for k, v in pairs(entry) do old[k] = v end
+		entry = old
+	else
+		minBids[itemID] = entry
+	end
+	CommDKP.Sync:SendData("CommDKPSetPrice", entry)
+	CommDKP:RefreshPriceTable()
+end
+
+-- §9, UX 098.10: the winner lines (at most 255 bytes, split between winners) and one whisper per winner.
+local function Announce(batch, plan)
+	local MD, P1, PRM = CommDKP.MultiDrop, CommDKP.PlusOne, CommDKP.PRM
+	local loot, total, items = batch.loot, plan.total, plan.items
+	local itemName = CommDKP:ParseItemLink(loot) or loot
+	local parts, lc, noDKP = {}, false, false
+	for i, it in ipairs(items) do
+		local e = it.entry
+		if it.isLC then
+			lc, noDKP = true, true
+			parts[i] = L["MULTI_CHAT_PART_LC"]:format(P1.Chat(e.player), L["LC_REASON_" .. e.lcr:upper()] or e.lcr)
+		elseif it.isP1 then
+			noDKP = true
+			local name = P1.Chat(e.player)
+			if not it.roll then parts[i] = e.spec and L["MULTI_CHAT_PART_LC"]:format(name, e.spec) or name
+			elseif e.spec then parts[i] = L["MULTI_CHAT_PART_ROLL_SPEC"]:format(name, e.spec, it.roll)
+			else parts[i] = L["MULTI_CHAT_PART_ROLL"]:format(name, it.roll) end
+		else
+			parts[i] = L["MULTI_CHAT_PART_DKP"]:format(e.player, tostring(e.cost == 0 and 0 or -e.cost))
+		end
+	end
+	local headKey = lc and "MULTI_CHAT_AWARDED_HEAD" or "MULTI_CHAT_WON_HEAD"
+	local tail = L["MULTI_CHAT_TAIL"]
+	local left = total - #items
+	if left > 0 then
+		tail = tail .. L[left == 1 and "MULTI_CHAT_UNAWARDED_1" or "MULTI_CHAT_UNAWARDED_N"]:format(left)
+	end
+	local lines = MD.Lines({ L[headKey]:format(total, loot), L[headKey]:format(total, itemName) }, parts, tail)
+
+	-- D-38.15 (BR-38.86): never guild chat for a team award.
+	local guild = core.DB.modes.AnnounceAward and not (PRM:IsPRMContext(batch.ctx or PRM:GetExecContext())
+		or PRM:IsPRMContext(PRM:GetExecContext()) or (core.AuctionCtx and PRM:IsPRMContext(core.AuctionCtx)))
+	for _, line in ipairs(lines) do
+		CommDKP:SendChat(line, "RAID_WARNING")
+		if guild then GuildAward(line) end
+	end
+
+	local winners = {}
+	for _, it in ipairs(items) do
+		local e = it.entry
+		if not CommDKP:IsSelf(e.player) then
+			local w
+			for _, x in ipairs(winners) do
+				if CommDKP:SamePlayer(x.player, e.player) then w = x break end
+			end
+			if not w then
+				w = { player = e.player, prices = {} }
+				winners[#winners + 1] = w
+			end
+			w.prices[#w.prices + 1] = tostring(e.cost == 0 and 0 or -e.cost)
+		end
+	end
+	for _, w in ipairs(winners) do
+		local count, msg = #w.prices, nil
+		local prices = table.concat(w.prices, L["MULTI_WHISPER_PRICE_SEP"])
+		if count == 1 then
+			msg = noDKP and L["MULTI_WHISPER_ONE_NODKP"]:format(loot, total)
+				or L["MULTI_WHISPER_ONE"]:format(loot, total, prices)
+		else
+			msg = noDKP and L["MULTI_WHISPER_SEVERAL_NODKP"]:format(count, loot)
+				or L["MULTI_WHISPER_SEVERAL"]:format(count, loot, prices)
+		end
+		CommDKP:SendChat(msg, "WHISPER", nil, w.player)
+	end
+end
+
+-- §5.6: copy k takes the k-th matching loot slot; by trade every copy is queued and only the first winner is asked.
+local function HandOut(loot, items)
+	if not core.DB.defaults.AutoAwardLoot then return end
+	local numLootItems = GetNumLootItems()
+	if numLootItems > 0 then
+		local slots = {}                             -- collected before the first GiveMasterLoot
+		for i = 1, numLootItems do
+			local link = GetLootSlotLink(i)
+			if link ~= nil and link == loot then slots[#slots + 1] = i end
+		end
+		local members = IsInRaid() and MAX_RAID_MEMBERS or MAX_PARTY_MEMBERS
+		for k, it in ipairs(items) do
+			local slot = slots[k]
+			if slot then
+				for i = 1, members do
+					if GetMasterLootCandidate(slot, i) == it.entry.player then
+						GiveMasterLoot(slot, i)
+						break
+					end
+				end
+			end
+		end
+	else
+		core.DB.pendingLoot = core.DB.pendingLoot or {}
+		for _, it in ipairs(items) do
+			local winner = it.entry.player
+			core.DB.pendingLoot[winner] = core.DB.pendingLoot[winner] or {}
+			tinsert(core.DB.pendingLoot[winner], loot)
+		end
+		InitiateTrade(items[1].entry.player)
+	end
+end
+
+-- AD-98 §5.1: CommDKP:AwardItems{ gen, loot, boss, zone, ctx, copies = { { player, price, spec, p1c, lcr }, ... } }
+-- copies = the filled slots in rank order. Loot Council has no `gen` and passes `n`, its copy count.
+-- Returns true, or false, code, text (nothing was written). Call only as the commit of GateCommit{ "loot.award" }.
+function CommDKP:AwardItems(batch)
+	local ran, plan, code, who = xpcall(function() return Preflight(batch) end, ReportError)
+	if not ran then return Refuse("error") end
+	if not plan then return Refuse(code, who) end
+
+	local mode = plan.mode
+	local banked = WriteLocal(plan, mode == "Zero Sum" and batch.gen ~= nil)
+	if not banked then return Refuse("error") end
+	if batch.gen ~= nil then CommDKP.MultiDrop.End() end          -- the same proposal can never be awarded twice
+
+	for _, it in ipairs(plan.items) do                            -- §5.5: one row, one op
+		Safe(CommDKP.Sync.SendData, CommDKP.Sync, "CommDKPLootDist", it.entry)
+	end
+	Safe(function()
+		CommDKP:DKPTable_Update()
+		CommDKP:LootHistory_Reset()
+		CommDKP:LootHistory_Update(L["NOFILTER"])
+	end)
+
+	-- §5.6: once for the whole batch
+	Safe(CommDKP.BidsSubmitted_Clear, CommDKP)
+	if batch.gen ~= nil and core.BiddingWindow then
+		Safe(CommDKP.ResetBidToggle, CommDKP)
+		core.BidInProgress = false
+		Safe(CommDKP.BroadcastStopBidTimer, CommDKP)
+		local lowest
+		for _, it in ipairs(plan.items) do
+			if not it.zero then lowest = math.min(lowest or it.price, it.price) end
+		end
+		if lowest then Safe(RecordMinBid, batch.loot, lowest, mode) end
+		if #banked > 0 then
+			Safe(function()
+				CommDKP:ZeroSumBank_Update()
+				CommDKP.Sync:SendData("CommDKPZSumBank", core.DB.modes.ZeroSumBank)
+			end)
+		end
+		Safe(function()
+			core.BiddingWindow:Hide()
+			CommDKP:ClearBidWindow()
+		end)
+	end
+	for _, it in ipairs(plan.items) do
+		if it.entry.lcr == "DE" then Safe(CommDKP.CountDisenchant, CommDKP, batch.loot) end
+	end
+	Safe(Announce, batch, plan)
+	local first = plan.items[1].entry
+	local LC = CommDKP.LootCouncil
+	if first.lcr and LC then Safe(LC.FinishAward, LC, first.player, first.lcr) end
+	Safe(HandOut, batch.loot, plan.items)
+	return true
 end
 
 -- AD-19.2 (012b): ONE boss-menu builder for Award Confirm + the officer Bidding window (BR-12.10.1).

@@ -36,7 +36,7 @@ end
 -- AD-54 S-3: the accepted-bid strip grows the CONTENT (window and Your Bid card, top edge fixed), not a W.GrowWindow
 -- slot (GrowWindow keeps Content's height constant), so the growth is a window-local term in BIDINT_HEIGHT.
 -- AD-73 §10.1.2: the MS/OS selector row grows the content the same way (window-local term, +28).
-local ACK_GROW, YOURBID_H = 28, 124
+local ACK_GROW, YOURBID_H = 28, 124   -- ACK_GROW is unused, but test_cdkp049 slices the source from this line
 local SPEC_GROW = 28
 local YOURBID_P1 = 118   -- AD-84 §9.4 (Δ-81.4): the `#P` Your Bid card (the selector is part of this layout)
 local function BIDINT_HEIGHT(collapsed)
@@ -458,6 +458,41 @@ local function LootBtn_OnEnter(self)
 end
 local function LootBtn_OnLeave(self) GameTooltip:Hide(); end
 
+-- AD-98 §8.1 (UX §098.7): xN chip before the item and the copies caption. At x1 nothing is created or moved.
+local function PaintCopies(f)
+  local n = f.cdkpQty or 1
+  local MDUI = CommDKP.MultiDropUI
+  if n > 1 and MDUI then
+    local cur = f.CurrentItemCard.Body
+    if not f.CopyChip then
+      f.CopyChip = MDUI.CreateChip(cur)
+      f.CopyChip:SetPoint("TOPLEFT", f.itemIcon, "TOPRIGHT", 8, -3)
+    end
+    f.CopyChip:SetCount(n)
+    f.item:ClearAllPoints()
+    f.item:SetPoint("TOPLEFT", f.itemIcon, "TOPRIGHT", 40, -2)
+    f.item:SetPoint("RIGHT", cur, "RIGHT", -W.PAD, 0)
+    f.Boss:ClearAllPoints()
+    f.Boss:SetPoint("TOPLEFT", f.CopyChip, "BOTTOMLEFT", 0, -4)
+    local boss = f.cdkpBoss
+    if not (issecretvalue and boss ~= nil and issecretvalue(boss)) then
+      local caption = L["MULTI_BID_CAPTION"]:format(boss or "", n)
+      if not boss or boss == "" then caption = caption:gsub("^%s*%-%s*", "") end
+      f.Boss:SetText(W.SafeText(caption))
+    end
+    f.cdkpMultiHead = true
+  elseif f.cdkpMultiHead then
+    f.cdkpMultiHead = nil
+    f.CopyChip:Hide()
+    f.item:ClearAllPoints()
+    f.item:SetPoint("TOPLEFT", f.itemIcon, "TOPRIGHT", 8, -2)
+    f.item:SetPoint("RIGHT", f.CurrentItemCard.Body, "RIGHT", -W.PAD, 0)
+    f.Boss:ClearAllPoints()
+    f.Boss:SetPoint("TOPLEFT", f.item, "BOTTOMLEFT", 0, -4)
+    f.Boss:SetText(f.cdkpBoss)
+  end
+end
+
 local function UpdateBidderWindow()
 	local i = 1;
 	local mode = core.DB.modes.mode;
@@ -524,7 +559,9 @@ local function UpdateBidderWindow()
 
 	core.BidInterface.item:SetText(CurrItemForBid)
 	core.BidInterface.itemIcon:SetTexture(icon)              -- §12.4.2 row 2 item icon (display only)
-	core.BidInterface.Boss:SetText(CommDKP:GetLootSourceName() or core.DB.bossargs.LastKilledBoss)  -- AD-51 §4.7: loot source first, cursor fallback
+	core.BidInterface.cdkpBoss = CommDKP:GetLootSourceName() or core.DB.bossargs.LastKilledBoss  -- AD-51 §4.7: loot source first, cursor fallback
+	core.BidInterface.Boss:SetText(core.BidInterface.cdkpBoss)
+	PaintCopies(core.BidInterface)
 end
 
 -- AD-63 §4.1 (BR-54.2, R-3): bidder row + rank from the AD-55 index / roster cache, memoised per name per signature.
@@ -598,6 +635,76 @@ local function BIMetaFor(entry, rows, stamp, rrev, ctx)
         rank = CommDKP:GetDisplayRank(entry.player, core.BidInterface and core.BidInterface.cdkpCtx) or "" }   -- verbatim (test_cdkp047 pin)
   BI_META[key] = m
   return m
+end
+
+local function Ordinal(i)
+  local last, key = i % 10, "TH"
+  if i % 100 < 11 or i % 100 > 13 then
+    key = (last == 1 and "ST") or (last == 2 and "ND") or (last == 3 and "RD") or "TH"
+  end
+  return L["MULTI_ORDINAL_" .. key]:format(i)
+end
+
+-- Rank among the shared bids by MD.Rank, with the tie rule for the last copy. "" before the player bids.
+local function StandingText(n)
+  local MD = CommDKP.MultiDrop
+  if not MD then return "" end
+  local ranked = MD.Rank(Bids_Submitted)
+  local mine
+  for i, e in ipairs(ranked) do
+    if CommDKP:IsSelf(e.player) then mine = i break end
+  end
+  if not mine then return "" end
+  local _, tie = MD.Propose(ranked, n)
+  if tie then
+    for _, name in ipairs(tie.names) do
+      if CommDKP:IsSelf(name) then
+        return L["MULTI_STANDING_TIED"]:format(Ordinal(tie.from), #ranked)   -- tied players share one place
+      end
+    end
+  end
+  return L[mine <= n and "MULTI_STANDING_WINNING" or "MULTI_STANDING_OUT"]:format(Ordinal(mine), #ranked)
+end
+
+-- AD-98 §8.1 (UX §098.7): Standing in the Bids card header, gold wash and rail on the top N rows and a rule under
+-- row N. Only with shared bids (the card follows the table). No price is shown.
+local function PaintStanding(f)
+  local n = f.cdkpQty or 1
+  local shared = n > 1 and f.bidTable:IsShown() and true or false
+  if not shared and not f.cdkpStanding then return end
+  f.cdkpStanding = shared or nil
+  f.BidsCard:SetNote(shared and StandingText(n) or "")
+  local offset = FauxScrollFrame_GetOffset(f.bidTable) or 0
+  local gold = RGBA(core.Palette and core.Palette.gold, { 1, 0.82, 0 })
+  for i = 1, numrows do
+    local row, index = f.bidTable.Rows[i], offset + i
+    local won = shared and row:IsShown() and index <= n and true or false
+    local mark = row.Standing
+    if won and not mark then
+      mark = {}
+      mark.Wash = row:CreateTexture(nil, "BACKGROUND", nil, 3)
+      mark.Wash:SetAllPoints(row)
+      mark.Rail = row:CreateTexture(nil, "OVERLAY")
+      mark.Rail:SetWidth(3)
+      mark.Rail:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+      mark.Rail:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+      mark.Rule = row:CreateTexture(nil, "OVERLAY")
+      mark.Rule:SetHeight(1)
+      mark.Rule:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+      mark.Rule:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
+      row.Standing = mark
+    end
+    if mark then
+      if won then
+        mark.Wash:SetColorTexture(gold[1], gold[2], gold[3], 0.17)
+        mark.Rail:SetColorTexture(gold[1], gold[2], gold[3], 1)
+        mark.Rule:SetColorTexture(gold[1], gold[2], gold[3], 1)
+      end
+      mark.Wash:SetShown(won)
+      mark.Rail:SetShown(won)
+      mark.Rule:SetShown(won and index == n)
+    end
+  end
 end
 
 function CommDKP_BidInterface_Update()
@@ -703,6 +810,7 @@ function CommDKP_BidInterface_Update()
         end
     end
     FauxScrollFrame_Update(core.BidInterface.bidTable, numOptions, numrows, height, nil, nil, nil, nil, nil, nil, true) -- alwaysShowScrollBar= true to stop frame from hiding
+    PaintStanding(core.BidInterface)
 end
 
 CommDKP_BidInterface_Update = InAuction(CommDKP_BidInterface_Update)   -- AD-91: also the faux scroll handler
@@ -902,6 +1010,7 @@ function CommDKP:BidQty_Set(item, qty, sender)
   if not CommDKP:SamePlayer(sender, a.by) or BA.ItemKeyOf(item) ~= a.itemKey then return end
   a.qty = CopyCount(qty)
   f.cdkpQty = a.qty
+  CommDKP:InAuctionCtx(function() PaintCopies(f); PaintStanding(f) end)
 end
 
 -- populate bid window
@@ -1063,6 +1172,7 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plu
     core.BidInterface:SetHeight(BIDINT_HEIGHT(false));
     core.BidInterface.bidTable:Show();
   end
+  PaintStanding(core.BidInterface)             -- AD-98: a new count or a hidden Bids card
   W.RepaintWindowTeam(core.BidInterface)       -- AD-42 §4.1 (36F): the auction's team may have changed while open
 end
 

@@ -159,6 +159,19 @@ local function CappedOut(player, bid)
   return top > 0 and BidSteps(bid, scale) >= top
 end
 
+-- AD-102 §4.8 (BR-102.8): the raid line for a bid accepted as an all-in tie. Same settings as the high-bid line.
+local function AnnounceAllInTie(name, bid, rank)
+  local m = core.DB.modes
+  if not m.AnnounceBid then return end
+  local line
+  if m.AnnounceBidName then
+    line = L["ALLINTIEBIDDER"]:format(name, tostring(bid))
+  else
+    line = L["ALLINTIEBID"]:format(tostring(bid))
+  end
+  CommDKP:SendChat(line..SpecTag(rank == 2 and "OS" or "MS"), m.AnnounceRaidWarning and "RAID_WARNING" or "RAID")
+end
+
 -- AD-101: other players' bids in the same tier decide. Returns nil when `bid` can still win a copy, else the amount to
 -- beat (the N-th best of them) and N.
 local function LowBidFloor(rank, name, bid)
@@ -178,7 +191,10 @@ local function LowBidFloor(rank, name, bid)
     for i = 1, #tied do
       if not CappedOut(tied[i].player, bid) then all = false; break end
     end
-    if all then return nil end
+    if all then
+      AnnounceAllInTie(name, bid, rank)   -- AD-102 §4.8
+      return nil
+    end
   end
   table.sort(values, function(a, b) return a > b end)
   return values[n], n

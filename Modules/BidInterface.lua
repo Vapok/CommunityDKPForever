@@ -885,8 +885,27 @@ local function TouchBid(f)
   if CommDKP.BidAck then CommDKP.BidAck:Dismiss() end
 end
 
+-- AD-98 §3.1: the number of copies is an integer 2..10; anything else is 1.
+local function CopyCount(v)
+  local n = tonumber(v)
+  if n and n >= 2 and n <= 10 and n == math.floor(n) then return n end
+  return 1
+end
+
+-- AD-98 §3.1: applied only when the sender started the auction shown and the item matches. The count is also
+-- kept on that auction, so a pending cold-cache re-run of CurrItem_Set cannot restore the older one.
+function CommDKP:BidQty_Set(item, qty, sender)
+  local f, BA = core.BidInterface, CommDKP.BidAck
+  local a = BA and BA.auction
+  if not (f and a) then return end
+  if a.cid ~= BA.CidOf(CommDKP.PRM and CommDKP.PRM:GetExecContext()) then return end
+  if not CommDKP:SamePlayer(sender, a.by) or BA.ItemKeyOf(item) ~= a.itemKey then return end
+  a.qty = CopyCount(qty)
+  f.cdkpQty = a.qty
+end
+
 -- populate bid window
-function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag)
+function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag, qty)
   CurrItemForBid = item;
   CurrItemIcon = icon;
   SyncBidSeq(core.BidInterface)   -- AD-97: before the cold-cache return, so a re-run keeps what was typed since
@@ -906,7 +925,7 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plu
   local currItemInLoot = false
 
   if tmpLink == nil then
-    local function again() CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag) end
+    local function again() CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag, qty) end
     local PRM = CommDKP.PRM
     if PRM and ForeignCtx(PRM:GetExecContext()) then again = PRM:CaptureContext(again) end   -- AD-91: a guest's re-run
     -- CDKP-004 (BR-2): uncached item; re-run once the client has loaded it.
@@ -934,6 +953,10 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plu
   SyncBidSeq(core.BidInterface)
   core.BidInterface.cdkpRoll = (rollFlag == "R") or nil   -- AD-45 §6.4: every BidInfo resets the marker
   core.BidInterface.cdkpPlus1 = (plus1Flag == "P") or nil   -- AD-84 §7.1: "#P" MS > OS +1 auction; reset on every BidInfo
+  do   -- AD-98 §3.1: copies on offer, reset on every BidInfo (a later BidQty for this auction wins)
+    local a = CommDKP.BidAck and CommDKP.BidAck.auction
+    core.BidInterface.cdkpQty = a and a.qty or CopyCount(qty)
+  end
   do   -- AD-73 §4.6 / §10.1.4: the auction's "#S" marker (absent = false); the selection resets only when the auction key changes
     local f, BA = core.BidInterface, CommDKP.BidAck
     f.cdkpMsOs = (msosFlag == "S") or nil

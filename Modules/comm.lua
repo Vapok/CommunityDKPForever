@@ -539,7 +539,7 @@ end
 
 
 function CommDKP:CommandReceived(commObject, sender)
-  local command, arg1, arg2, arg3, arg4, arg5, arg6, arg7 = strsplit("#", commObject.Data);
+  local command, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8 = strsplit("#", commObject.Data);
   if not CommDKP:IsSelf(sender) then
     if command == "StartTimer" then
       CommDKP:StartTimer(arg1, arg2)
@@ -585,7 +585,9 @@ function CommDKP:CommandReceived(commObject, sender)
         CommDKP:BidInterface_Toggle()
       end
 
-      CommDKP:CurrItem_Set(arg1, arg2, arg3, arg4, arg5, arg6, arg7)  -- populates bid window (arg5 = optional "R" roll marker, AD-45 §3.3.4; arg6 = optional "S" MS/OS marker, AD-73 §4.6; absent = false; arg7 = optional "P" +1 marker, AD-84 §7.1)
+      CommDKP:CurrItem_Set(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8)  -- populates bid window (arg5 = optional "R" roll marker, AD-45 §3.3.4; arg6 = optional "S" MS/OS marker, AD-73 §4.6; absent = false; arg7 = optional "P" +1 marker, AD-84 §7.1; arg8 = optional copy count, AD-98 §3.1)
+    elseif command == "BidQty" then   -- AD-98 §3.1: BidQty#<item>#<n>, a copy left a running xN auction
+      CommDKP:BidQty_Set(arg1, arg2, sender)
     end
   end
 end

@@ -3,6 +3,50 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-31
+
+> **Multiple copies of one item, clearer bid feedback and reliable `!dkp` replies.** Multiple-copy auctions work best when everyone runs v2.2.0. Older versions can still bid in them.
+> Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Added
+
+- **Multiple copies (xN).** When a boss drops two or more of the same item, one auction covers every copy.
+  - **Copy count.** The addon counts the copies it finds in the loot. The Loot Master can change the count until bidding starts. Bidders see the count, such as `x2`, in the announcement and in the bid window.
+  - **Proposed winners.** The addon proposes up to one winner per copy, using the ranking each looting mode already uses. Top bids win in Minimum Bid Values, top rolls in Roll Based Bidding, and so on. Nothing is awarded until the Loot Master confirms.
+  - **Review before you confirm.** The Winners panel lets the Loot Master change a winner, add or remove one, or edit a price. Warnings show for a tie, a copy with no winner, a price outside the minimum or maximum, a bidder who can't cover the price, and a player who would win twice. A warning never stops an award.
+  - **Every looting mode.** Multiple copies work in Minimum Bid Values, Static Item Values, Roll Based Bidding, Zero Sum, MS > OS +1 and Loot Council. In Loot Council the council picks up to the copy count, and each winner can have their own reason. In Zero Sum, each copy's price goes into the bank or back out to the group once.
+  - **One record per copy.** Each awarded copy is its own loot and DKP history entry. You can reassign or delete one copy without touching the others. Copies nobody wins stay in Loot Drops.
+- **Multiple Copies (xN) settings** under **Modes**:
+  - **Winner price** for bid-priced auctions: **Lowest winning bid**, **Highest losing bid**, **Next bid down** or **Own bid**.
+  - **MS / OS prices**: price **Separate by tier**, so MS and OS winners are priced from their own bids, or use **One shared price** across both.
+  - **Allow one player to win more than one copy.** Off by default, so the addon warns before one player gets a second copy.
+  - Officers set these once, and they apply to the whole guild or Community Team.
+
+### Changed
+
+- **Bid feedback in Submit Bid and Loot Drops.** Each bid, pass or cancel shows its state right away:
+  - **Sending...** while the bid travels to the Loot Master.
+  - **Accepted**, with the amount or roll range.
+  - **Refused**, with the reason shown in the window, such as below the minimum, above the maximum or over your balance. Refusals used to appear only in chat.
+  - **Not sent** when you click during an encounter. The window tells you to try again after the fight.
+  - **Not confirmed** when no answer comes back, for example when the Loot Master doesn't run the addon. Your bid may still count, so check chat before you bid again.
+
+### Fixed
+
+- **The bid box no longer changes while you type.** A higher bid arriving from the bid list no longer replaces the amount you entered. An empty box can still be filled in for you.
+- **`!dkp` whispers get a reply more reliably.**
+  - Full-width `！dkp` works the same as `!dkp`.
+  - Officers answer `!dkp` whichever Community Team view is open. When an officer is viewing a team they only play in as a member, the reply comes from guild data.
+  - A reply blocked by an encounter is sent once the encounter ends.
+  - Turning the whisper channel back on takes effect straight away, without a `/reload`.
+
+### Upgrade Notes
+
+- Single-copy auctions work exactly as they did in v2.1.0. Existing DKP, loot history, prices and settings are not changed. The Multiple Copies (xN) settings use their defaults until an officer sets them.
+- Older versions can still bid in a multiple-copies auction, but they don't get the new bid feedback. Update everyone to see the full experience.
+
+---
+
 ## [2.1.0] - 2026-12-30
 
 > **Guild Guest Pass, guild crest watermark and new bid slots.** Guest Passes need v2.1.0 on both sides, so officers update first and then raiders.

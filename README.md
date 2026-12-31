@@ -60,9 +60,20 @@ When a boss drops loot, the Loot Drops window opens by itself. This only happens
 
 To see it again, right-click the minimap button and pick **Loot Drops**, or type `/dkp loot`. It shows your last boss's drops for your current Guild or Team until the next boss drops something.
 
-Loot shows the real name of the mob that dropped it. When you kill a boss in a dungeon or raid the addon hasn't seen before, it saves the instance and its bosses to your boss lists for you. Regular mobs stay in `Recent Kills`. Once your bid or roll is accepted, `Submit Bid` and `Loot Drops` show `Bid accepted: N DKP` or `Roll accepted: N (lo-hi)`.
+Loot shows the real name of the mob that dropped it. When you kill a boss in a dungeon or raid the addon hasn't seen before, it saves the instance and its bosses to your boss lists for you. Regular mobs stay in `Recent Kills`. Once your bid or roll is accepted, `Submit Bid` and `Loot Drops` show `Bid accepted: N DKP` or `Roll accepted: N (lo-hi)`. A refused bid shows its reason in the window. A bid sent during an encounter says it was not sent, and a bid nobody confirms shows as **Not confirmed**, so you always know where it stands.
 
 If you want players without the addon to see the drops too, turn on **Raid/Party Loot Announcements** in Looting Modes. It's off by default, and addon users don't get the duplicate chat lines.
+
+### Multiple copies of one item (xN)
+
+When a boss drops two or more of the same item, such as two identical tier tokens, the addon runs one auction for all of them. The Loot Master sees the copy count and can change it until bidding starts. Bidders see it too, such as `x2` in the announcement.
+
+- **Proposed winners.** The addon suggests one winner per copy, in the order your looting mode already uses. Each copy's price follows the **Winner price** rule you pick.
+- **Confirm before anything is awarded.** The Winners panel lets the Loot Master change a winner, add or remove one, or edit a price. Warnings flag ties, copies with no winner, prices outside the minimum or maximum, and a player who would win twice. A warning never blocks an award.
+- **One record per copy.** Each copy is its own loot and DKP history entry, so you can reassign or delete one without touching the others. Copies nobody wins stay in Loot Drops.
+- **All six looting modes.** In Loot Council the council picks up to the copy count, and each winner can have their own reason.
+
+The settings live under **Looting Modes**, in the **Multiple Copies (xN)** card: the winner price, MS / OS prices, and whether one player can win more than one copy. Officers set them once, and they apply to the whole guild or Community Team.
 
 ### Community Teams
 
@@ -125,7 +136,7 @@ Closed a bidding or council window? The menu lists the **Bid or Roll Window**, *
 
 ### Looting Modes
 
-Looting Modes holds the rules for how loot is handled. The strip at the top shows what's active, and a marker when you have unsaved changes. Officers change rules, then click **Save** to send them out, or **Discard** to drop the edits. In Guild Mode, officer changes and DKP history also catch up between online guildmates, so a late login still gets up to date.
+Looting Modes holds the rules for how loot is handled, including the Multiple Copies (xN) settings for drops of more than one copy. The strip at the top shows what's active, and a marker when you have unsaved changes. Officers change rules, then click **Save** to send them out, or **Discard** to drop the edits. In Guild Mode, officer changes and DKP history also catch up between online guildmates, so a late login still gets up to date.
 
 ### Slash commands
 
@@ -135,6 +146,8 @@ Looting Modes holds the rules for how loot is handled. The strip at the top show
 | `/dkp bid` | Opens the bidding window for your current looting mode. |
 | `/dkp loot` (or `/dkp lootdrops`) | Opens the Loot Drops window with your last boss's drops. |
 | `/dkp modes` (or `/dkp lootmodes`) | Opens Looting Modes. |
+
+Players can also whisper `!dkp` to an officer who runs the addon to get their DKP balance. Full-width `！dkp` works the same way.
 
 The wiki's Commands and FAQ page lists the rest.
 

@@ -50,6 +50,25 @@ function R.TrackOS(m)
 	return type(m) == "table" and m.Plus1TrackOS == true
 end
 
+-- AD-98 §4.1: multi-copy (xN) options. Read-time defaults; never written on read.
+local MULTI_PRICE = { lowest = true, losing = true, next = true, own = true }
+
+-- Winner price. Unset or unknown follows Cost Auto Update: "First Bidder" reads "own", else "lowest".
+function R.MultiPrice(m)
+	if type(m) ~= "table" then return "lowest" end
+	if MULTI_PRICE[m.MultiPrice] then return m.MultiPrice end
+	return m.CostSelection == "First Bidder" and "own" or "lowest"
+end
+
+function R.MultiTier(m) -- "tier" | "shared"
+	return (type(m) == "table" and m.MultiTier == "shared") and "shared" or "tier"
+end
+
+-- May one player win more than one copy. Default false.
+function R.MultiDup(m)
+	return type(m) == "table" and m.MultiDup == true
+end
+
 -- Drives the auction engine's roll capture.
 function R.CapturesRolls(m)
 	return R.IsRollCapture(m) or R.IsPlusOne(m)

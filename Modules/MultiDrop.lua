@@ -85,14 +85,20 @@ local function countKey(sec, key, resolved)
 	return n, opened
 end
 
--- Copies of `link` found: the unresolved ones in the Loot Drops section that was opened, else the count in the last
--- announced loot list, else 1. Clamped to 1..MD.LIMIT.
+-- Copies of `link` found: the unresolved ones in the Loot Drops section that was opened (the row last opened with
+-- Open Bidding first), else the count in the last announced loot list, else 1. Clamped to 1..MD.LIMIT.
 function MD.Detect(link)
 	local key = MD.GroupKey(link)
 	local LD = CommDKP.LootDrop
 	local sections = LD and LD.session and LD.session.sections
 	if not key or not sections then return 1 end
 	local resolved = LD.RESOLVED or {}
+	local last = LD.session.lastOpened
+	local lastSec = last and LD.Model.Locate(LD.session, last)
+	if lastSec and not lastSec.retired and MD.GroupKey(last.link) == key then
+		local n = countKey(lastSec, key, resolved)
+		if n > 0 then return clampN(n) end
+	end
 	for i = #sections, 1, -1 do
 		local sec = sections[i]
 		if not sec.retired then

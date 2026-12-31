@@ -54,9 +54,9 @@ if GetLocale() == "frFR" then
     ADDTOMAXROLLTTDESC = "Ajoute une valeur prédéterminée au jet maximum.",
     ADDTOMAXROLLTTWARN = "Exemple : si vous voulez que le jet maximum de vos joueurs soit de 'DKP + 500' avec une plage de '1 - MaxDKP' définie ci-dessus, un joueur avec 80 DKP devrait /random 1-580.",
     ADDTOSTANDBY = "Ajouter les joueurs sélectionnés au banc",
-    ADJUSTDESC = [=[Sélectionnez des entrées à gauche (Clic, Maj/Ctrl + Clic pour plusieurs joueurs) ou cliquez sur "Sélectionner les visibles" ci-dessous et entrez le montant à ajuster.
+    ADJUSTDESC = [=[Sélectionnez des joueurs dans la liste à gauche (Maj/Ctrl + Clic pour plusieurs joueurs) ou faites un clic droit sur un joueur et choisissez "Tout sélectionner". Entrez ensuite le montant à ajuster.
 
-    L'affichage peut être ajusté avec "Afficher le raid uniquement" ci-dessous ou dans l'onglet "Filtres".]=],
+Pour limiter la liste, cochez "En groupe / raid" dans l'onglet "Filtres".]=],
     ADJUSTDKP = "Ajuster les DKP",
     ADJUSTDKPTTDESC = "Appliquer l'ajustement ci-dessus à toutes les entrées sélectionnées dans la table DKP.",
     ADJUSTDKPTTWARN = "Cet ajustement sera diffusé à tous les joueurs en ligne de votre guilde.",

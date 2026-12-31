@@ -47,9 +47,9 @@ if GetLocale() == "esES" or GetLocale() == "esMX" then
     ADDTOMAXROLLTTDESC = "Agrega un valor predeterminado al rollo máximo.",
     ADDTOMAXROLLTTWARN = "Por ejemplo: si quieres que la tirada máxima de tus jugadores sea su DKP + 500 máximo con un rango de 1 - MaxDKP establecido arriba, se espera que un jugador con 80 DKP sea / aleatorio 1-580.",
     ADDTOSTANDBY = "Agregar jugadores seleccionados a la lista de espera",
-    ADJUSTDESC = [=[Seleccione jugadores individuales desde la izquierda (Mayús + clic para varios jugadores) o haga clic en "Seleccionar todo visible" a continuación e ingrese la cantidad para ajustar.
+    ADJUSTDESC = [=[Seleccione jugadores en la lista de la izquierda (Mayús + clic para varios jugadores) o haga clic derecho en un jugador y elija "Seleccionar todo". Después ingrese la cantidad para ajustar.
 
-    El alcance se puede ajustar con "Mostrar solo incursión " a continuación o en la pestaña "Filtros".]=],
+Para limitar la lista, marque "En fiesta / incursión" en la pestaña "Filtros".]=],
     ADJUSTDKP = "Ajustar DKP",
     ADJUSTDKPTTDESC = "Aplique la entrada anterior a todos los jugadores seleccionados en la tabla DKP.",
     ADJUSTDKPTTWARN = "Esta entrada se transmitirá a todos los jugadores en línea de tu gremio.",

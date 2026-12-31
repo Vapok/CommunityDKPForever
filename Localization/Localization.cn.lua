@@ -47,9 +47,9 @@ if GetLocale() == "zhCN" then
     ADDTOMAXROLLTTDESC = "将预定值添加到最大滚动。",
     ADDTOMAXROLLTTWARN = "例如：如果您希望玩家的最大掷骰数是他们的最大DKP + 500（上面设置了1-MaxDKP的范围），那么拥有80 DKP的玩家将期望/随机1-580。",
     ADDTOSTANDBY = "将选定的玩家添加到待机列表",
-    ADJUSTDESC = [=[从左侧选择单个玩家（按住Shift键并单击以选择多个玩家），或单击下面的“全选”，然后输入要调整的金额。
+    ADJUSTDESC = [=[从左侧列表中选择玩家（Shift+单击可选择多个玩家），或右键单击某个玩家并选择“全选”。然后输入要调整的金额。
 
-    范围可以通过下面的“仅显示Raid”或“过滤器”标签进行调整。]=],
+如需缩小列表范围，请在“筛选器”标签页中勾选“在派对/团队中”。]=],
     ADJUSTDKP = "调整DKP",
     ADJUSTDKPTTDESC = "将以上条目应用于DKP表中的所有选定播放器。",
     ADJUSTDKPTTWARN = "此项将广播给您公会中的所有在线玩家。",

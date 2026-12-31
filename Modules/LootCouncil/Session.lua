@@ -6,9 +6,9 @@
 	State for the UI (read only):
 	  LC.session  the session this client owns: cid, link, itemKey, icon, ctx, owner, phase ("open"|"closed"), n, t,
 	              rows[name] = { name, cl, r, o, e1, e2, g }, votes[voter] = candidate, rolls[name] = 1..100,
-	              tie = { set, open } | nil, tb, tm
+	              tie = { set, open } | nil, tb, tm, q (copies, 1..10), found, picks = { name, ... } (owner only)
 	  LC.view     another officer's session as heard: the same rows / votes / rolls / tb / tm, o (owner),
-	              phase ("open"|"closed"|"ended"), result = { s, w, r }, timedOut
+	              phase ("open"|"closed"|"ended"), result = { s, w, r }, timedOut, q
 	  LC.raider   this client's own response: cid (nil until the S frame), link, icon, ctx, phase, selected, note,
 	              ack, timedOut
 	UI hooks: LC:OnChange(fn) (coalesced repaint), LC:ShowResponse() / LC:ShowVoting() (called when defined).
@@ -21,7 +21,7 @@ local LC = CommDKP.LootCouncil
 
 local type, tostring, tonumber, pairs, ipairs, pcall = type, tostring, tonumber, pairs, ipairs, pcall
 local sort, concat = table.sort, table.concat
-local random = math.random
+local random, floor, max, min = math.random, math.floor, math.max, math.min
 
 local OWNER_TICK, VIEW_TICK = 0.2, 5
 local VIEW_TIMEOUT, RESYNC_EVERY = 120, 10
@@ -438,7 +438,8 @@ local function HandleVote(s, sender, candidate)
 end
 
 local function StartFrame(s)
-	return { k = "S", i = s.link, n = s.n, t = s.t, tb = s.tb, tm = s.tb and s.tm or nil, o = s.owner }
+	return { k = "S", i = s.link, n = s.n, t = s.t, tb = s.tb, tm = s.tb and s.tm or nil, o = s.owner,
+		q = (s.q or 1) > 1 and s.q or nil }
 end
 
 local function Replay(s)
@@ -478,6 +479,49 @@ function LC:OnBidder(data, sender)
 		return true
 	end)
 	return true, accepted == true
+end
+
+------------------------------------------------
+-- AD-98 §8.2 owner: copy count and winner picks
+------------------------------------------------
+local function OwnSession()
+	local s = LC.session
+	if s and CommDKP:IsSelf(s.owner) then return s end
+	return nil
+end
+
+-- Clamped to max(1, picks)..MultiDrop.LIMIT. A change re-sends S; receivers update only the count.
+function LC:SetCopies(n)
+	local s = OwnSession()
+	local MD = CommDKP.MultiDrop
+	n = tonumber(n)
+	if not (s and MD and n) then return false end
+	n = max(1, #s.picks, min(MD.LIMIT, floor(n)))
+	if n ~= s.q then
+		s.q = n
+		Broadcast(s, StartFrame(s))
+		-- a viewer that timed out, or never saw the session, reads S as open
+		if s.phase == "closed" then Broadcast(s, { k = "C" }) end
+	end
+	self:Notify()                                                  -- repaints a rejected typed value too
+	return true
+end
+
+-- Picks are local to the owner. The same candidate may hold several copies (the Award window asks first).
+function LC:AddPick(name)
+	local s = OwnSession()
+	if not (s and name and s.rows[name] and s.q > 1 and #s.picks < s.q) then return false end
+	s.picks[#s.picks + 1] = name
+	self:Notify()
+	return true
+end
+
+function LC:RemovePick(i)
+	local s = OwnSession()
+	if not (s and s.picks[i]) then return false end
+	table.remove(s.picks, i)
+	self:Notify()
+	return true
 end
 
 ------------------------------------------------
@@ -591,10 +635,12 @@ function LC:Start(link, icon, name)
 		local modes, R = core.DB.modes, CommDKP.RollRules
 		local itemKey = ItemKey(link)
 		local n, t = SectionPosition(itemKey)
+		local found = CommDKP.MultiDrop and CommDKP.MultiDrop.Detect(link) or 1
 		local s = {
 			cid = LC.Cid(itemKey), link = link, itemKey = itemKey, icon = icon, name = name, ctx = ctx, owner = me,
 			phase = "open", n = n, t = t, rows = {}, votes = {}, rolls = {}, tie = nil, warned = {},
 			tb = R.LCTiebreak(modes), tm = R.LCTiebreakMethod(modes), inGroup = InGroup(),
+			q = found, found = found, picks = {},
 		}
 		core.AuctionCtx = ctx
 		core.BidInProgress = true
@@ -758,13 +804,14 @@ local function OnStart(d, from, team)
 	if v and v.cid == d.c then                                      -- resync replay: keep what is already here
 		if not CommDKP:SamePlayer(from, v.o) or v.phase == "ended" then return end
 		v.last = Now()
+		v.q = d.q or 1
 		if v.timedOut then v.timedOut, v.phase = nil, "open"; StartViewTicker() end
 		return true
 	end
 	local ctx = ExecContext()
 	v = {
 		cid = d.c, link = d.i, itemKey = ItemKey(d.i), ctx = ctx, o = d.o, owner = d.o, phase = "open", n = d.n,
-		t = d.t, tb = d.tb, tm = d.tm, team = team, rows = {}, votes = {}, rolls = {}, last = Now(),
+		t = d.t, tb = d.tb, tm = d.tm, q = d.q or 1, team = team, rows = {}, votes = {}, rolls = {}, last = Now(),
 	}
 	LC.view, LC.unknown = v, nil
 	local ra = LC.raider

@@ -45,6 +45,7 @@ Modules/comm.lua
 Modules/CommGate.lua
 Modules/Standby.lua
 Modules/PlusOne.lua
+Modules/MultiDrop.lua
 Modules/BidSlots.lua
 Modules/SpecTier.lua
 Modules/RollRules.lua
@@ -106,6 +107,7 @@ Modules/LootHistory.lua
 Modules/DKPHistory.lua
 ConfigMenuTabs.lua
 Modules/Award.lua
+Modules/MultiDropUI.lua
 Modules/PlusOneUI.lua
 Modules/LootPriceTab.lua
 Modules/AdjustDKP.lua

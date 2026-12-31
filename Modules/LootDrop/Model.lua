@@ -97,6 +97,7 @@ function Model.Reset(s, keepLocalTest)
 	end
 	s.sections = keep
 	s.seenCorpse, s.seenFallback, s.ledger = {}, {}, {}
+	s.lastOpened = nil
 	for _, sec in ipairs(keep) do if sec.key then s.seenCorpse[sec.key] = true end end
 	Bump(s)
 	s.resolvedRev = s.rev
@@ -282,7 +283,74 @@ function Model.MarkOpened(s, row, deBase)
 	if not sec or sec.retired then return nil end
 	row.opened = true
 	row.deBase = tonumber(deBase) or 0
+	s.lastOpened = row                                    -- CDKP-098: MultiDrop.Detect counts this row's section
 	return row                                            -- no Bump: nothing visible changes
+end
+
+-- CDKP-098 (AD-98 §7.3): the item's disenchant counter, applied once per group. delta = counter - highest deBase in
+-- the group rows are resolved: waiting first, then no-bids, the active one last. Returns whether any row changed.
+function Model.OnGroupDisenchant(s, group, counter)
+	local base, eligible = 0, false
+	for _, row in ipairs(group.rows) do
+		base = max(base, row.deBase or 0)
+		if row.state == STATES.ACTIVE or row.state == STATES.NOBIDS or (row.state == STATES.WAITING and row.opened) then
+			eligible = true
+		end
+	end
+	local delta = (tonumber(counter) or 0) - base
+	if not eligible or delta <= 0 then return false end
+	local changed = false
+	for _, state in ipairs({ STATES.WAITING, STATES.NOBIDS, STATES.ACTIVE }) do
+		for _, row in ipairs(group.rows) do
+			if delta > 0 and row.state == state then
+				Resolve(s, row, STATES.DISENCHANTED)
+				delta, changed = delta - 1, true
+			end
+		end
+	end
+	for _, row in ipairs(group.rows) do
+		row.deBase = counter
+		if row.state == STATES.WAITING then row.opened = true end   -- the group stays open for the next disenchant
+	end
+	return changed
+end
+
+------------------------------------------------
+-- CDKP-098 (AD-98 §7.1): display-only grouping of identical drops. sec.rows stays one raw row per drop, in wire order.
+------------------------------------------------
+local function GroupState(g, has)
+	if g.active then return STATES.ACTIVE end
+	if g.left > 0 and g.left < g.total then return "PARTLY" end
+	if has[STATES.NOBIDS] then return STATES.NOBIDS end
+	if g.left > 0 then return STATES.WAITING end
+	if has[STATES.WINNER] then return STATES.WINNER end
+	if has[STATES.DISENCHANTED] then return STATES.DISENCHANTED end
+	return STATES.SKIPPED
+end
+
+-- Groups in order of first appearance: { key, rows, idx (raw indices), total, left, winners, state, active }.
+-- A row without a usable link (key == nil) is a group of its own.
+function Model.Groups(sec)
+	local MD = CommDKP.MultiDrop
+	local out, byKey, has = {}, {}, {}
+	for i, row in ipairs(sec.rows) do
+		local key = MD and MD.GroupKey(row.link) or nil
+		local g = key and byKey[key]
+		if not g then
+			g = { key = key, rows = {}, idx = {}, total = 0, left = 0, winners = {} }
+			out[#out + 1] = g
+			has[g] = {}
+			if key then byKey[key] = g end
+		end
+		g.total = g.total + 1
+		g.rows[g.total], g.idx[g.total] = row, i
+		if not RESOLVED[row.state] then g.left = g.left + 1 end
+		if row.state == STATES.WINNER then g.winners[#g.winners + 1] = row end
+		if row.state == STATES.ACTIVE then g.active = g.active or row end
+		has[g][row.state] = true
+	end
+	for _, g in ipairs(out) do g.state = GroupState(g, has[g]) end
+	return out
 end
 
 function Model.Tick(s, now)
@@ -368,12 +436,13 @@ function Model.Locate(s, row)
 	return nil
 end
 
+-- CDKP-098 (AD-98 §7.2): counts groups; a group is done once every copy is resolved.
 function Model.Counts(x)
 	local done, total = 0, 0
 	local function scan(sec)
-		for _, row in ipairs(sec.rows) do
+		for _, g in ipairs(Model.Groups(sec)) do
 			total = total + 1
-			if RESOLVED[row.state] then done = done + 1 end
+			if g.left == 0 then done = done + 1 end
 		end
 	end
 	if x.sections then for _, sec in ipairs(x.sections) do scan(sec) end else scan(x) end
@@ -381,8 +450,14 @@ function Model.Counts(x)
 end
 
 function Model.AllResolved(s)
-	local done, total = Model.Counts(s)
-	return total >= 1 and done == total
+	local any = false
+	for _, sec in ipairs(s.sections or { s }) do
+		for _, row in ipairs(sec.rows) do
+			if not RESOLVED[row.state] then return false end
+			any = true
+		end
+	end
+	return any
 end
 
 ------------------------------------------------

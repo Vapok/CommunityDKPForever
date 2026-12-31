@@ -233,6 +233,15 @@ A.writeSeq = A.writeSeq or 0
 
 local RecordedFail   -- forward declaration; defined with the other authoring helpers below
 
+-- AD-98 §5.3: read-only. Would AuthorOnce record a Guild change right now? Returns true, or false, "role" | "notready".
+function A:CanAuthorNow()
+	local PRM = CommDKP.PRM
+	if PRM and PRM.routing then return false, "notready" end
+	if not (IsInGuild and IsInGuild() and core.IsOfficer == true) then return false, "role" end
+	if not GS.Journal:Ready() then return false, "notready" end
+	return true
+end
+
 -- AD-57 §3.1: Guild Mode officer data is authored once into the journal. SendData routes JOURNALED prefixes here.
 function A:AuthorOnce(prefix, data, targetTeam)
 	local PRM = CommDKP.PRM

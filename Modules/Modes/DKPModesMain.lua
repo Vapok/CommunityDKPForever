@@ -845,12 +845,109 @@ f.DKPModesMain.Inflation.cdkpPainted = f.DKPModesMain.Inflation:GetText()
   end)
   f.DKPModesMain.EnableMsOs:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
+  -- CDKP-098 (AD-98 §4, UX §098.9): Multiple Copies (xN) card. Under Bid Rules (under the +1 / council card in those
+  -- layouts), Roll settings below it. Nothing is stored until an officer changes a control (I-98.5).
+  local MULTI_H, MULTI_NOTE_H = 112, 130
+  do
+    local p = f.DKPModesMain
+    local RR = CommDKP.RollRules
+    local function view() return S:View("modes") or core.DB.modes end
+    local function tooltip(o, title, text)
+      o:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(title, 0.25, 0.75, 0.90, 1, true)
+        GameTooltip:AddLine(text, 1.0, 1.0, 1.0, true)
+        GameTooltip:Show()
+      end)
+      o:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+
+    p.MultiCard = W.CreateCard(p, L.MULTI_CARD, CARD_W, MULTI_H)
+    p.MultiCard:SetPoint("TOPLEFT", p.BidCard, "BOTTOMLEFT", 0, -W.GUT)
+    local body = p.MultiCard.Body
+
+    -- A staged selector. `prefix` .. upper(value) is the label key; only a real change is written.
+    local function selector(key, x, values, prefix, read, title, tipTitle, tip)
+      local dd = DD:Create_UIDropDownMenu("CommDKPModeSelectDropDown", body)
+      local function textFor(v) return L[prefix .. string.upper(v)] end
+      DD:UIDropDownMenu_Initialize(dd, function(self)
+        local info = DD:UIDropDownMenu_CreateInfo()
+        info.func = self.SetValue
+        for _, v in ipairs(values) do
+          info.text, info.arg1, info.checked, info.isNotRadio = textFor(v), v, v == read(view()), false
+          DD:UIDropDownMenu_AddButton(info)
+        end
+      end)
+      dd:SetPoint("TOPLEFT", body, "TOPLEFT", x, -22)
+      DD:UIDropDownMenu_SetWidth(dd, FIELD_W)
+      function dd:SetValue(v)
+        if v ~= read(view()) then
+          M()[key] = v
+          S:Changed("looting")
+        end
+        DD:UIDropDownMenu_SetText(dd, textFor(read(view())))
+        DD:CloseDropDownMenus()
+      end
+      tooltip(dd, tipTitle, tip)
+      dd.Header = W.CreateText(body, "label", title, "LEFT")
+      dd.Header:SetPoint("BOTTOMLEFT", dd, "TOPLEFT", 0, 3)
+      -- A control that does not apply stays visible, disabled, with the stored value.
+      function dd.Paint(m, on)
+        DD:UIDropDownMenu_SetText(dd, textFor(read(m)))
+        if on then DD:UIDropDownMenu_EnableDropDown(dd) else DD:UIDropDownMenu_DisableDropDown(dd) end
+        dd.Header:SetAlpha(on and 1 or 0.5)
+      end
+      return dd
+    end
+
+    p.MultiPriceDropDown = selector("MultiPrice", COL1, { "lowest", "losing", "next", "own" }, "MULTI_PRICE_",
+      RR.MultiPrice, L.MULTI_SET_PRICE, L.MULTI_SET_PRICE_TT_TITLE, L.MULTI_SET_PRICE_TT)
+    p.MultiTierDropDown = selector("MultiTier", COL2, { "tier", "shared" }, "MULTI_TIER_",
+      RR.MultiTier, L.MULTI_SET_TIER, L.MULTI_SET_TIER, L.MULTI_SET_TIER_TT)
+
+    p.MultiDupCheck = W.CreateCheckbox(body, nil, L.MULTI_SET_DUP)
+    p.MultiDupCheck:SetPoint("TOPLEFT", body, "TOPLEFT", COL1, -58)
+    tooltip(p.MultiDupCheck, L.MULTI_SET_DUP_TT_TITLE, L.MULTI_SET_DUP_TT)
+    p.MultiDupCheck:SetScript("OnClick", function(self)
+      M().MultiDup = self:GetChecked() and true or false
+      S:Changed("looting")
+      PlaySound(808)
+    end)
+
+    p.MultiNote = W.CreateText(body, "caption", "", "LEFT", "textMuted")
+    p.MultiNote:SetPoint("TOPLEFT", body, "TOPLEFT", COL1, -82)
+    p.MultiNote:SetWidth(CARD_W - 6 - 2 * W.PAD)
+
+    -- Read-only repaint; returns the card height (taller while a note shows).
+    function p.PaintMultiCard()
+      local m = view()
+      local priced = m.mode == "Minimum Bid Values" or (m.mode == "Zero Sum" and m.ZeroSumBidType == "Minimum Bid")
+      local msos = CommDKP.SpecTier.Enabled(m)
+      local note
+      if RR.IsNonDKP(m) then
+        priced, note = false, L.MULTI_NOTE_NODKP
+      elseif not priced then
+        note = L.MULTI_NOTE_TODAY
+      elseif not msos then
+        note = L.MULTI_NOTE_NEEDS_MSOS
+      end
+      p.MultiPriceDropDown.Paint(m, priced)
+      p.MultiTierDropDown.Paint(m, priced and msos)
+      p.MultiDupCheck:SetChecked(RR.MultiDup(m))
+      p.MultiNote:SetText(note or "")
+      p.MultiNote:SetShown(note ~= nil)
+      local h = note and MULTI_NOTE_H or MULTI_H
+      p.MultiCard:SetHeight(h)
+      return h
+    end
+  end
+
   ---
   -- Roll Container
   ---
 
     f.DKPModesMain.RollContainer = W.CreateCard(f.DKPModesMain, L["ROLLSETTINGS"], CARD_W, 115);
-    f.DKPModesMain.RollContainer:SetPoint("TOPLEFT", f.DKPModesMain.BidCard, "BOTTOMLEFT", 0, -8)
+    f.DKPModesMain.RollContainer:SetPoint("TOPLEFT", f.DKPModesMain.MultiCard, "BOTTOMLEFT", 0, -8)
     local rollBody = f.DKPModesMain.RollContainer.Body
     f.DKPModesMain.RollContainer:Hide();
     if CommDKP.RollRules.IsRollCapture(core.DB.modes) then
@@ -1372,7 +1469,7 @@ if core.DB.modes.rolls.maxKarma == nil then
     p.LCManageNote = line(-112, L.LC_MANAGE_NOTE or "Promote or demote in Team > Manage Team.")
   end
 
-  -- Pane height = the visible card stack (Mode card fitted to its caption + Cost + Bid, + Roll when shown,
+  -- Pane height = the visible card stack (Mode card fitted to its caption + Cost + Bid + Multiple Copies, + Roll when shown,
   -- with 8 px gaps); the region's rail covers any overflow. Recomputed on build, OnShow and every mode switch.
   -- AD-21.2 (BR-14.1): the Mode card follows its caption's rendered height; the relative card chain
   -- (Cost -> Mode BOTTOMLEFT -8, Bid -> Cost, Roll -> Bid) moves with it, and the pane height is the visible stack.
@@ -1397,7 +1494,8 @@ if core.DB.modes.rolls.maxKarma == nil then
     p.CostCard:Hide()
     p.P1Card:Show()
     p.HiddenStrip.Text:SetText((L.MODES_PLUS1_HIDDEN_1 or "") .. " " .. (L.MODES_PLUS1_HIDDEN_2 or ""))
-    p.BidCard:ClearAllPoints(); p.BidCard:SetPoint("TOPLEFT", p.P1Card, "BOTTOMLEFT", 0, -W.GUT)
+    p.MultiCard:ClearAllPoints(); p.MultiCard:SetPoint("TOPLEFT", p.P1Card, "BOTTOMLEFT", 0, -W.GUT)
+    p.BidCard:ClearAllPoints(); p.BidCard:SetPoint("TOPLEFT", p.MultiCard, "BOTTOMLEFT", 0, -W.GUT)
     p.BidCard:SetHeight(P1_BID_H)
     p.ChannelsDropDown:ClearAllPoints(); p.ChannelsDropDown:SetPoint("TOPLEFT", p.BidCard.Body, "TOPLEFT", COL1, -22)
     p.EnableMsOs:ClearAllPoints(); p.EnableMsOs:SetPoint("TOPLEFT", p.BidCard.Body, "TOPLEFT", COL1, -60)
@@ -1420,6 +1518,7 @@ if core.DB.modes.rolls.maxKarma == nil then
     p.BidCard:Show()
     p.BidCard:ClearAllPoints(); p.BidCard:SetPoint("TOPLEFT", p.CostCard, "BOTTOMLEFT", 0, -W.GUT)
     p.BidCard:SetHeight(BID_H)
+    p.MultiCard:ClearAllPoints(); p.MultiCard:SetPoint("TOPLEFT", p.BidCard, "BOTTOMLEFT", 0, -W.GUT)
     p.ChannelsDropDown:ClearAllPoints(); p.ChannelsDropDown:SetPoint("TOPLEFT", p.BidCard.Body, "TOPLEFT", COL1, -70)
     p.EnableMsOs:ClearAllPoints(); p.EnableMsOs:SetPoint("TOPLEFT", p.BidCard.Body, "TOPLEFT", COL1, -130)
     p.EnableMsOsCap:ClearAllPoints(); p.EnableMsOsCap:SetPoint("TOPRIGHT", p.BidCard.Body, "TOPRIGHT", -W.PAD, -132)
@@ -1447,7 +1546,8 @@ if core.DB.modes.rolls.maxKarma == nil then
     p.PaintLCRules()
     p.HiddenStrip.Text:SetText((L.LC_HIDDEN_1 or "Hidden in this mode (values kept, DKP untouched):") .. "\n"
       .. (L.LC_HIDDEN_2 or "Adjust, DKP History, Min / Max Bid, Zero Sum, Decay."))
-    p.HiddenStrip:ClearAllPoints(); p.HiddenStrip:SetPoint("TOPLEFT", p.LCCard, "BOTTOMLEFT", 0, -W.GUT)
+    p.MultiCard:ClearAllPoints(); p.MultiCard:SetPoint("TOPLEFT", p.LCCard, "BOTTOMLEFT", 0, -W.GUT)
+    p.HiddenStrip:ClearAllPoints(); p.HiddenStrip:SetPoint("TOPLEFT", p.MultiCard, "BOTTOMLEFT", 0, -W.GUT)
     p.HiddenStrip:Show()
     local _, name = Plus1TeamText()
     p.TeamStrip.Text:SetText((L.PLUS1_TEAMSTRIP_TEAM or "Team: %s"):format(name))
@@ -1474,17 +1574,18 @@ if core.DB.modes.rolls.maxKarma == nil then
     local hc = d and d.GetStringHeight and d:GetStringHeight() or 0
     if not hc or hc < 1 then hc = 120 end                       -- fonts not laid out yet: assume 10 caption lines
     local modeH = math.max(MODE_MIN_H, math.ceil(hc) + MODE_CHROME_H)
+    local multiH = pane.PaintMultiCard()
     local h
     if kind then
       modeH = modeH + P1_STRIP_H                                  -- room for the team strip under the caption
       pane.TeamStrip:ClearAllPoints(); pane.TeamStrip:SetPoint("TOPLEFT", d, "BOTTOMLEFT", 0, -6)
       if kind == "lc" then
-        h = modeH + W.GUT + LC_RULES_H + W.GUT + P1_HIDDEN_H
+        h = modeH + W.GUT + LC_RULES_H + W.GUT + multiH + W.GUT + P1_HIDDEN_H
       else
-        h = modeH + W.GUT + P1_RULES_H + W.GUT + P1_BID_H + W.GUT + P1_HIDDEN_H
+        h = modeH + W.GUT + P1_RULES_H + W.GUT + multiH + W.GUT + P1_BID_H + W.GUT + P1_HIDDEN_H
       end
     else
-      h = modeH + W.GUT + COST_H + W.GUT + BID_H
+      h = modeH + W.GUT + COST_H + W.GUT + BID_H + W.GUT + multiH
       if pane.RollContainer and pane.RollContainer:IsShown() then h = h + W.GUT + ROLL_H end
     end
     pane.ModeCard:SetHeight(modeH)
@@ -1562,6 +1663,10 @@ if core.DB.modes.rolls.maxKarma == nil then
       end)
     end
     p.AntiSnipe:HookScript("OnKeyUp", changed)
+    -- CDKP-098: MS / OS and Cost Auto Update drive the Multiple Copies card (enablement, note height, default).
+    p.EnableMsOs:HookScript("OnClick", function() LayoutModesMain() end)
+    local setCost = p.CostSelection.SetValue
+    p.CostSelection.SetValue = function(...) setCost(...); LayoutModesMain() end
   end
 
   -- AD-35.6 (BR-27.7, G-27.9, G-27.10): read-only refresh of every Modes-tab control from core.DB.modes. Never calls a

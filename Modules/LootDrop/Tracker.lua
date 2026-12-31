@@ -140,17 +140,34 @@ local function ClassOf(player)
 	return nil
 end
 
+-- CDKP-098 (AD-98 §7.3): a reassign writes a deletion row (officer-(time-2)) and a replacement (officer-time) for
+-- the same item. Returns { [replacement index] = loot link } for the deletion rows in the top 25.
+local function Replacements(loot)
+	local out = {}
+	for i = 1, min(#loot, 25) do
+		local e = loot[i]
+		if type(e) == "table" and e.deletes and type(e.index) == "string" and type(e.loot) == "string"
+			and not IsSecret(e.loot) then
+			local officer, at = e.index:match("^(.*)%-(%d+)$")
+			if officer then out[officer .. "-" .. (tonumber(at) + 2)] = e.loot end
+		end
+	end
+	return out
+end
+
 -- One context group; runs inside the group's context. Returns whether any row changed.
 local function ReconcileGroup(s, key, scope)
 	local changed = false
 	local loot, L = EnsureLedger(s, key)
 	if loot then
+		local replaced = Replacements(loot)
 		for i = 1, min(#loot, 25) do
 			local e = loot[i]
-			if type(e) == "table" and e.index ~= nil and not L.seen[e.index] and e.reassigned ~= true then
+			-- deletion rows and reassign replacements never resolve a row: the other copies stay open
+			if type(e) == "table" and e.index ~= nil and not L.seen[e.index] and e.reassigned ~= true and not e.deletes then
 				L.seen[e.index] = true
 				local link = e.loot
-				if type(link) == "string" and not IsSecret(link) then
+				if type(link) == "string" and not IsSecret(link) and replaced[e.index] ~= link then
 					local ik = link:match("|Hitem:(%d+)")
 					if ik and Model.OnAward(s, ik, e.player, e.cost, ClassOf(e.player), scope, e.spec, e.p1c, e.lcr) then changed = true end
 				end
@@ -164,10 +181,17 @@ local function ReconcileGroup(s, key, scope)
 	if minBids then
 		for _, sec in ipairs(s.sections) do
 			if scope[sec] then
-				for _, row in ipairs(sec.rows) do
-					if (row.state == LD.STATES.ACTIVE or row.state == LD.STATES.NOBIDS or (row.state == LD.STATES.WAITING and row.opened)) and row.itemKey then
-						local cur = tonumber((minBids[row.itemKey] or minBids[tonumber(row.itemKey)] or {}).disenchants) or 0
-						if cur > (row.deBase or 0) and Model.OnDisenchant(s, row.itemKey, scope) then changed = true end
+				for _, g in ipairs(Model.Groups(sec)) do
+					local ik = g.left > 0 and g.rows[1].itemKey
+					if ik then
+						local cur = tonumber((minBids[ik] or minBids[tonumber(ik)] or {}).disenchants) or 0
+						if g.total > 1 then
+							if Model.OnGroupDisenchant(s, g, cur) then changed = true end
+						else                                         -- a single drop: the shipped rule
+							local row = g.rows[1]
+							if (row.state == LD.STATES.ACTIVE or row.state == LD.STATES.NOBIDS or (row.state == LD.STATES.WAITING and row.opened))
+								and cur > (row.deBase or 0) and Model.OnDisenchant(s, ik, { [sec] = true }) then changed = true end
+						end
 					end
 				end
 			end

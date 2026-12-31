@@ -119,6 +119,7 @@ local ORDER_LIST = {
 	"modes.Plus1TrackOS",                            -- CDKP-081 (AD-84 §2.1): appended, existing order unchanged
 	"modes.LCTiebreak", "modes.LCTiebreakMethod",    -- CDKP-084 (AD-86 §2.4)
 	"modes.MultiPrice", "modes.MultiTier", "modes.MultiDup",   -- CDKP-098 (AD-98 §4.2)
+	"modes.AllowAllInTies",                          -- CDKP-102 (AD-102 §4.5): appended, existing order unchanged
 }
 for _, k in ipairs(S.DKP_BONUS) do ORDER_LIST[#ORDER_LIST + 1] = "DKPBonus." .. k end
 for _, s in ipairs(S.SLOTS) do ORDER_LIST[#ORDER_LIST + 1] = "MinBidBySlot." .. s end
@@ -155,6 +156,7 @@ local LABEL_KEY = {
 	["modes.LCTiebreak"] = "LC_TIEBREAK", ["modes.LCTiebreakMethod"] = "LC_TB_METHOD",
 	["modes.MultiPrice"] = "MULTI_SET_PRICE", ["modes.MultiTier"] = "MULTI_SET_TIER",
 	["modes.MultiDup"] = "MULTI_SET_DUP",
+	["modes.AllowAllInTies"] = "ALLOWALLINTIES",
 	["DKPBonus.OnTimeBonus"] = "ONTIMEBONUS", ["DKPBonus.BossKillBonus"] = "BOSSKILLBONUS",
 	["DKPBonus.CompletionBonus"] = "RAIDCOMPLETIONBONUS", ["DKPBonus.NewBossKillBonus"] = "NEWBOSSKILLBONUS",
 	["DKPBonus.UnexcusedAbsence"] = "UNEXCUSEDABSENCE", ["DKPBonus.DecayPercentage"] = "DECAYPERCENTAGE",

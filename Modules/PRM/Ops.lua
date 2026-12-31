@@ -2737,7 +2737,8 @@ end
 -- What DKP Modes fills in for a key a new team does not have (AD-44 §6.2): only comparisons see these.
 local MODE_DEFAULTS = { CostSelection = "Second Bidder", Inflation = 0, OnlineOnly = false, RollMode = "Default",
 	SameZoneOnly = false, AnnounceLoot = false, AnnounceQuality = "EPIC", EnableMsOs = true, Plus1TrackOS = false,
-	LCTiebreak = false, LCTiebreakMethod = "auto", MultiTier = "tier", MultiDup = false }
+	LCTiebreak = false, LCTiebreakMethod = "auto", MultiTier = "tier", MultiDup = false,
+	AllowAllInTies = false }
 
 local function Comparable(t, isModes)
 	local out = Recordable(t, isModes)

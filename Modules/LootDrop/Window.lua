@@ -232,10 +232,12 @@ local function ShowRowTip(rf)
 	local usable = type(link) == "string" and not IsSecret(link) and link:find("|Hitem:", 1, true) ~= nil
 	local BA = CommDKP.BidAck
 	local d = rf.view and BA and BA.Describe and BA.Describe(rf.view)
-	if not (usable or d) then return end
+	local won = rf.winnerLines
+	if not (usable or d or won) then return end
 	GameTooltip:SetOwner(rf, "ANCHOR_RIGHT")
 	local S = CommDKP.Widgets.SafeText
 	if usable then GameTooltip:SetHyperlink(link) else GameTooltip:SetText(S(ItemName(row)), 1, 0.82, 0) end
+	for _, line in ipairs(won or {}) do GameTooltip:AddLine(line, 0.95, 0.90, 0.81) end
 	if d then
 		local c, m = d.line1Color or d.color, P("textMuted")
 		GameTooltip:AddLine(S(d.line1), c[1], c[2], c[3], true)
@@ -306,11 +308,23 @@ function Win.OnSkip(row)
 	if LD.Busy() and not ended then return end
 	local s = LD.session
 	local sec, idx = Model.Locate(s, row)
-	if not SecOfficer(sec) then return end
-	if sec and Model.OnSkip(s, sec.key, idx, row.itemKey) then
-		if not sec.localTest and LD.Announce and LD.Announce.SendSkip then pcall(LD.Announce.SendSkip, sec, idx, row) end
-		Win:Refresh()
+	if not sec or not SecOfficer(sec) then return end
+	-- AD-98 §7.2: every unresolved copy of the row, one shipped SKIP op per raw row
+	local group
+	for _, g in ipairs(Model.Groups(sec)) do
+		for _, i in ipairs(g.idx) do
+			if i == idx then group = g end
+		end
 	end
+	local skipped = false
+	for k, i in ipairs(group.idx) do
+		local r = group.rows[k]
+		if Model.OnSkip(s, sec.key, i, r.itemKey) then
+			skipped = true
+			if not sec.localTest and LD.Announce and LD.Announce.SendSkip then pcall(LD.Announce.SendSkip, sec, i, r) end
+		end
+	end
+	if skipped then Win:Refresh() end
 end
 
 -- AD-94: row fills are opaque, so they let the crest through while it shows. Otherwise they are unchanged.
@@ -630,8 +644,85 @@ local function PlusOneKind(row, modes)
 	return "Free"
 end
 
-local function StateLine(row, isOfficer, reason, p1kind)
-	local st = row.state
+------------------------------------------------
+-- AD-98 §7.2 / UX §098.8: multi-copy rows. A group of one never reaches these.
+------------------------------------------------
+-- The raw row a group paints from: the active one, else the first unresolved (Open Bidding passes it), else the first.
+local function Representative(g)
+	if g.active then return g.active end
+	for _, row in ipairs(g.rows) do
+		if not LD.RESOLVED[row.state] then return row end
+	end
+	return g.rows[1]
+end
+
+-- Copies of the running auction shown on this active row: the Loot Master's session, else the bidder's BidInfo /
+-- BidQty. nil when neither knows.
+local function AuctionCopies(row)
+	local MD = CommDKP.MultiDrop
+	local s = MD and MD.state
+	if s and s.started then return s.n end
+	local BA = CommDKP.BidAck
+	local a, bi = BA and BA.auction, core.BidInterface
+	if a and bi and tostring(a.itemKey) == row.itemKey then return bi.cdkpQty end
+	return nil
+end
+
+-- One winner of a group: full name, class colour, +1 kind or award reason (nil = priced), cost.
+local function WinnerParts(row, modes, lcMode)
+	local name = CommDKP.Widgets.StripEscapes(row.winner or "?")
+	local rc = row.winnerClass and RAID_CLASS_COLORS and RAID_CLASS_COLORS[row.winnerClass]
+	local color = rc and { rc.r, rc.g, rc.b } or { 1, 1, 1 }
+	local reason
+	if lcMode then reason = select(2, ReasonStyle(row.winnerLCR)) end
+	return name, color, reason or PlusOneKind(row, modes), tostring(row.cost or 0)
+end
+
+local function TextWidth(fs)
+	return (fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth()) or fs:GetStringWidth() or 0
+end
+
+-- `Winners A 80, B 80` / `1 left - A 10`; names that do not fit collapse into `+N more`.
+local function SetWinners(fs, g, modes, lcMode, budget)
+	local muted = P("textMuted")
+	local parts = {}
+	for _, row in ipairs(g.winners) do
+		local name, color, kind, cost = WinnerParts(row, modes, lcMode)
+		parts[#parts + 1] = Tint(color, name:match("^%S+") or name) .. " " .. Tint(muted, kind or cost)
+	end
+	if #parts == 0 then                                     -- the other copies were disenchanted or skipped
+		for _, row in ipairs(g.rows) do
+			if row.state == "DISENCHANTED" then parts = { Tint(PURPLE, Str("LOOTWIN_DE")) } break end
+			if row.state == "SKIPPED" then parts = { Tint(SLATE, Str("LOOTWIN_SKIPPED")) } end
+		end
+	end
+	local partly = g.state == "PARTLY"
+	local template = partly and Str("MULTI_LD_LEFT", "%d left - %s") or Str("MULTI_LD_WINNERS", "Winners %s")
+	local framed = partly and template:format(g.left, "\1") or template:format("\1")
+	local pre, post = framed:match("^(.-)\1(.*)$")
+	pre = Tint(partly and AMBER or muted, pre or "")
+	fs:SetWidth(0)
+	for k = #parts, 1, -1 do
+		local list = table.concat(parts, Tint(muted, ", "), 1, k)
+		if k < #parts then list = list .. " " .. Tint(muted, Str("MULTI_LD_MORE", "+%d more"):format(#parts - k)) end
+		fs:SetText(pre .. list .. (post or ""))
+		if TextWidth(fs) <= budget then break end
+	end
+end
+
+-- Tooltip lines: rank, name, spec, price.
+local function WinnerLines(g, modes, msos, lcMode)
+	if #g.winners == 0 then return nil end
+	local lines = {}
+	for i, row in ipairs(g.winners) do
+		local name, color, kind, cost = WinnerParts(row, modes, lcMode)
+		local spec = msos and row.winnerSpec and ("  " .. row.winnerSpec) or ""
+		lines[i] = ("%d. "):format(i) .. Tint(color, name) .. spec .. "  " .. (kind or (cost .. " " .. Str("DKP", "DKP")))
+	end
+	return lines
+end
+
+local function StateLine(row, isOfficer, reason, p1kind, st)
 	local muted = P("textMuted")
 	if st == "WAITING" then return Tint(muted, Str("LOOTWIN_WAITING")), muted end
 	if st == "ACTIVE" then
@@ -658,10 +749,11 @@ end
 
 local function SetShown(w, shown) if w then if shown then w:Show() else w:Hide() end end end
 
-local function PaintRow(rf, row, sec, isOfficer, busy)
+local function PaintRow(rf, row, sec, isOfficer, busy, group)
 	rf.data, rf.sec = row, sec
+	rf.winnerLines, rf.group, rf.auctionN = nil, group, nil
 	rf:SetSize(rowW, ROW_H)
-	local st = row.state
+	local st = group and group.state or row.state
 	local active = (st == "ACTIVE")
 	local open = active and row.phase ~= "closed"
 	local qc = QualityColor(row.quality)
@@ -669,21 +761,42 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	rf.Icon:SetAlpha(st == "WAITING" and 0.78 or 1)
 	CommDKP:SetPixelBorderColor(rf.IconEdges, qc)
 	PaintRowFill(rf)
+	local UI = CommDKP.MultiDropUI
+	if group and not rf.CopyChip and UI and UI.CreateChip then        -- UX §098.1: on the icon's BOTTOMRIGHT
+		rf.CopyChip = UI.CreateChip(rf)
+		rf.CopyChip:SetPoint("BOTTOMRIGHT", rf.Icon, "BOTTOMRIGHT", 3, -3)
+	end
+	if rf.CopyChip then rf.CopyChip:SetCount(group and group.total or 1) end
 	CommDKP:SetPixelBorderColor(rf.Edges, active and P("trim") or P("rule"))
 	SetShown(rf.Rail, active)
 	rf.Name:SetText(CommDKP.Widgets.SafeText(ItemName(row)))
 	rf.Name:SetTextColor(unpack(qc))
 	local lcMode = IsLC(sec)
 	local reasonColor, reasonText
-	if lcMode and st == "WINNER" then reasonColor, reasonText = ReasonStyle(row.winnerLCR) end
+	if lcMode and st == "WINNER" and not group then reasonColor, reasonText = ReasonStyle(row.winnerLCR) end
 	local lcActive = lcMode and active and row.lc and CommDKP.LootCouncil ~= nil
 	local modes, msos = SecModes(sec)
-	local p1kind = st == "WINNER" and PlusOneKind(row, modes) or nil
-	local text = StateLine(row, isOfficer, reasonColor, p1kind)
+	local p1kind = st == "WINNER" and not group and PlusOneKind(row, modes) or nil
+	local listed = group ~= nil and (st == "WINNER" or st == "PARTLY")   -- painted below, once the budget is known
+	local text = ""
+	if not listed then text = StateLine(row, isOfficer, reasonColor, p1kind, st) end
+	if group then
+		rf.winnerLines = WinnerLines(group, modes, msos, lcMode)
+		if st == "WAITING" then
+			text = Tint(P("textMuted"), Str("MULTI_LD_WAITING", "Waiting - %d copies"):format(group.left))
+		elseif st == "ACTIVE" then
+			rf.auctionN = AuctionCopies(row)
+			local n = rf.auctionN or group.left
+			if row.phase ~= "closed" and n > 1 then
+				text = Tint(P("gold"), Str("MULTI_LD_BIDDING", "Bidding - %d copies"):format(n))
+			end
+		end
+	end
 	rf.State:SetText(text)
 
-	local showOpenBtn = isOfficer and (st == "WAITING" or st == "NOBIDS")
-	local showSkipBtn = isOfficer and (st == "WAITING" or st == "NOBIDS")
+	local unopened = st == "WAITING" or st == "NOBIDS" or st == "PARTLY"
+	local showOpenBtn = isOfficer and unopened
+	local showSkipBtn = isOfficer and unopened
 	if showSkipBtn then EnsureOfficerButtons(rf, showOpenBtn) end
 	if rf.SkipButton then
 		SetShown(rf.SkipButton, showSkipBtn)
@@ -723,7 +836,9 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 		budget = rowW - TEXT_LEFT - 8 - (lcButton == rf.CouncilButton and LC_COUNCIL_W or BID_W) - BTN_RIGHT - (open and 52 or 0)
 	elseif open then budget = rowW - TEXT_LEFT - 8 - BID_W - 8 - 44 - BTN_RIGHT
 	else budget = rowW - TEXT_LEFT - 8 - 30 end
-	rf.Name:SetWidth(budget); rf.State:SetWidth(budget)
+	rf.Name:SetWidth(budget)
+	if listed and not queued then SetWinners(rf.State, group, modes, lcMode, budget) end
+	rf.State:SetWidth(budget)
 	-- AD-54 5.5.3 (S-4) / AD-97 §6: bid state, only on the open ACTIVE row; State is narrowed AFTER the budget call.
 	-- row.fb (the last click) takes the slot, else row.ack (the accepted bid).
 	local shownAck, rule, glyph, dots = false, false, false, false
@@ -738,6 +853,7 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 		local lead = passed and 12 or 26                          -- 12 gap (+ 10 glyph + 4)
 		local stateW = ceil(rf.State:GetStringWidth() or 0)
 		local ackW = budget - stateW - lead
+		local fits = true                                    -- UX §098.8: a multi-copy row never cuts the bid state
 		if stateW > 0 and ackW >= ACK_MIN_W then
 			rf.State:SetWidth(stateW)
 			local x = TEXT_LEFT + stateW
@@ -746,6 +862,8 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 			local tex, color = TEX_CHECK, GREEN
 			if d then
 				tex, color = d.glyph, d.color
+				rf.Ack:SetText(Tint(color, d.short))
+				fits = (rf.Ack:GetStringWidth() or 0) <= ackW
 				SetCut(rf.Ack, d.short, color, ackW)
 			else
 				local _, value, suffix = BA.Text(ack)
@@ -762,6 +880,7 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 					return Tint(GREEN, head) .. " " .. Tint(valCol, val) .. ((suffix ~= "" and (" " .. Tint(valCol, suffix))) or "")
 				end
 				rf.Ack:SetText(Line(value))
+				fits = (rf.Ack:GetStringWidth() or 0) <= ackW
 				local n = #value
 				while (rf.Ack:GetStringWidth() or 0) > ackW and n > 1 do   -- truncate the amount; the suffix is kept
 					n = n - 1
@@ -770,6 +889,7 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 			end
 			shownAck, rule = true, not passed
 			dots, glyph = tex == "dots", tex ~= nil and tex ~= "dots"
+			if group and not fits then shownAck, rule, dots, glyph = false, false, false, false end   -- tooltip only
 			if rule then
 				rf.AckSep:ClearAllPoints(); rf.AckSep:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 5, -27)
 				rf.AckSep:SetColorTexture(unpack(P("line")))
@@ -792,7 +912,7 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	for _, dot in ipairs(rf.AckDots) do SetShown(dot, dots) end
 	-- AD-73 U-69.4: winner's recorded spec chip at the end of the cost text + 7 px (WINNER rows only, toggle ON)
 	local W, chip = CommDKP.Widgets, rf.WinnerSpec
-	local specOn = st == "WINNER" and not p1kind and not reasonColor
+	local specOn = st == "WINNER" and not group and not p1kind and not reasonColor
 	if specOn and row.winnerSpec and msos and not chip and W.CreateSpecChip then
 		chip = W.CreateSpecChip(rf, 22, 13)                       -- pooled with the row, created once on the first awarded paint
 		rf.WinnerSpec = chip
@@ -959,7 +1079,11 @@ function Win:Refresh()
 	if GW then GW:RefreshWindow(f) end                              -- AD-94: the newest announcer may have changed
 	local busy = LD.Busy()
 	local nSec, contentH = #v.sections, 0
-	for _, sec in ipairs(v.sections) do contentH = contentH + SEC_PITCH + #sec.rows * ROW_PITCH + SEC_GAP end
+	local groups = {}                                           -- AD-98 §7.2: one painted row per group
+	for i, sec in ipairs(v.sections) do
+		groups[i] = Model.Groups(sec)
+		contentH = contentH + SEC_PITCH + #groups[i] * ROW_PITCH + SEC_GAP
+	end
 	local bodyH = min(contentH, MAX_BODY_H)
 	local scrolls = contentH > MAX_BODY_H
 	rowW = (LD.ROW_W or 434) - (scrolls and 10 or 0)
@@ -972,23 +1096,25 @@ function Win:Refresh()
 	secUsed, rowUsed = 0, 0
 	local y, activeY = 0, nil
 	f.lcQueued = false
-	for _, sec in ipairs(v.sections) do
+	for si, sec in ipairs(v.sections) do
 		local sf = AcquireSection()
 		local secOfficer = SecOfficer(sec)                          -- re-read on every paint (F-1), per section
 		sf:ClearAllPoints(); sf:SetPoint("TOPLEFT", f.Child, "TOPLEFT", 0, -y)
 		PaintSection(sf, sec)
 		y = y + SEC_PITCH
-		for _, row in ipairs(sec.rows) do
+		for _, g in ipairs(groups[si]) do
+			local group = g.total > 1 and g or nil
+			local row = group and Representative(g) or g.rows[1]
 			local rf = AcquireRow()
 			rf:ClearAllPoints(); rf:SetPoint("TOPLEFT", f.Child, "TOPLEFT", 0, -y)
-			if PaintRow(rf, row, sec, secOfficer, busy) then f.lcQueued = true end
+			if PaintRow(rf, row, sec, secOfficer, busy, group) then f.lcQueued = true end
 			if row.state == "ACTIVE" and row.phase ~= "closed" then activeY = y end
 			y = y + ROW_PITCH
 		end
 		y = y + SEC_GAP
 	end
 	for i = secUsed + 1, #secPool do secPool[i]:Hide() end
-	for i = rowUsed + 1, #rowPool do rowPool[i]:Hide(); rowPool[i].data = nil end
+	for i = rowUsed + 1, #rowPool do rowPool[i]:Hide(); rowPool[i].data, rowPool[i].group = nil, nil end
 	f.Child:SetWidth(rowW); f.Child:SetHeight(max(1, y))
 	f.Body:SetHeight(max(1, bodyH))
 	f:SetHeight(HEADER_H + bodyH + 4 + FOOTER_H + SIDE + 6)
@@ -1016,6 +1142,7 @@ end
 function Win:UpdateTimer(remaining, only)
 	if not f then return end
 	Win.lastRemaining = remaining
+	local stale = false
 	for i = 1, rowUsed do
 		local rf = rowPool[i]
 		local d = rf and rf.data
@@ -1032,8 +1159,10 @@ function Win:UpdateTimer(remaining, only)
 			else
 				rf.Timer:SetText("")
 			end
+			if only == nil and rf.group and AuctionCopies(d) ~= rf.auctionN then stale = true end
 		end
 	end
+	if stale then Win:Refresh() end
 end
 
 function Win:ApplyTheme()

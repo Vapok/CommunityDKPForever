@@ -436,12 +436,13 @@ function Model.Locate(s, row)
 	return nil
 end
 
+-- CDKP-098 (AD-98 §7.2): counts groups; a group is done once every copy is resolved.
 function Model.Counts(x)
 	local done, total = 0, 0
 	local function scan(sec)
-		for _, row in ipairs(sec.rows) do
+		for _, g in ipairs(Model.Groups(sec)) do
 			total = total + 1
-			if RESOLVED[row.state] then done = done + 1 end
+			if g.left == 0 then done = done + 1 end
 		end
 	end
 	if x.sections then for _, sec in ipairs(x.sections) do scan(sec) end else scan(x) end
@@ -449,8 +450,14 @@ function Model.Counts(x)
 end
 
 function Model.AllResolved(s)
-	local done, total = Model.Counts(s)
-	return total >= 1 and done == total
+	local any = false
+	for _, sec in ipairs(s.sections or { s }) do
+		for _, row in ipairs(sec.rows) do
+			if not RESOLVED[row.state] then return false end
+			any = true
+		end
+	end
+	return any
 end
 
 ------------------------------------------------

@@ -331,15 +331,20 @@ function MD.Hold()
 	s.held, s.changed, s.seen = true, false, signature(s.ranked)
 end
 
--- Returns true when the bids moved while held. An untouched proposal then follows them again.
+-- Returns true when the bids moved while held. An untouched proposal then follows them again; an edited one is
+-- kept and marked `stale` (D-98.15).
 function MD.Release()
 	local s = MD.state
 	if not (s and s.held) then return false end
 	local changed = s.changed
 	s.held, s.changed, s.seen = false, false, nil
-	if changed and not s.edited then
-		s.sig = signature(s.ranked)
-		propose(s)
+	if changed then
+		if s.edited then
+			s.stale = true
+		else
+			s.sig = signature(s.ranked)
+			propose(s)
+		end
 	end
 	return changed and true or false
 end

@@ -981,7 +981,7 @@ function UI.OpenConfirm(loot, boss, zone)
 	f.cdkpPlus1, f.cdkpTrack = RR.IsPlusOne(core.DB.modes), RR.TrackOS(core.DB.modes)        -- AD-84: latched on open
 	f.cdkpSetPrice = not RR.IsNonDKP(core.DB.modes) and (mode == "Static Item Values" or mode == "Roll Based Bidding"
 		or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")) and true or false
-	f.cdkpRefused, f.cdkpWinners, f.cdkpTicks = nil, nil, {}
+	f.cdkpRefused, f.cdkpWinners, f.cdkpTicks, f.cdkpN = nil, nil, {}, s.n
 
 	local _, _, icon = CommDKP:ParseItemLink(loot)
 	f.lootIcon:SetTexture(icon)
@@ -998,12 +998,13 @@ function UI.OpenConfirm(loot, boss, zone)
 	return f
 end
 
--- Repaints an open Confirm; closes it when its auction is gone (AD-98 §6.5: gen change).
+-- Repaints an open Confirm; closes it when its auction is gone (AD-98 §6.5: gen change) or the copy count changed
+-- (D-98.14).
 local function SyncConfirm(typing)
 	local f = UI.confirm
 	if not (f and f:IsShown()) then return end
 	local s = MD() and MD().state
-	if not s or s.gen ~= f.cdkpGen or s.n < 2 then
+	if not s or s.gen ~= f.cdkpGen or s.n ~= f.cdkpN then
 		f:Hide()
 		return
 	end

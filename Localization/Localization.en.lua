@@ -2119,7 +2119,6 @@ core.L = {
   MULTI_TIE_CHIP = "TIE",
   MULTI_COPIES = "Copies",
   MULTI_COPIES_TT = "%d found in this loot. You can change this until bidding starts.",
-  MULTI_COPIES_TT_LC = "%d found in this loot. You can change this until you award.",
   MULTI_ALL_FILLED = "All %d copies have winners. Remove one first.",
 
   -- Bidding window footer and button

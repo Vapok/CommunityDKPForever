@@ -432,7 +432,7 @@ end
 
 local function EditSignature(f)
 	local parts = {}
-	for i, it in ipairs(f.items) do parts[i] = it.reason .. ":" .. tostring(CopyWinner(it)) end
+	for i, it in ipairs(f.items) do parts[i] = tostring(it.reason) .. ":" .. tostring(CopyWinner(it)) end
 	return concat(parts, ",")
 end
 
@@ -520,7 +520,7 @@ function PaintMulti()
 		DD:UIDropDownMenu_SetText(row.Recipient, W.SafeText(it.recipient or ""))
 		DD:UIDropDownMenu_SetText(row.Reason, ReasonLabel(it.reason))
 		row:Show()
-		if not CopyWinner(it) then ready = false end
+		if not (it.reason and CopyWinner(it)) then ready = false end
 	end
 	for i = #f.items + 1, #f.rows do f.rows[i]:Hide() end
 
@@ -574,7 +574,7 @@ local function CommitMulti()
 	local copies = {}                                             -- the award as clicked (AD-40 §7.3)
 	for i, it in ipairs(f.items) do
 		local winner = CopyWinner(it)
-		if not winner then return end
+		if not (it.reason and winner) then return end
 		copies[i] = { player = winner, price = 0, lcr = it.reason }
 	end
 	local cid = s.cid
@@ -639,9 +639,9 @@ local function ShowMulti()
 	local me = CommDKP:GetPlayerName()
 	for i, name in ipairs(s.picks) do
 		local row = s.rows[name]
-		-- a pick who now passes has no response reason: the owner sees BiS and can change it
+		-- D-98.16: a pick who now passes has no reason; Award stays disabled until the owner sets one
 		f.items[i] = { name = name, class = row and row.cl, recipient = me,
-			reason = row and LC.RESPONSES[row.r].lcr or "BiS" }
+			reason = row and LC.RESPONSES[row.r].lcr }
 	end
 	local args = core.DB.bossargs
 	f.boss = (CommDKP.GetLootSourceName and CommDKP:GetLootSourceName()) or args.LastKilledBoss

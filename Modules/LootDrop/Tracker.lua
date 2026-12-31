@@ -275,16 +275,24 @@ function Tracker.DEBase(sec, itemKey)
 end
 
 -- AD-54 A-2: mirror CommDKP.BidAck onto the matching open ACTIVE row of the same context (itemKey + context key).
+-- AD-97 §6: row.ack is the accepted bid; row.fb is the last click's feedback, only while it is what View() shows.
 function Tracker.SyncAck()
 	local s = LD.session
 	if not s then return end
 	local BA = CommDKP.BidAck
 	local ack = BA and BA.Get and BA:Get() or nil
-	local match = ack and function(sec)
-		local k = CtxKey((CtxResolve(sec)))
-		return k == ack.cid or (k == "~" and ack.cid == "g")
+	local auction = BA and BA.auction
+	local fb
+	if auction and BA.View and BA:View() == BA.op then fb = BA.op end
+	local function Match(cid)
+		return function(sec)
+			local k = CtxKey((CtxResolve(sec)))
+			return k == cid or (k == "~" and cid == "g")
+		end
 	end
-	if Model.SetAck(s, ack, match) then RefreshWindow() end
+	local changed = Model.SetAck(s, ack, ack and Match(ack.cid))
+	if Model.SetFeedback(s, fb, fb and auction.itemKey, fb and Match(auction.cid)) then changed = true end
+	if changed then RefreshWindow() end
 end
 
 function Tracker.OnBidStart(title)

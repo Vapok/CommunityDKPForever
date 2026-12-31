@@ -1,7 +1,8 @@
 -- MultiDropUI.lua: the multi-copy "xN" surfaces (CDKP-098, AD-98 §2, §6.3; UX §098.1, §098.3).
--- The xN chip and the Winners panel docked beside the Bidding window. Everything shown is read from
+-- The xN chip, the Winners panel docked beside the Bidding window and the multi-winner Confirm window
+-- (AD-98 §6.5, UX §098.4). Everything shown is read from
 -- CommDKP.MultiDrop.state and every edit goes back through it; there is no second copy (AC-98.5). No sends and no
--- saved data. Load order: after Modules/Award.lua. Callers run UI.Refresh() after anything that changes the state.
+-- saved data (awarding is CommDKP:AwardItems, behind GateCommit). Load order: after Modules/Award.lua. Callers run UI.Refresh() after anything that changes the state.
 local _, core = ...
 local CommDKP = core.CommDKP
 local L = core.L
@@ -92,6 +93,7 @@ function UI.Options(minBid, maxBid, cost)
 	local m = core.DB.modes
 	local o = MD().Options(m, minBid, cost)
 	o.maxBid = num(maxBid)
+	if CommDKP.RollRules.IsPlusOne(m) then o.msos = true end  -- AD-84: MS/OS is forced on in `MS > OS +1`
 	if not (o.style ~= "min" and m.costvalue == "Percent") then
 		o.balance = function(player)
 			local row = DKPRow(player)
@@ -483,9 +485,472 @@ local function Paint(panel, s, typing)
 	panel:SetHeight(3 + W.CARD_HDR + y + 4 + footH + 3)
 end
 
+------------------------------------------------
+-- 098.4 Multi-winner Confirm (AD-98 §6.5)
+------------------------------------------------
+local CF = { W = 460, CARD = 444, ROW_H = 28, ROWS_Y = 66, COL_W = 132,
+	name = 28, nameW = 146, spec = 180, count = 252, price = 62 }
+local RED = { 0xE8 / 255, 0x57 / 255, 0x4A / 255, 1 }
+local CROSS = "Interface\\RaidFrame\\ReadyCheck-NotReady"
+
+-- Filled slots in rank order: { k = slot index, slot }.
+local function Filled(s)
+	local out = {}
+	for k = 1, s.n do
+		if s.slots[k] then out[#out + 1] = { k = k, slot = s.slots[k] } end
+	end
+	return out
+end
+
+-- Everything an edit can change. A refusal stays on screen only while this is unchanged.
+local function Signature(s)
+	local parts = {}
+	for k = 1, s.n do
+		local x = s.slots[k]
+		parts[k] = x and (x.player .. "\1" .. tostring(x.price) .. "\1" .. tostring(x.spec) .. "\1" .. tostring(x.counted)) or "-"
+	end
+	return table.concat(parts, "\2")
+end
+
+local function Winners(s)
+	local parts = {}
+	for k = 1, s.n do parts[k] = s.slots[k] and s.slots[k].player or "-" end
+	return table.concat(parts, "\2")
+end
+
+local function PriceTotal(s, list)
+	local total = 0
+	for _, it in ipairs(list) do total = total + num(it.slot.price) end
+	local sum = tostring(total)
+	if s.opts.style ~= "min" and core.DB.modes.costvalue == "Percent" then sum = sum .. "%" end
+	return sum
+end
+
+local function ConfirmRow(f, i)
+	local body = f.AwardCard.Body
+	local row = CreateFrame("Frame", nil, body)
+	row:SetSize(CF.CARD - 6, CF.ROW_H)
+	row:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -(CF.ROWS_Y + (i - 1) * CF.ROW_H))
+
+	row.Rank = W.CreateText(row, "label", nil, "LEFT", "gold")
+	row.Rank:SetPoint("LEFT", row, "LEFT", W.PAD, 0)
+	row.Name = W.CreateText(row, "body", nil, "LEFT")
+	row.Name:SetPoint("LEFT", row, "LEFT", CF.name, 0)
+	row.Name:SetWidth(CF.nameW)
+	if row.Name.SetWordWrap then row.Name:SetWordWrap(false) end
+
+	row.Spec = W.CreateSpecSelector(row, nil, function(spec)
+		MD().SetSpec(row.slot, spec)
+		UI.Refresh()
+	end)
+	row.Spec:SetPoint("LEFT", row, "LEFT", CF.spec, 0)
+
+	row.Count = W.CreateCheckbox(row, nil, "", function(self)
+		MD().SetCounted(row.slot, self:GetChecked())
+		UI.Refresh()
+	end)
+	row.Count:SetPoint("LEFT", row, "LEFT", CF.count, 0)
+	row.Step = W.CreateText(row, "body", nil, "LEFT")
+	row.Step:SetPoint("LEFT", row, "LEFT", CF.count + 22, 0)
+
+	row.Price = CreateFrame("EditBox", nil, row, "BackdropTemplate")
+	row.Price:SetPoint("RIGHT", row, "RIGHT", -W.PAD, 0)
+	row.Price:SetSize(CF.price, W.H)
+	row.Price:SetAutoFocus(false)
+	row.Price:SetMaxLetters(8)
+	row.Price:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	row.Price:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+	row.Price:SetScript("OnTextChanged", function(self, userInput)
+		if not userInput then return end
+		MD().SetPrice(row.slot, self:GetText())
+		UI.Refresh(self)
+	end)
+	W.StyleEditBox(row.Price, { align = "RIGHT" })
+	return row
+end
+
+-- One "Give %s %d copies anyway" tick per duplicate winner; the gate opens when all are ticked.
+local function DupCheck(f, i)
+	local cb = W.CreateCheckbox(f.AwardCard.Body, nil, "", function(self)
+		local s = MD().state
+		if not s then return end
+		f.cdkpTicks[self.player] = self:GetChecked() and true or nil
+		local all = true
+		for _, d in ipairs(MD().Duplicates(s)) do
+			if not f.cdkpTicks[d.player] then all = false end
+		end
+		s.anyway, f.cdkpRefused = all, nil
+		UI.Refresh()
+	end)
+	f.DupChecks[i] = cb
+	return cb
+end
+
+local function PaintConfirm(f, typing)
+	local s = MD().state
+	local list = Filled(s)
+	local plus1, dkp = f.cdkpPlus1, s.opts.dkp ~= false
+	local msos = (s.opts.msos or plus1) and true or false
+
+	-- AD-98 §6.3: `anyway` (and with it the ticks) is cleared whenever the winners change
+	local who = Winners(s)
+	if who ~= f.cdkpWinners then f.cdkpWinners, f.cdkpTicks = who, {} end
+
+	f.AwardCard:SetNote(L["MULTI_CONFIRM_COPIES"]:format(s.n))
+	f.Chip:SetCount(s.n)
+	f.SpecHeader:SetShown(msos)
+	f.CountHeader:SetShown(plus1)
+	f.PriceHeader:SetShown(dkp)
+
+	for i, it in ipairs(list) do
+		local row = f.rows[i]
+		if not row then
+			row = ConfirmRow(f, i)
+			f.rows[i] = row
+		end
+		local slot = it.slot
+		row.slot = it.k
+		row:Show()
+		row.Rank:SetText(tostring(it.k))
+		row.Name:SetText(ClassName(slot.player))
+		row.Spec:SetShown(msos)
+		row.Spec:SetSpec(slot.spec or "MS")
+		row.Count:SetShown(plus1)
+		row.Step:SetShown(plus1)
+		if plus1 then
+			local free = tier(slot.spec) == "OS" and not f.cdkpTrack     -- O-81.4: no OS counter exists
+			row.Count:SetChecked(UI.Counted(slot))
+			if free then row.Count:Disable() else row.Count:Enable() end
+			row.Step:SetText(L["MULTI_PLUS1_STEP"]:format(UI.PlusOneStep(s, it.k)))
+		end
+		row.Price:SetShown(dkp)
+		if dkp and row.Price ~= typing then row.Price:SetText(tostring(num(slot.price))) end
+	end
+	for i = #list + 1, #f.rows do f.rows[i]:Hide() end
+	local y = CF.ROWS_Y + #list * CF.ROW_H + 4
+	local function place(region, height)
+		region:ClearAllPoints()
+		region:SetPoint("TOPLEFT", f.AwardCard.Body, "TOPLEFT", W.PAD, -y)
+		y = y + height
+	end
+
+	local short = s.n - #list
+	f.ShortNote:SetShown(short > 0)
+	if short > 0 then
+		f.ShortNote:SetText(L[short == 1 and "MULTI_UNAWARDED_NOTE_1" or "MULTI_UNAWARDED_NOTE_N"]:format(short))
+		place(f.ShortNote, 18)
+	end
+
+	local dups = s.opts.dup and {} or MD().Duplicates(s)
+	f.DupNote:SetShown(#dups > 0)
+	if #dups > 0 then place(f.DupNote, 18) end
+	local gated = false
+	for i, d in ipairs(dups) do
+		local cb = f.DupChecks[i] or DupCheck(f, i)
+		local ticked = (s.anyway or f.cdkpTicks[d.player]) and true or false
+		cb.player = d.player
+		if ticked then f.cdkpTicks[d.player] = true else gated = true end
+		cb.Text:SetText(L["MULTI_DUP_ANYWAY"]:format(W.StripEscapes(d.player), d.count))
+		cb:SetChecked(ticked)
+		place(cb, 22)
+		cb:Show()
+	end
+	for i = #dups + 1, #f.DupChecks do f.DupChecks[i]:Hide() end
+
+	local cardH = 3 + W.CARD_HDR + y + 4 + 3
+	f.AwardCard:SetHeight(cardH)
+
+	-- under the cards: refusal strip, total, buttons
+	local below = cardH + 8 + f.DetailsCard:GetHeight() + 8
+	local refused = f.cdkpRefused
+	if refused and refused.sig ~= Signature(s) then refused, f.cdkpRefused = nil, nil end
+	f.Refused:SetShown(refused ~= nil)
+	if refused then
+		f.Refused.Text:SetText(L["MULTI_REFUSED"]:format(refused.text))
+		f.Refused:ClearAllPoints()
+		f.Refused:SetPoint("TOPLEFT", f.Content, "TOPLEFT", 0, -below)
+		below = below + f.Refused:GetHeight() + 6
+	end
+
+	local setPrice = f.cdkpSetPrice
+	local n, key = #list, "MULTI_CONFIRM_TOTAL"
+	if n < s.n then key = key .. "_SHORT" end
+	if not dkp then key = key .. "_NODKP" end
+	if n < s.n then
+		f.Total:SetText(L[key]:format(n, s.n, PriceTotal(s, list)))
+	else
+		f.Total:SetText(L[key]:format(n, PriceTotal(s, list)))
+	end
+	-- with Set Price the three buttons fill the row, so the total takes its own line
+	f.Total:ClearAllPoints()
+	f.Total:SetPoint("TOPLEFT", f.Content, "TOPLEFT", W.PAD, -(below + (setPrice and 0 or 5)))
+	if setPrice then below = below + 20 end
+
+	f.yesButton:ClearAllPoints()
+	if setPrice then
+		f.yesButton:SetPoint("BOTTOMLEFT", f.Content, "BOTTOMLEFT", 0, 0)
+	else
+		f.yesButton:SetPoint("BOTTOMRIGHT", f.noButton, "BOTTOMLEFT", -8, 0)
+	end
+	f.yesButton:SetEnabled(n > 0 and not gated)
+	f.setPriceButton:SetShown(setPrice)
+	local equalPrices = n > 0
+	for _, it in ipairs(list) do
+		if num(it.slot.price) ~= num(list[1].slot.price) then equalPrices = false end
+	end
+	f.setPriceButton:SetEnabled(equalPrices)
+
+	local h = 34 + below + W.H + (f.cdkpGrowH or 0)             -- 26 above and 8 below Content
+	if f:GetHeight() ~= h then
+		local left, top = f:GetLeft(), f:GetTop()
+		if left and top then f:ClearAllPoints(); f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top) end
+		f:SetHeight(h)
+	end
+end
+
+-- The award as clicked (AD-40 §7.3): later edits never change a commit that is waiting at the gate.
+local function Snapshot(f, s)
+	local msos = s.opts.msos or f.cdkpPlus1
+	local copies = {}
+	for _, it in ipairs(Filled(s)) do
+		local slot = it.slot
+		local c = { player = slot.player, price = slot.price, spec = msos and (slot.spec or "MS") or nil }
+		if f.cdkpPlus1 then c.p1c, c.price = UI.Counted(slot) and 1 or 0, 0 end
+		copies[#copies + 1] = c
+	end
+	return { gen = s.gen, loot = f.cdkpLoot, boss = f.cdkpBoss, zone = f.cdkpZone,
+		ctx = s.ctx or core.AuctionCtx, copies = copies }
+end
+
+local function OnConfirm(f)
+	PlaySound(851)
+	local s = MD().state
+	if not s or s.gen ~= f.cdkpGen then f:Hide(); return end
+	if not s.opts.dup and not s.anyway and #MD().Duplicates(s) > 0 then return end
+	local batch = Snapshot(f, s)
+	if #batch.copies == 0 then return end
+	f.cdkpRefused = nil
+	PaintConfirm(f)
+	CommDKP:GateCommit{
+		action = "loot.award",
+		owner = f,
+		describe = ("award %d copies of %s"):format(#batch.copies, tostring(batch.loot)),
+		commit = function()
+			local ok, _, text = CommDKP:AwardItems(batch)
+			if ok then
+				f:Hide()
+			elseif MD().state then
+				f.cdkpRefused = { text = text, sig = Signature(MD().state) }
+			end
+			UI.Refresh()
+		end,
+	}
+end
+
+local function CreateConfirm()
+	local f, content = CommDKP:CreateForeverWindow("CommDKP_AwardWindowMulti", CF.W, 300, L["MULTI_CONFIRM_TITLE"],
+		{ style = "plaque" })
+	f:SetPoint("TOP", UIParent, "TOP", 0, -200)
+	f:HookScript("OnHide", function(self)                     -- AD-40 §9A C15
+		if not self:IsShown() then CommDKP:CancelGate(self) end
+	end)
+	if f.CloseButton then f.CloseButton:HookScript("OnClick", function() PlaySound(851) end) end
+
+	local award = W.CreateCard(content, L["CARDAWARD"], CF.CARD, 140)
+	award:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+	local details = W.CreateCard(content, L["CARDDETAILS"], CF.CARD, 84)
+	details:SetPoint("TOPLEFT", award, "BOTTOMLEFT", 0, -8)
+	f.AwardCard, f.DetailsCard = award, details
+	local a, d = award.Body, details.Body
+
+	f.lootIcon = a:CreateTexture(nil, "OVERLAY")
+	f.lootIcon:SetPoint("TOPLEFT", a, "TOPLEFT", W.PAD, -8)
+	f.lootIcon:SetSize(32, 32)
+	f.Chip = UI.CreateChip(a)
+	f.Chip:SetPoint("LEFT", f.lootIcon, "RIGHT", 8, 0)
+	f.loot = W.CreateText(a, "title", nil, "LEFT")
+	f.loot:SetPoint("LEFT", f.Chip, "RIGHT", 6, 0)
+	f.loot:SetPoint("RIGHT", a, "RIGHT", -W.PAD, 0)
+	if f.loot.SetWordWrap then f.loot:SetWordWrap(false) end
+
+	local function column(text, x)
+		local fs = W.CreateText(a, "label", text, "LEFT")
+		fs:SetPoint("TOPLEFT", a, "TOPLEFT", x, -48)
+		return fs
+	end
+	f.PlayerHeader = column(L["PLAYER"], CF.name)
+	f.SpecHeader = column(L["SPEC"], CF.spec)
+	f.CountHeader = column("+1", CF.count)
+	f.PriceHeader = column(L["DKPPRICE"], CF.CARD - 6 - W.PAD - CF.price)
+
+	f.rows, f.DupChecks = {}, {}
+	f.ShortNote = W.CreateText(a, "caption", nil, "LEFT", "textMuted")
+	f.DupNote = W.CreateText(a, "caption", L["MULTI_DUP_OFF_NOTE"], "LEFT", "warning")
+
+	local function selector(key, name, i)
+		local x = W.PAD + (i - 1) * (CF.COL_W + 8)
+		local header = W.CreateText(d, "label", L[key], "LEFT")
+		header:SetPoint("TOPLEFT", d, "TOPLEFT", x, -8)
+		local dd = DD:Create_UIDropDownMenu(name, d)
+		dd:SetPoint("TOPLEFT", d, "TOPLEFT", x, -22)
+		DD:UIDropDownMenu_SetWidth(dd, CF.COL_W)
+		DD:UIDropDownMenu_JustifyText(dd, "LEFT")
+		return dd
+	end
+	f.team = selector("TEAM", "CommDKPAwardMultiTeamDropDown", 1)
+	f.bossDropDown = selector("BOSS", "CommDKPAwardMultiBossDropDown", 2)
+	f.zoneDropDown = selector("ZONE", "CommDKPAwardMultiZoneDropDown", 3)
+
+	local strip = CreateFrame("Frame", nil, content)
+	strip:SetSize(CF.CARD, 34)
+	strip.cdkpNoTint = true
+	strip.Fill = strip:CreateTexture(nil, "BACKGROUND")
+	strip.Fill:SetAllPoints()
+	strip.Fill:SetColorTexture(RED[1], RED[2], RED[3], 0.10)
+	strip.Edges = CommDKP:CreatePixelBorder(strip, { RED[1], RED[2], RED[3], 0.55 })
+	strip.Glyph = strip:CreateTexture(nil, "ARTWORK")
+	strip.Glyph:SetSize(14, 14)
+	strip.Glyph:SetPoint("LEFT", strip, "LEFT", 8, 0)
+	strip.Glyph:SetTexture(CROSS)
+	strip.Text = W.CreateText(strip, "caption", nil, "LEFT")
+	strip.Text:SetPoint("LEFT", strip, "LEFT", 28, 0)
+	strip.Text:SetPoint("RIGHT", strip, "RIGHT", -8, 0)
+	strip.Text:SetTextColor(unpack(RED))
+	if strip.Text.SetWordWrap then strip.Text:SetWordWrap(true) end
+	if strip.Text.SetMaxLines then strip.Text:SetMaxLines(2) end
+	strip:Hide()
+	f.Refused = strip
+
+	f.Total = W.CreateText(content, "body", nil, "LEFT")
+
+	local function button(text, point, x)
+		local b = CommDKP:CreateButton(point, content, point, x, 0, text)
+		b:SetSize(110, W.H)
+		return b
+	end
+	f.yesButton = button(L["CONFIRM"], "BOTTOMLEFT", 0)
+	W.StyleButton(f.yesButton, "primary")
+	f.setPriceButton = button("Set Price", "BOTTOMLEFT", 118)
+	f.noButton = button(L["CANCEL"], "BOTTOMRIGHT", 0)
+
+	f.yesButton:SetScript("OnClick", function() OnConfirm(f) end)
+	f.noButton:SetScript("OnClick", function() PlaySound(851); f:Hide() end)   -- every edit stays in MD.state
+	f.setPriceButton:SetScript("OnClick", function()
+		local s = MD().state
+		local first = s and Filled(s)[1]
+		if first then CommDKP:SetAwardItemPrice(num(first.slot.price), f.cdkpLoot) end
+		PlaySound(851)
+		f:Hide()
+	end)
+
+	-- AD-42 §6.4: the team-mismatch band of the single-award window
+	f.MismatchBand = W.CreateMismatchBand(f)
+	f.MismatchBand:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -26)
+	f.MismatchBand:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -26)
+	f.MismatchBand.onToggle = function(shown) W.GrowWindow(f, "band", shown and 26 or 0, 0) end
+	W.BindWindowTeam(f, function(self) return self.cdkpCtx end,
+		{ onPaint = function(self, ctx) self.MismatchBand:Update(ctx) end })
+	return f
+end
+
+-- Team / Boss / Zone selectors, filled per open.
+local function FillDetails(f)
+	local function SetBossText() DD:UIDropDownMenu_SetText(f.bossDropDown, f.cdkpBoss or "") end
+	local function SetZoneText() DD:UIDropDownMenu_SetText(f.zoneDropDown, f.cdkpZone or "") end
+	SetBossText(); SetZoneText()
+
+	DD:UIDropDownMenu_Initialize(f.team, function()
+		local info = DD:UIDropDownMenu_CreateInfo()
+		local teams = CommDKP:GetGuildTeamList()
+		for i = 1, #teams do
+			info.disabled, info.isNotRadio = true, true
+			info.text, info.arg1, info.arg2 = teams[i][2], teams[i][2], teams[i][1]
+			info.checked = teams[i][1] == tonumber(CommDKP:GetCurrentTeamIndex())
+			DD:UIDropDownMenu_AddButton(info)
+		end
+	end)
+	DD:UIDropDownMenu_SetText(f.team, CommDKP:GetCurrentTeamName())
+
+	DD:UIDropDownMenu_Initialize(f.bossDropDown, function(dd, level, menuList)
+		CommDKP:PopulateBossDropdown(dd, level, menuList, f.cdkpBoss, f.cdkpZone)
+	end)
+	DD:UIDropDownMenu_Initialize(f.zoneDropDown, function(dd)
+		local info = DD:UIDropDownMenu_CreateInfo()
+		info.func, info.isNotRadio = dd.SetValue, true
+		local extra = { f.cdkpZone, core.CurrentRaidZone }
+		for _, z in pairs(core.RecentZones or {}) do extra[#extra + 1] = z end
+		for _, z in ipairs(CommDKP:GetAwardZoneNames(extra)) do
+			info.text, info.arg1, info.checked = z, z, z == f.cdkpZone
+			DD:UIDropDownMenu_AddButton(info)
+		end
+	end)
+
+	-- AD-11.4: SetValue never uses self (buttons call it with the button as self)
+	function f.bossDropDown:SetValue(boss, zone)
+		f.cdkpBoss = boss
+		if zone and zone ~= f.cdkpZone then f.cdkpZone = zone; SetZoneText() end
+		SetBossText(); DD:CloseDropDownMenus()
+	end
+	function f.zoneDropDown:SetValue(zone)
+		f.cdkpZone = zone
+		local names, seen = CommDKP:GetZoneBossNames(zone)
+		if #names > 0 and not (f.cdkpBoss and seen[f.cdkpBoss]) then f.cdkpBoss = names[1]; SetBossText() end
+		SetZoneText(); DD:CloseDropDownMenus()
+	end
+end
+
+-- Opens (or re-fills) the Confirm window for the current proposal. Returns the window, or nil when refused.
+function UI.OpenConfirm(loot, boss, zone)
+	local s = MD().state
+	if not s or s.n < 2 then return nil end
+	if not CommDKP:GuildCommitAllowed() then
+		CommDKP:Print((L.GUILDLEFTREFUSED or "You are no longer in a guild. Guild DKP was not changed: %s."):format("award " .. tostring(loot)))
+		return nil
+	end
+	local RR = CommDKP.RollRules
+	if RR.IsLootCouncil(core.DB.modes) then
+		CommDKP:Print(CommDKP:NonDKPBlockedText())
+		return nil
+	end
+	local f = UI.confirm
+	if f then CommDKP:CancelGate(f) else f = CreateConfirm(); UI.confirm = f end
+
+	local mode = core.DB.modes.mode
+	f.cdkpGen, f.cdkpLoot, f.cdkpBoss, f.cdkpZone = s.gen, loot, boss, zone
+	f.cdkpPlus1, f.cdkpTrack = RR.IsPlusOne(core.DB.modes), RR.TrackOS(core.DB.modes)        -- AD-84: latched on open
+	f.cdkpSetPrice = not RR.IsNonDKP(core.DB.modes) and (mode == "Static Item Values" or mode == "Roll Based Bidding"
+		or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")) and true or false
+	f.cdkpRefused, f.cdkpWinners, f.cdkpTicks = nil, nil, {}
+
+	local _, _, icon = CommDKP:ParseItemLink(loot)
+	f.lootIcon:SetTexture(icon)
+	f.loot:SetText(loot)
+	FillDetails(f)
+
+	PlaySound(850)
+	f.cdkpCtx = CommDKP.PRM:GetActiveContext()
+	f:Show()
+	W.RepaintWindowTeam(f)
+	PaintConfirm(f)
+	return f
+end
+
+-- Repaints an open Confirm; closes it when its auction is gone (AD-98 §6.5: gen change).
+local function SyncConfirm(typing)
+	local f = UI.confirm
+	if not (f and f:IsShown()) then return end
+	local s = MD() and MD().state
+	if not s or s.gen ~= f.cdkpGen then
+		f:Hide()
+		return
+	end
+	PaintConfirm(f, typing)
+end
+
 -- Shows, repaints and docks the panel while the auction has 2 or more copies; hides it otherwise. Cheap and safe to
 -- call at any time. `typing` is the price box that caused the call.
 function UI.Refresh(typing)
+	SyncConfirm(typing)
 	local bw, md = core.BiddingWindow, MD()
 	local s = md and md.state
 	if not (bw and s and s.n > 1) then

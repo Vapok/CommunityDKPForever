@@ -34,6 +34,9 @@ local function SetItemPrice(cost, loot)
 
 end
 
+-- CDKP-098: Set Price of the multi-winner Confirm (MultiDropUI).
+function CommDKP:SetAwardItemPrice(cost, loot) SetItemPrice(cost, loot) end
+
 -- The one Guild chat send of both award paths. Callers refuse team awards first (D-38.15).
 local function GuildAward(line)
 	CommDKP:SendGuildChat(line, CommDKP.PRM.GM_CTX)

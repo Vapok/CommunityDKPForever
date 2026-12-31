@@ -2162,6 +2162,7 @@ core.L = {
 
   -- Award confirmation
   MULTI_CONFIRM_TITLE = "Confirm Award",
+  MULTI_CONFIRM_COPIES = "%d copies",
   MULTI_CONFIRM_TOTAL = "%d copies - %s DKP total",
   MULTI_CONFIRM_TOTAL_SHORT = "%d of %d copies - %s DKP total",
   MULTI_CONFIRM_TOTAL_NODKP = "%d copies - no DKP",

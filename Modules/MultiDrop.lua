@@ -365,7 +365,8 @@ function MD.SetPlayer(k, player)
 		return true
 	end
 	local e = entryFor(s.ranked, player)
-	s.slots[k] = { player = e and e.player or player, spec = e and e.spec or nil }
+	-- 98H ruling: with MS/OS on, a pick without a bid spec is MS from the start
+	s.slots[k] = { player = e and e.player or player, spec = e and e.spec or (s.opts.msos and "MS" or nil) }
 	local won, ordered = winners(s)
 	s.slots[k].price = slotPrice(s, e, won, ordered)
 	return true

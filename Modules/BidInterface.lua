@@ -107,38 +107,89 @@ local function Mix(a, b, t)
   return a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t, 1
 end
 
--- AD-54 U-49.1: paints only from BidAck:Get() (re-validated on every show, D-54.9).
+-- AD-97 §5.3: the strip moves between its accepted (shipped) look and the feedback looks.
+local TEX_CHECK = "Interface\\Buttons\\UI-CheckBox-Check"
+
+local function PaintStripLayout(strip, accepted, height)
+  strip:SetHeight(height)
+  strip.Lead:ClearAllPoints()
+  strip.Lead:SetPoint("LEFT", strip.Check, "RIGHT", 6, 0)
+  if accepted then
+    strip.Amount:Show()
+  else
+    strip.Lead:SetPoint("RIGHT", strip, "TOPRIGHT", -8, -11)   -- same centre line as the glyph
+    strip.Amount:Hide()
+    if strip.Suffix then strip.Suffix:SetText(""); strip.Suffix:Hide() end
+  end
+end
+
+local function PaintStripGlyph(strip, glyph, color)
+  local dots = glyph == "dots"
+  for _, dot in ipairs(strip.Dots) do
+    if dots then dot:SetColorTexture(color[1], color[2], color[3], 1); dot:Show() else dot:Hide() end
+  end
+  if dots or not glyph then strip.Check:Hide(); return end
+  strip.Check:SetTexture(glyph)
+  strip.Check:SetDesaturated(glyph ~= TEX_CHECK)
+  strip.Check:SetVertexColor(color[1], color[2], color[3], 1)
+  strip.Check:Show()
+end
+
+-- AD-54 U-49.1 / AD-97: paints only from BidAck:View() (re-validated on every show, D-54.9).
 local function PaintBidAck(f)
   local strip = f and f.BidAckStrip
   if not strip then return end
   local BA = CommDKP.BidAck
-  local ack = BA and BA:Get() or nil
-  if not ack then
+  local view = BA and BA:View() or nil
+  local phase = view and view.phase
+  local pending = phase == "send" or phase == "withdraw"
+  if f.SubmitBid then f.SubmitBid:SetEnabled(not pending) end
+  if f.CancelBid then f.CancelBid:SetEnabled(not pending) end
+  if not view or phase == "passed" then
     strip:Hide(); SetAckGrow(f, 0)
     if RefreshSpecRow then RefreshSpecRow(f) end
     return
   end
-  local lead, value, suffix = BA.Text(ack)
+  local d = BA.Describe(view)
+  local accepted = phase == "accepted"
   local prm = W.InPRMWindow(f)
   local accent = prm and { CommDKP.Theme:Color("prmHi") } or RGBA(core.Palette and core.Palette.gold, { 1, 0.82, 0 })
   local card = prm and { CommDKP.Theme:Color("prmBgCard") } or RGBA(core.Palette and core.Palette.bg1, { 0.13, 0.10, 0.08 })
-  strip.Fill:SetColorTexture(Mix(card, BA.GREEN, 0.14))
-  strip.Lead:SetText(W.SafeText(lead)); strip.Lead:SetTextColor(unpack(BA.GREEN))
-  strip.Amount:SetText(W.SafeText(value)); strip.Amount:SetTextColor(accent[1], accent[2], accent[3], 1)
-  -- AD-73 §10.1.7: tier suffix right of the amount (accent for MS, #C9D2DF for OS; empty = hidden).
-  strip.Amount:ClearAllPoints()
-  strip.Amount:SetPoint("LEFT", strip.Lead, "RIGHT", 4, 0)
-  if suffix and suffix ~= "" and strip.Suffix then
-    strip.Suffix:SetText(W.SafeText(suffix))
-    if ack.spec == "OS" then strip.Suffix:SetTextColor(OS_BRIGHT[1], OS_BRIGHT[2], OS_BRIGHT[3], 1)
-    else strip.Suffix:SetTextColor(accent[1], accent[2], accent[3], 1) end
-    strip.Suffix:Show()
+  local color = d.color
+  local height = d.line2 and 36 or 22
+  strip.Fill:SetColorTexture(Mix(card, color, accepted and 0.14 or 0.13))
+  strip.Rail:SetColorTexture(color[1], color[2], color[3], 1)
+  CommDKP:SetPixelBorderColor(strip.Edges, { color[1], color[2], color[3], 0.55 })
+  PaintStripLayout(strip, accepted, height)
+  PaintStripGlyph(strip, d.glyph, color)
+  if d.line2 then
+    strip.Detail:SetText(W.SafeText(d.line2)); strip.Detail:Show()
   else
-    strip.Amount:SetPoint("RIGHT", strip, "RIGHT", -8, 0)   -- shipped (alpha.5) anchors
-    if strip.Suffix then strip.Suffix:SetText(""); strip.Suffix:Hide() end
+    strip.Detail:SetText(""); strip.Detail:Hide()
+  end
+  if accepted then
+    local ack = view.ack
+    local lead, value, suffix = BA.Text(ack)
+    strip.Lead:SetText(W.SafeText(lead)); strip.Lead:SetTextColor(unpack(BA.GREEN))
+    strip.Amount:SetText(W.SafeText(value)); strip.Amount:SetTextColor(accent[1], accent[2], accent[3], 1)
+    -- AD-73 §10.1.7: tier suffix right of the amount (accent for MS, #C9D2DF for OS; empty = hidden).
+    strip.Amount:ClearAllPoints()
+    strip.Amount:SetPoint("LEFT", strip.Lead, "RIGHT", 4, 0)
+    if suffix and suffix ~= "" and strip.Suffix then
+      strip.Suffix:SetText(W.SafeText(suffix))
+      if ack.spec == "OS" then strip.Suffix:SetTextColor(OS_BRIGHT[1], OS_BRIGHT[2], OS_BRIGHT[3], 1)
+      else strip.Suffix:SetTextColor(accent[1], accent[2], accent[3], 1) end
+      strip.Suffix:Show()
+    else
+      strip.Amount:SetPoint("RIGHT", strip, "RIGHT", -8, 0)   -- shipped (alpha.5) anchors
+      if strip.Suffix then strip.Suffix:SetText(""); strip.Suffix:Hide() end
+    end
+  else
+    local tc = d.line1Color or color
+    strip.Lead:SetText(W.SafeText(d.line1)); strip.Lead:SetTextColor(tc[1], tc[2], tc[3], 1)
   end
   strip:Show()
-  SetAckGrow(f, ACK_GROW)
+  SetAckGrow(f, height + 6)   -- 28 / 42
   if RefreshSpecRow then RefreshSpecRow(f) end
 end
 
@@ -268,12 +319,25 @@ local function SendBidder(msg)
   return CommDKP.Sync:SendData("CommDKPBidder", msg)
 end
 
+-- AD-97 §5.2: a locked click also says so in the strip, naming the clicked button.
+local function ClickLocked(button)
+  if not BiddingLocked() then return false end
+  if CommDKP.BidAck then CommDKP.BidAck:Locked(button and button:GetText() or "") end
+  return true
+end
+
+-- AD-97: `false` (exactly) means the send was refused locally (Guest Pass, Loot Master unreachable).
+local function SendTracked(msg)
+  if SendBidder(msg) == false and CommDKP.BidAck then CommDKP.BidAck:Unsent(L["GUEST_NOT_SENT"]) end
+end
+
 -- AD-13.5: single send path shared by BidInterface_Create and CurrItem_Set.
 local CancelBid_OnClick = InAuction(function()
-  if core.BidInterface and core.BidInterface.Bid then core.BidInterface.Bid:ClearFocus() end
-  if BiddingLocked() then return end
-  SendBidder("!bid cancel")
-  if CommDKP.BidAck then CommDKP.BidAck:Clear("cancel") end   -- AD-54 A-3: optimistic; the auctioneer's clear is idempotent
+  local bi = core.BidInterface
+  if bi and bi.Bid then bi.Bid:ClearFocus() end
+  if ClickLocked(bi and bi.CancelBid) then return end
+  if CommDKP.BidAck then CommDKP.BidAck:Begin("cancel") end   -- AD-97: before the send
+  SendTracked("!bid cancel")
 end)
 
 -- AD-45 §6.4: roll layout/behaviour. The auctioneer's "#R" marker wins; otherwise the legacy v1.1.0 fallback
@@ -566,6 +630,7 @@ function CommDKP_BidInterface_Update()
       row:Hide()
     end    
   if Bids_Submitted[1] and Bids_Submitted[1].bid and core.BidInterface.bidTable:IsShown() and
+    not core.BidInterface.cdkpBidTouched and not (core.BidInterface.Bid.HasFocus and core.BidInterface.Bid:HasFocus()) and
     (core.BidInterface.Bid:GetNumber() == nil or tonumber(core.BidInterface.Bid:GetNumber()) == nil or Bids_Submitted[1].bid > tonumber(core.BidInterface.Bid:GetNumber())) then
     core.BidInterface.Bid:SetNumber(Bids_Submitted[1].bid)
   end
@@ -807,10 +872,24 @@ local function BidWindowCreateRow(parent, id) -- Create 3 buttons for each row i
     return f
 end
 
+-- AD-97 §5.1: the touched flag lives until the next auction (BidAck bumps seq in BeginAuction).
+local function SyncBidSeq(f)
+  local BA = CommDKP.BidAck
+  local seq = BA and BA.seq
+  if f and f.cdkpBidSeq ~= seq then f.cdkpBidSeq, f.cdkpBidTouched = seq, nil end
+end
+
+-- The player typed or used a step button: never overwrite the box again for this auction.
+local function TouchBid(f)
+  f.cdkpBidTouched = true
+  if CommDKP.BidAck then CommDKP.BidAck:Dismiss() end
+end
+
 -- populate bid window
 function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plus1Flag)
   CurrItemForBid = item;
   CurrItemIcon = icon;
+  SyncBidSeq(core.BidInterface)   -- AD-97: before the cold-cache return, so a re-run keeps what was typed since
 
   
 
@@ -852,6 +931,7 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plu
   ----------------------------------------------------------------------
   
   core.BidInterface = core.BidInterface or CommDKP:BidInterface_Create()
+  SyncBidSeq(core.BidInterface)
   core.BidInterface.cdkpRoll = (rollFlag == "R") or nil   -- AD-45 §6.4: every BidInfo resets the marker
   core.BidInterface.cdkpPlus1 = (plus1Flag == "P") or nil   -- AD-84 §7.1: "#P" MS > OS +1 auction; reset on every BidInfo
   do   -- AD-73 §4.6 / §10.1.4: the auction's "#S" marker (absent = false); the selection resets only when the auction key changes
@@ -892,50 +972,61 @@ function CommDKP:CurrItem_Set(item, value, icon, value2, rollFlag, msosFlag, plu
     end
   end
   
-  if core.BidInterface.Bid:IsShown() then
+  if core.BidInterface.Bid:IsShown() and not core.BidInterface.cdkpBidTouched then
     core.BidInterface.Bid:SetNumber(value);
   end
 
   if not AuctionIsRoll() then
     core.BidInterface.SubmitBid:SetScript("OnClick", InAuction(function()
-      if BiddingLocked() then return end
-      local message;
+      local bi = core.BidInterface
+      if ClickLocked(bi.SubmitBid) then return end
+      local message, amount;
 
       -- AD-73 §4.1: MS sends the alpha.5 bytes; OS adds the token. A selector change alone never sends.
-      local bi = core.BidInterface
       local isOS = bi.cdkpMsOs and bi.SpecSel and bi.SpecSel:GetSpec() == "OS"
-      if bi.Bid:IsShown() then
-        message = "!bid "..(isOS and "os " or "")..CommDKP_round(bi.Bid:GetNumber(), core.DB.modes.rounding)
+      local boxed = bi.Bid:IsShown()
+      if boxed then
+        amount = CommDKP_round(bi.Bid:GetNumber(), core.DB.modes.rounding)
+        message = "!bid "..(isOS and "os " or "")..amount
       else
         message = isOS and "!bid os" or "!bid";
       end
-      SendBidder(tostring(message))
-      core.BidInterface.Bid:ClearFocus();
+      if CommDKP.BidAck then   -- AD-97: pending before the send (the LM's own bid is answered inside it)
+        local val = { spec = bi.cdkpMsOs and (isOS and "OS" or "MS") or nil }
+        if boxed then val.amount = amount
+        else val.amount, val.static = (tostring(bi.MinBid:GetText() or ""):gsub("%s*DKP$", "")), true end
+        CommDKP.BidAck:Begin("bid", val)
+      end
+      SendTracked(tostring(message))
+      bi.Bid:ClearFocus();
     end))
 
     core.BidInterface.CancelBid:SetScript("OnClick", CancelBid_OnClick)
   else
     core.BidInterface.SubmitBid:SetScript("OnClick", InAuction(function()
       local pbi = core.BidInterface
+      if ClickLocked(pbi.SubmitBid) then return end   -- AD-97: no roll in lockdown, on either path
+      local BA = CommDKP.BidAck
       if pbi.cdkpPlus1 then   -- AD-84 Δ-81.14 / D-84.10: MS 1-100, OS 1-99; no roster check, no declaration whisper
-        RandomRoll(1, (pbi.SpecSel and pbi.SpecSel:GetSpec() == "OS") and 99 or 100)
+        local spec = (pbi.SpecSel and pbi.SpecSel:GetSpec() == "OS") and "OS" or "MS"
+        local hi = spec == "OS" and 99 or 100
+        if BA then BA:Begin("roll", { lo = 1, hi = hi, spec = spec }) end
+        RandomRoll(1, hi)
         return
       end
       local min, max = RollMinMax_Get()
       if not min then
         print(L["NAMENOTFOUND"])   -- D-39.C: not on the roster; never call RandomRoll
+        if BA then BA:RejectLocal(L["NAMENOTFOUND"]) end
         return
       end
 
       -- AD-73 §6.2 / §10.1.9: declare the tier before rolling, only when one is owed (OS, or a switch after declaring).
-      local bi = core.BidInterface
-      if bi.cdkpMsOs and bi.SpecSel then
-        local sel = bi.SpecSel:GetSpec() or "MS"
-        if sel == "OS" or bi.cdkpDeclared ~= nil then
-          if BiddingLocked() then return end
-          SendBidder("!bid " .. sel:lower())
-          bi.cdkpDeclared = sel
-        end
+      local sel = pbi.cdkpMsOs and pbi.SpecSel and (pbi.SpecSel:GetSpec() or "MS") or nil
+      if BA then BA:Begin("roll", { lo = min, hi = max, spec = sel }) end
+      if sel and (sel == "OS" or pbi.cdkpDeclared ~= nil) then
+        SendBidder("!bid " .. sel:lower())
+        pbi.cdkpDeclared = sel
       end
       RandomRoll(min, max);
     end))
@@ -1090,6 +1181,7 @@ function CommDKP:BidInterface_Create()
     self:ClearFocus()
   end)
   W.StyleEditBox(f.Bid, { numeric = true })
+  f.Bid:HookScript("OnTextChanged", function(_, user) if user then TouchBid(f) end end)   -- AD-97 §5.1
 
   -- The step buttons stay children of f.Bid (they hide with it in Roll / Static modes, as today).
   f.BidPlusOne = CreateFrame("Button", nil, f.Bid, "CommunityDKPButtonTemplate")
@@ -1182,6 +1274,10 @@ function CommDKP:BidInterface_Create()
     end
   end))
 
+  for _, step in ipairs({ f.BidPlusOne, f.BidPlusFive, f.BidHalf, f.BidMax }) do
+    step:HookScript("OnClick", function() TouchBid(f) end)   -- AD-97 §5.1
+  end
+
   -- Action row 2: Submit (primary) · Cancel · Pass, three equal widths on one baseline and style (AC-9.9)
     f.SubmitBid = CreateFrame("Button", nil, yb, "CommunityDKPButtonTemplate")
   f.SubmitBid:SetPoint("TOPLEFT", yb, "TOPLEFT", W.PAD, -64);
@@ -1202,10 +1298,10 @@ function CommDKP:BidInterface_Create()
   f.Pass:SetText(L["PASS"]);
   W.StyleButton(f.Pass)
   f.Pass:SetScript("OnClick", InAuction(function()
-    if BiddingLocked() then return end
+    if ClickLocked(f.Pass) then return end   -- AD-97: locked keeps the window open
     f.Bid:ClearFocus();
     SendBidder("pass")
-    if CommDKP.BidAck then CommDKP.BidAck:Clear("pass") end   -- AD-54 A-3: Pass never withdraws at the auctioneer
+    if CommDKP.BidAck then CommDKP.BidAck:Pass() end   -- AD-54 A-3: Pass never withdraws at the auctioneer
     core.BidInterface:Hide()
   end))
 
@@ -1255,7 +1351,7 @@ function CommDKP:BidInterface_Create()
   strip.Rail:SetColorTexture(0.424, 0.796, 0.373, 1)
   strip.Check = strip:CreateTexture(nil, "OVERLAY")
   strip.Check:SetSize(12, 12)
-  strip.Check:SetPoint("LEFT", strip, "LEFT", 10, 0)
+  strip.Check:SetPoint("TOPLEFT", strip, "TOPLEFT", 10, -5)   -- AD-97: fixed from the top, both strip heights
   strip.Check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
   strip.Check:SetVertexColor(0.424, 0.796, 0.373, 1)
   strip.Lead = W.CreateText(strip, "body", nil, "LEFT")
@@ -1268,6 +1364,19 @@ function CommDKP:BidInterface_Create()
   strip.Suffix = W.CreateText(strip, "heading", nil, "LEFT")   -- AD-73 §10.1.7: "(MS)" / "(OS)" right of the amount
   strip.Suffix:SetPoint("LEFT", strip.Amount, "RIGHT", 4, 0)
   strip.Suffix:Hide()
+  strip.Dots = {}   -- AD-97: pending glyph; textures, not a font glyph
+  for i = 1, 3 do
+    local dot = strip:CreateTexture(nil, "OVERLAY")
+    dot:SetSize(2, 2)
+    dot:SetPoint("TOPLEFT", strip, "TOPLEFT", 11 + (i - 1) * 4, -10)
+    dot:Hide()
+    strip.Dots[i] = dot
+  end
+  strip.Detail = W.CreateText(strip, "caption", nil, "LEFT", "textMuted")
+  strip.Detail:SetPoint("TOPLEFT", strip, "TOPLEFT", 28, -19)
+  strip.Detail:SetPoint("TOPRIGHT", strip, "TOPRIGHT", -8, -19)
+  if strip.Detail.SetWordWrap then strip.Detail:SetWordWrap(false) end
+  strip.Detail:Hide()
   strip:Hide()
   if CommDKP.Theme then CommDKP.Theme:Register(strip, function() PaintBidAck(f) end) end
   f.BidAckStrip = strip

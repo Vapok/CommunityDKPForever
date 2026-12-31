@@ -140,6 +140,25 @@ end
 local function InnerBid(a, b) return (tonumber(a.bid) or 0) > (tonumber(b.bid) or 0) end
 local function InnerDkp(a, b) return (tonumber(a.dkp) or 0) > (tonumber(b.dkp) or 0) end
 
+-- AD-102 §4.2: a value in whole steps of DKP Rounding, rounded down (never CommDKP_round).
+local function BidSteps(v, scale) return math.floor((tonumber(v) or 0) * scale + 1e-6) end
+
+-- AD-102: true when `player` cannot bid more than `bid`: all of their DKP, or the item's Max Bid.
+local function CappedOut(player, bid)
+  local m, bw = core.DB.modes, core.BiddingWindow
+  local max = bw.maxBid and bw.maxBid:GetNumber() or 0
+  local limit = max > 0 and max or nil
+  if m.SubZeroBidding ~= true then
+    local dkp = tonumber(CommDKP:GetPlayerDKP(player))
+    if not dkp then return false end
+    if not limit or dkp < limit then limit = dkp end
+  end
+  if not limit then return false end
+  local scale = 10 ^ (tonumber(m.rounding) or 0)
+  local top = BidSteps(limit, scale)
+  return top > 0 and BidSteps(bid, scale) >= top
+end
+
 -- AD-101: other players' bids in the same tier decide. Returns nil when `bid` can still win a copy, else the amount to
 -- beat (the N-th best of them) and N.
 local function LowBidFloor(rank, name, bid)
@@ -154,7 +173,13 @@ local function LowBidFloor(rank, name, bid)
     end
   end
   if above + #tied < n then return nil end
-  -- AD-102 inserts its test here (chunk 102A)
+  if above < n and core.DB.modes.AllowAllInTies == true and CappedOut(name, bid) then   -- AD-102 §4.1
+    local all = true
+    for i = 1, #tied do
+      if not CappedOut(tied[i].player, bid) then all = false; break end
+    end
+    if all then return nil end
+  end
   table.sort(values, function(a, b) return a > b end)
   return values[n], n
 end

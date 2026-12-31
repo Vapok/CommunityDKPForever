@@ -3,6 +3,34 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-31
+
+> **All-in ties under Decline Low Bids, and fixes for multiple copies and anti-snipe.** Thanks to \<Cult of the Boar\> (RP Alliance) for testing v2.1.1 and sending the feedback behind these changes.
+> Officers who run loot should update to v2.2.0. Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
+
+### Added
+
+- **Allow All-In Ties.** A new checkbox under **Decline Low Bids**, in the **Bid Announcements** card in Looting Modes. It is off by default.
+  - **How it works.** Decline Low Bids normally refuses a bid that doesn't beat the current bid, including one that only ties it. With this on, a tied bid is accepted when the new bidder and every bidder it ties are all-in. A bidder is all-in when they can't bid any higher, because they have reached their full DKP balance or the item's Max Bid.
+  - **Raid chat line.** When bid announcements are on, an accepted all-in tie is posted to raid chat, such as `All-in tie: <Name> also bids 100 DKP`. The tied bidders can then `/roll` it off.
+  - **Where it applies.** It works in Minimum Bid Values, and in Zero Sum when Zero Sum uses Minimum Bid. MS and OS bids never tie each other.
+
+### Changed
+
+- **Declined bids no longer extend the anti-snipe timer.** Only accepted bids add time to the bid timer, so a bidder can no longer keep an auction open with bids that are refused.
+
+### Fixed
+
+- **Decline Low Bids with multiple copies (xN).** A bid is only refused when enough bids at that amount or higher already cover every copy. With two copies and a bid of 100, a bid of 90 is now accepted. A refused bid shows the amount needed to win a copy, not just the highest bid.
+
+### Upgrade Notes
+
+- Officers who run loot should update to v2.2.0. A Loot Master on an older version still refuses all-in ties.
+- An officer on an older version who saves Looting Modes settings can reset Allow All-In Ties back to off.
+- Existing DKP, loot history, prices and settings are not changed.
+
+---
+
 ## [2.1.1] - 2026-12-31
 
 > **Multiple copies of one item, clearer bid feedback and reliable `!dkp` replies.** Multiple-copy auctions work best when everyone runs v2.1.1. Older versions can still bid in them.

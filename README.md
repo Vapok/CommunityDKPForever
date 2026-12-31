@@ -11,6 +11,8 @@ Switching modes never wipes your stored DKP. The Non-DKP modes hide the DKP tabs
 
 Community Teams give you a second way to run it, for any group you put together, in a guild or not. Your guild's own raids still run in **Guild Mode**. The two sit side by side on the main window, each with its own roster, points and history.
 
+Endorsed by \<Cult of the Boar\> (RP Alliance).
+
 ![Roster window](https://raw.githubusercontent.com/Vapok/CommunityDKPForever/main/Media/roster-window.png)
 
 ---

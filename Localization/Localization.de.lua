@@ -47,9 +47,9 @@ if GetLocale() == "deDE" then
     ADDTOMAXROLLTTDESC = "Fügt der maximalen Rolle einen vorbestimmten Wert hinzu.",
     ADDTOMAXROLLTTWARN = "Beispiel: Wenn Sie möchten, dass Ihre Spieler maximal DKP + 500 mit einem oben festgelegten Bereich von 1 - MaxDKP würfeln, wird von einem Spieler mit 80 DKP / zufällig 1-580 erwartet.",
     ADDTOSTANDBY = "Ausgewählte Spieler zur Standby-Liste hinzufügen",
-    ADJUSTDESC = [=[Wählen Sie einzelne Spieler von links aus (Umschalt + Klicken für mehrere Spieler) oder klicken Sie unten auf "Alle sichtbaren auswählen" und geben Sie den anzupassenden Betrag ein.
+    ADJUSTDESC = [=[Wählen Sie Spieler in der Liste links aus (Umschalt + Klick für mehrere Spieler) oder klicken Sie mit der rechten Maustaste auf einen Spieler und wählen Sie "Alle auswählen". Geben Sie dann den anzupassenden Betrag ein.
 
-    Der Bereich kann mit "Nur Schlachtzug anzeigen" unten oder auf der Registerkarte "Filter" angepasst werden.]=],
+Um die Liste einzugrenzen, aktivieren Sie "In Gruppe / Schlachtzug" auf der Registerkarte "Filter".]=],
     ADJUSTDKP = "DKP ändern",
     ADJUSTDKPTTDESC = "Übernehmen Sie die obige Änderung für alle ausgewählten Spieler in der DKP-Tabelle.",
     ADJUSTDKPTTWARN = "Diese Änderung wird an alle Online-Spieler in deiner Gilde gesendet.",

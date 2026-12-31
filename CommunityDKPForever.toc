@@ -50,6 +50,7 @@ Modules/SpecTier.lua
 Modules/RollRules.lua
 Modules/LootSource.lua
 Modules/Bidding.lua
+Modules/DkpWhisper.lua
 Modules/LootMode.lua
 CommunityDKP.lua
 Modules/PRM/GuildState.lua

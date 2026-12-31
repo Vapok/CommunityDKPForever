@@ -269,6 +269,7 @@ ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER_INFORM", function(self, event,
 	if core.DB == nil then
 		return false;
 	end
+	if issecretvalue and issecretvalue(msg) then return false end
 
 	if core.DB.defaults.SuppressTells then
 		local wf = GetWF()
@@ -314,11 +315,12 @@ ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER_INFORM", function(self, event,
 	end
 end)
 
-ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER", function(self, event, msg, ...)      -- suppresses incoming whisper responses to limit spam
+ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER", function(self, event, msg, sender, ...)      -- suppresses incoming whisper responses to limit spam
 
 	if core.DB == nil then
 		return false;
 	end
+	if issecretvalue and issecretvalue(msg) then return false end
 
 	if core.DB.defaults.SuppressTells then
 		if core.BidInProgress then
@@ -327,9 +329,8 @@ ChatFrame_AddMessageEventFilter("CHAT_MSG_WHISPER", function(self, event, msg, .
 			end
 		end
 
-		if strfind(msg, "!dkp") == 1 then
-			return true
-		end
+		local DW = CommDKP.DkpWhisper		-- AD-96 §2.4: hide a !dkp only if this client answers it
+		if DW and DW:WillAnswer(msg, sender) then return true end
 	end
 end)
 
@@ -438,10 +439,8 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 	end
 
 	-- unregister unneccessary events
-	if event == "CHAT_MSG_WHISPER" and not core.DB.modes.channels.whisper then
-		self:UnregisterEvent("CHAT_MSG_WHISPER")
-		return
-	end
+	-- AD-96 D-96.1: whispers stay registered and are decided per event, so any way of changing the setting works.
+	if event == "CHAT_MSG_WHISPER" and not CommDKP.DkpWhisper:Listening() then return end
 	if (event == "CHAT_MSG_RAID" or event == "CHAT_MSG_RAID_LEADER") and not core.DB.modes.channels.raid then
 		self:UnregisterEvent("CHAT_MSG_RAID")
 		self:UnregisterEvent("CHAT_MSG_RAID_LEADER")
@@ -517,10 +516,13 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		end
 	elseif event == "CHAT_MSG_WHISPER" then
 		CommDKP:CheckOfficer()
-		if core.IsOfficer then
+		local DW = CommDKP.DkpWhisper
+		local low, isBid = DW.Parse(arg1)
+		if low and DW:Take(low, isBid, ...) then return end		-- AD-96: answered, queued or already owed
+		if core.IsOfficer and DW:ActiveOn() then				-- ActiveOn: the Guild fallback answers !dkp only
 
 			local raw = arg1                                  -- AD-86 §15: whisper notes keep their capitals
-			arg1 = strlower(arg1)
+			arg1 = low or strlower(arg1)
 			local p1 = IsP1()
 			local LC = CommDKP.LootCouncil
 			if LC and LC.OnWhisper and LC:OnWhisper(raw, ...) then
@@ -530,7 +532,7 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 				if who then CommDKP:SendChat(CommDKP:NonDKPBlockedText(), "WHISPER", nil, who) end   -- AD-85 §9 (SendChat: PRM-004)
 			elseif core.StandbyActive and string.find(arg1, "!standby") == 1 and CommDKP.PRM and CommDKP.PRM:IsPRMContext(CommDKP.PRM:GetExecContext()) then
 				CommDKP_Standby_Handler(arg1, ...)		-- AD-43 §7A.1 K-1: a team opt-in is heard during an auction
-			elseif (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "！dkp") == 1) then
+			elseif (core.BidInProgress or string.find(arg1, "!dkp") == 1) then
 				CommDKP_CHAT_MSG_WHISPER(arg1, ...)
 			elseif string.find(arg1, "!standby") == 1 and core.StandbyActive then
 				CommDKP_Standby_Handler(arg1, ...)
@@ -556,10 +558,10 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 		if core.IsOfficer == nil or inGuild ~= core.LastInGuild then CommDKP:QueueGuildStateRefresh() end
 	elseif event == "CHAT_MSG_RAID" or event == "CHAT_MSG_RAID_LEADER" then
 		CommDKP:CheckOfficer()
-		arg1 = strlower(arg1)
+		arg1 = CommDKP.DkpWhisper.Parse(arg1) or strlower(arg1)
 		if string.find(arg1, "!standby") == 1 and IsP1() then return end   -- AD-85 §9: ignored silently in non-DKP modes
 		if CommDKP.LootCouncil and CommDKP.LootCouncil.session and string.find(arg1, "!bid") == 1 then return end   -- AD-86 §15
-		if (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "!standby") == 1 or string.find(arg1, "！dkp") == 1) and core.IsOfficer == true then
+		if (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "!standby") == 1) and core.IsOfficer == true then
 			CommDKP_CHAT_MSG_WHISPER(arg1, ...)
 		end
 	elseif event == "UPDATE_INSTANCE_INFO" then
@@ -614,10 +616,10 @@ function CommDKP_OnEvent(self, event, arg1, ...)
 	elseif event == "CHAT_MSG_GUILD" then
 		CommDKP:CheckOfficer()
 		if core.IsOfficer then
-			arg1 = strlower(arg1)
+			arg1 = CommDKP.DkpWhisper.Parse(arg1) or strlower(arg1)
 			if string.find(arg1, "!standby") == 1 and IsP1() then return end   -- AD-85 §9: ignored silently in non-DKP modes
 			if CommDKP.LootCouncil and CommDKP.LootCouncil.session and string.find(arg1, "!bid") == 1 then return end   -- AD-86 §15
-			if (core.BidInProgress or string.find(arg1, "!dkp") == 1 or string.find(arg1, "！dkp") == 1) and core.DB.modes.channels.guild then
+			if (core.BidInProgress or string.find(arg1, "!dkp") == 1) and core.DB.modes.channels.guild then
 				CommDKP_CHAT_MSG_WHISPER(arg1, ...)
 			elseif string.find(arg1, "!standby") == 1 and core.StandbyActive then
 				CommDKP_Standby_Handler(arg1, ...)
@@ -1416,8 +1418,9 @@ pcall(events.RegisterEvent, events, "GUILD_RANKS_UPDATE")     -- AD-55 §4.5: ra
 pcall(events.RegisterEvent, events, "PLAYER_LEVEL_UP")       -- AD-26.5.1 (CDKP-018a): BR-18.6a talent retry re-arm
 events:SetScript("OnEvent", CommDKP_OnEvent); -- calls the above CommDKP_OnEvent function to determine what to do with the event
 
--- AD-37.4.5 (B-7): the lazy unregister at CommDKP_OnEvent (channels off) is permanent per session; a context switch
--- must re-register so the new context's core.DB.modes.channels decides again on the next event.
+-- AD-37.4.5 (B-7): the lazy unregister at CommDKP_OnEvent (Raid/Guild channels off) is permanent per session; a context
+-- switch must re-register so the new context's core.DB.modes.channels decides again on the next event. Whispers are
+-- never unregistered (AD-96 D-96.1).
 function CommDKP:ApplyChatEventRegistrations()
 	for _, ev in ipairs({ "CHAT_MSG_WHISPER", "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER", "CHAT_MSG_GUILD" }) do
 		events:RegisterEvent(ev)

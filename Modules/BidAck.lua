@@ -411,6 +411,15 @@ local function WarnGlyph()
 	return (W and W.WARN_GLYPH) or TEX_WARN
 end
 
+-- Display only: the strip already says the bid was rejected, so one leading "Bid Denied!" is dropped. nil when nothing is left.
+local function WithoutDenied(text)
+	if not text then return nil end
+	local prefix = Str("BIDDENIEDFILTER", "Bid Denied!")
+	if prefix ~= "" and text:sub(1, #prefix) == prefix then text = text:sub(#prefix + 1):gsub("^ +", "") end
+	if text == "" then return nil end
+	return text
+end
+
 -- The only place that builds the feedback texts. glyph: "dots", a stock texture path, or nil.
 function BA.Describe(view)
 	if type(view) ~= "table" then return nil end
@@ -446,8 +455,7 @@ function BA.Describe(view)
 	elseif phase == "rejected" then
 		local r = REASON[view.code] or REASON.other
 		local amount = view.num and BA.FormatAmount(view.num) or ""
-		local reason
-		if r == REASON.other and view.text then reason = view.text else reason = Str(r[1], r[2]):format(amount) end
+		local reason = r == REASON.other and WithoutDenied(view.text) or Str(r[1], r[2]):format(amount)
 		d.glyph, d.color, d.retry = TEX_CROSS, RED, true
 		d.line1 = Str("BIDFB_REJECTED", "Bid rejected: %s"):format(reason)
 		d.short = Str(r[3], r[4]):format(amount)

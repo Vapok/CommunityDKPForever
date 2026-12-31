@@ -489,9 +489,17 @@ local function ProcessBidderData(data, sender)
   if CommDKP.LootCouncil and CommDKP.LootCouncil.OnBidder and CommDKP.LootCouncil:OnBidder(data, sender) then return end
   if not (core.BidInProgress and core.IsOfficer) then return end
   if data == nil or data == "pass" then return end  -- TODO: surface passes to the auctioneer at some point.
-  -- AD-91 §7.6: HostLive:Classify; an ended Guest Pass is refused in DKP modes (the bidder is told)
-  if CommDKP.ClassifyAndRefuse and CommDKP:ClassifyAndRefuse(sender, data) then return end
-  CommDKP_CHAT_MSG_WHISPER(data, sender);
+  local function go()
+    -- AD-91 §7.6: HostLive:Classify; an ended Guest Pass is refused in DKP modes (the bidder is told)
+    if CommDKP.ClassifyAndRefuse and CommDKP:ClassifyAndRefuse(sender, data) then return end
+    CommDKP_CHAT_MSG_WHISPER(data, sender);
+  end
+  -- AD-97 §3.2: every addon bid is answered, also one that changes nothing. In a roll auction !bid only declares a tier
+  -- (the roll is what gets answered). Secret Values go straight to the handler, which refuses them.
+  local BA = CommDKP.BidAck
+  if not (BA and BA.Answering) or CommDKP.RollRules.CapturesRolls(core.DB.modes)
+      or (issecretvalue and (issecretvalue(data) or issecretvalue(sender))) then return go() end
+  BA:Answering("bid", sender, data, go)
 end
 
 function CommDKP:BidderReceived(commObject, sender, distribution)

@@ -38,6 +38,8 @@ local BID_W, BID_H = 62, 24
 local TEXT_LEFT = 47
 local ACK_MIN_W = 40                                         -- AD-54: narrowest accepted-bid text that is still worth showing
 
+local TEX_CHECK = "Interface\\Buttons\\UI-CheckBox-Check"
+
 local function IsSecret(v) return issecretvalue ~= nil and v ~= nil and issecretvalue(v) end
 local function Now() return (GetTime and GetTime()) or 0 end
 local function Str(key, fallback) local v = L[key]; if type(v) == "string" then return v end return fallback or key end
@@ -180,12 +182,6 @@ local function FromOwnGuild(sec)
 	return CommDKP:IsSelf(sec.announcer) or CommDKP:IsGuildMember(sec.announcer) == true
 end
 
-local function ItemName(row)
-	if type(row.name) == "string" and row.name ~= "" then return row.name end
-	if type(row.link) == "string" and not IsSecret(row.link) then return row.link:match("|h%[(.-)%]|h") or "" end
-	return ""
-end
-
 ------------------------------------------------
 -- Frame build (lazy)
 ------------------------------------------------
@@ -210,6 +206,44 @@ local function ShowTip(owner, title, body)
 	GameTooltip:Show()
 end
 local function HideTip() if GameTooltip then GameTooltip:Hide() end end
+
+local function ItemName(row)
+	if type(row.name) == "string" and row.name ~= "" then return row.name end
+	if type(row.link) == "string" and not IsSecret(row.link) then return row.link:match("|h%[(.-)%]|h") or "" end
+	return ""
+end
+
+-- AD-97 §6: cut to the slot width, on a UTF-8 character boundary.
+local function SetCut(fs, text, color, width)
+	fs:SetText(Tint(color, text))
+	local n = #text
+	while (fs:GetStringWidth() or 0) > width and n > 1 do
+		n = n - 1
+		while n > 1 and (text:byte(n + 1) or 0) >= 128 and text:byte(n + 1) < 192 do n = n - 1 end
+		fs:SetText(Tint(color, text:sub(1, n) .. "..."))
+	end
+end
+
+-- AD-97 §6: the item tooltip, then the lines of the bid state the row shows. Without a usable link the item name is the title.
+local function ShowRowTip(rf)
+	if not GameTooltip then return end
+	local row = rf.data
+	local link = row and row.link
+	local usable = type(link) == "string" and not IsSecret(link) and link:find("|Hitem:", 1, true) ~= nil
+	local BA = CommDKP.BidAck
+	local d = rf.view and BA and BA.Describe and BA.Describe(rf.view)
+	if not (usable or d) then return end
+	GameTooltip:SetOwner(rf, "ANCHOR_RIGHT")
+	local S = CommDKP.Widgets.SafeText
+	if usable then GameTooltip:SetHyperlink(link) else GameTooltip:SetText(S(ItemName(row)), 1, 0.82, 0) end
+	if d then
+		local c, m = d.line1Color or d.color, P("textMuted")
+		GameTooltip:AddLine(S(d.line1), c[1], c[2], c[3], true)
+		if d.line2 then GameTooltip:AddLine(S(d.line2), m[1], m[2], m[3], true) end
+		if d.retry then GameTooltip:AddLine(Str("BIDFB_TRYAGAIN", "Click Bid to try again."), m[1], m[2], m[3], true) end
+	end
+	GameTooltip:Show()
+end
 
 local function SetLook(btn, enabled, role)
 	btn:SetEnabled(enabled)
@@ -312,7 +346,13 @@ local function BuildRow(n)
 	rf.AckSep = rf:CreateTexture(nil, "OVERLAY")
 	rf.AckSep:SetSize(1, 9); rf.AckSep:Hide()
 	rf.AckCheck = rf:CreateTexture(nil, "OVERLAY")
-	rf.AckCheck:SetSize(10, 10); rf.AckCheck:SetTexture("Interface\\Buttons\\UI-CheckBox-Check"); rf.AckCheck:SetVertexColor(unpack(GREEN)); rf.AckCheck:Hide()
+	rf.AckCheck:SetSize(10, 10); rf.AckCheck:SetTexture(TEX_CHECK); rf.AckCheck:SetVertexColor(unpack(GREEN)); rf.AckCheck:Hide()
+	rf.AckDots = {}                                          -- AD-97: pending glyph; textures, not a font glyph
+	for i = 1, 3 do
+		local dot = rf:CreateTexture(nil, "OVERLAY")
+		dot:SetSize(2, 2); dot:Hide()
+		rf.AckDots[i] = dot
+	end
 	rf.Ack = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	rf.Ack:SetJustifyH("LEFT"); rf.Ack:SetWordWrap(false); rf.Ack:Hide()
 	rf.Timer = rf:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -334,12 +374,7 @@ local function BuildRow(n)
 	-- hover / click on icon + name (tooltip via SetHyperlink, shift-click inserts the link)
 	rf.Hit = CreateFrame("Button", nil, rf)
 	rf.Hit:SetPoint("TOPLEFT", rf, "TOPLEFT", 9, -5); rf.Hit:SetSize(260, 36)
-	rf.Hit:SetScript("OnEnter", function()
-		local link = rf.data and rf.data.link
-		if GameTooltip and type(link) == "string" and not IsSecret(link) and link:find("|Hitem:", 1, true) then
-			GameTooltip:SetOwner(rf, "ANCHOR_RIGHT"); GameTooltip:SetHyperlink(link); GameTooltip:Show()
-		end
-	end)
+	rf.Hit:SetScript("OnEnter", function() ShowRowTip(rf) end)
 	rf.Hit:SetScript("OnLeave", HideTip)
 	rf.Hit:SetScript("OnClick", function()
 		local link = rf.data and rf.data.link
@@ -689,41 +724,72 @@ local function PaintRow(rf, row, sec, isOfficer, busy)
 	elseif open then budget = rowW - TEXT_LEFT - 8 - BID_W - 8 - 44 - BTN_RIGHT
 	else budget = rowW - TEXT_LEFT - 8 - 30 end
 	rf.Name:SetWidth(budget); rf.State:SetWidth(budget)
-	-- AD-54 5.5.3 (S-4): accepted-bid indicator, only on the open ACTIVE row; State is narrowed AFTER the budget call
-	local shownAck = false
-	local ack, BA = (open and not lcActive) and row.ack or nil, CommDKP.BidAck
-	if ack and BA and BA.Text then
+	-- AD-54 5.5.3 (S-4) / AD-97 §6: bid state, only on the open ACTIVE row; State is narrowed AFTER the budget call.
+	-- row.fb (the last click) takes the slot, else row.ack (the accepted bid).
+	local shownAck, rule, glyph, dots = false, false, false, false
+	local BA = CommDKP.BidAck
+	local bidRow = open and not lcActive
+	local fb = bidRow and row.fb or nil
+	local ack = bidRow and row.ack or nil
+	rf.view = fb or (ack and { phase = "accepted", ack = ack }) or nil          -- hover
+	local d = fb and BA and BA.Describe and BA.Describe(fb) or nil
+	if d or (not fb and ack and BA and BA.Text) then
+		local passed = d ~= nil and d.phase == "passed"
+		local lead = passed and 12 or 26                          -- 12 gap (+ 10 glyph + 4)
 		local stateW = ceil(rf.State:GetStringWidth() or 0)
-		local ackW = budget - stateW - 26                         -- 12 gap + 10 check + 4
+		local ackW = budget - stateW - lead
 		if stateW > 0 and ackW >= ACK_MIN_W then
 			rf.State:SetWidth(stateW)
 			local x = TEXT_LEFT + stateW
-			rf.AckSep:ClearAllPoints(); rf.AckSep:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 5, -27)
-			rf.AckSep:SetColorTexture(unpack(P("line")))
-			rf.AckCheck:ClearAllPoints(); rf.AckCheck:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 12, -26)
-			rf.Ack:ClearAllPoints(); rf.Ack:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 26, -25)
+			rf.Ack:ClearAllPoints(); rf.Ack:SetPoint("TOPLEFT", rf, "TOPLEFT", x + lead, -25)
 			rf.Ack:SetWidth(ackW)
-			local lead, value, suffix = BA.Text(ack)
-			if not msos then suffix = "" end
-			local valCol = P("gold")
-			if suffix ~= "" and ack.spec == "OS" then valCol = { 0.788, 0.824, 0.875, 1 } end   -- #C9D2DF; MS keeps gold (prmHi in Team)
-			local function Build(ld, val)
-				return Tint(GREEN, ld) .. " " .. Tint(valCol, val) .. ((suffix ~= "" and (" " .. Tint(valCol, suffix))) or "")
-			end
-			rf.Ack:SetText(Build(lead, value))
-			if (rf.Ack:GetStringWidth() or 0) > ackW then
-				lead = (ack.kind == "roll" and L.BIDACK_ROLL_SHORT or L.BIDACK_BID_SHORT) or lead
-				rf.Ack:SetText(Build(lead, value))
+			local tex, color = TEX_CHECK, GREEN
+			if d then
+				tex, color = d.glyph, d.color
+				SetCut(rf.Ack, d.short, color, ackW)
+			else
+				local _, value, suffix = BA.Text(ack)
+				local head
+				if ack.kind == "roll" then
+					head, value = Str("BIDACK_ROLL_SHORT", "Roll:"), ("%d"):format(ack.amount or 0)
+				else
+					head = Str("BIDACK_BID_SHORT", "Bid:")
+				end
+				if not msos then suffix = "" end
+				local valCol = P("gold")
+				if suffix ~= "" and ack.spec == "OS" then valCol = { 0.788, 0.824, 0.875, 1 } end   -- #C9D2DF; MS keeps gold (prmHi in Team)
+				local function Line(val)
+					return Tint(GREEN, head) .. " " .. Tint(valCol, val) .. ((suffix ~= "" and (" " .. Tint(valCol, suffix))) or "")
+				end
+				rf.Ack:SetText(Line(value))
 				local n = #value
-				while (rf.Ack:GetStringWidth() or 0) > ackW and n > 1 do   -- only now truncate the amount; the suffix is kept
+				while (rf.Ack:GetStringWidth() or 0) > ackW and n > 1 do   -- truncate the amount; the suffix is kept
 					n = n - 1
-					rf.Ack:SetText(Build(lead, value:sub(1, n) .. "..."))
+					rf.Ack:SetText(Line(value:sub(1, n) .. "..."))
 				end
 			end
-			shownAck = true
+			shownAck, rule = true, not passed
+			dots, glyph = tex == "dots", tex ~= nil and tex ~= "dots"
+			if rule then
+				rf.AckSep:ClearAllPoints(); rf.AckSep:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 5, -27)
+				rf.AckSep:SetColorTexture(unpack(P("line")))
+			end
+			if glyph then                                             -- the texture is pooled: set all of it on every paint
+				rf.AckCheck:ClearAllPoints(); rf.AckCheck:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 12, -26)
+				rf.AckCheck:SetTexture(tex)
+				rf.AckCheck:SetDesaturated(tex ~= TEX_CHECK)
+				rf.AckCheck:SetVertexColor(color[1], color[2], color[3], 1)
+			end
+			if dots then
+				for i, dot in ipairs(rf.AckDots) do
+					dot:ClearAllPoints(); dot:SetPoint("TOPLEFT", rf, "TOPLEFT", x + 12 + (i - 1) * 4, -30)
+					dot:SetColorTexture(color[1], color[2], color[3], 1)
+				end
+			end
 		end
 	end
-	SetShown(rf.AckSep, shownAck); SetShown(rf.AckCheck, shownAck); SetShown(rf.Ack, shownAck)
+	SetShown(rf.AckSep, rule); SetShown(rf.AckCheck, glyph); SetShown(rf.Ack, shownAck)
+	for _, dot in ipairs(rf.AckDots) do SetShown(dot, dots) end
 	-- AD-73 U-69.4: winner's recorded spec chip at the end of the cost text + 7 px (WINNER rows only, toggle ON)
 	local W, chip = CommDKP.Widgets, rf.WinnerSpec
 	local specOn = st == "WINNER" and not p1kind and not reasonColor

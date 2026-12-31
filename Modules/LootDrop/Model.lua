@@ -62,6 +62,7 @@ local function Resolve(s, row, state)
 	row.phase = nil
 	row.closedAt = nil
 	row.ack = nil                         -- AD-54: any exit from open ACTIVE drops the accepted-bid indicator
+	row.fb = nil                          -- AD-97: and the bid feedback
 	Bump(s)
 	s.resolvedRev = s.rev                 -- only WINNER / DISENCHANTED / SKIPPED ever reach here (never NOBIDS)
 	return row
@@ -136,6 +137,7 @@ function Model.Park(s)
 				row.closedAt = nil
 				row.opened = nil
 				row.ack = nil
+				row.fb = nil
 			end
 		end
 	end
@@ -218,6 +220,7 @@ function Model.OnBidStart(s, itemKey, now, deBase)
 		active.phase = nil
 		active.closedAt = nil
 		active.ack = nil
+		active.fb = nil
 	end
 	target.state = STATES.ACTIVE
 	target.phase = "open"
@@ -225,6 +228,7 @@ function Model.OnBidStart(s, itemKey, now, deBase)
 	target.opened = nil
 	target.closedAt = nil
 	target.ack = nil
+	target.fb = nil
 	local RR = CommDKP.RollRules
 	target.lc = (RR and RR.IsLootCouncil and core.DB and RR.IsLootCouncil(core.DB.modes)) or nil   -- AD-86 §5.8
 	Bump(s)
@@ -237,6 +241,7 @@ function Model.OnBidEnd(s, now)
 	row.phase = "closed"
 	row.closedAt = now
 	row.ack = nil                                         -- AD-54 O-18: Bidding closed
+	row.fb = nil
 	Bump(s)
 	return row
 end
@@ -290,6 +295,7 @@ function Model.Tick(s, now)
 			row.phase = nil
 			row.closedAt = nil
 			row.ack = nil
+			row.fb = nil
 			Bump(s)                                           -- NOT resolvedRev: NOBIDS never arms auto-close
 			return row
 		end
@@ -330,6 +336,23 @@ function Model.SetAck(s, ack, match)
 			want = { kind = ack.kind, amount = ack.amount, pct = ack.pct, lo = ack.lo, hi = ack.hi, spec = ack.spec }
 		end
 		if not AckEq(row.ack, want) then row.ack = want; changed = true end
+	end
+	if changed then Bump(s) end                           -- never resolvedRev
+	return changed
+end
+
+-- AD-97 §6: the pending / result feedback of the last click, on the same row SetAck would pick. view is a BidAck op
+-- table, never modified after creation, so it is compared by reference. view == nil clears all. Returns changed.
+function Model.SetFeedback(s, view, key, match)
+	local changed, placed = false, false
+	for row, sec in EachRow(s) do
+		local want
+		if view ~= nil and not placed and row.state == STATES.ACTIVE and row.phase == "open" and not sec.retired
+			and row.itemKey == tostring(key) and type(match) == "function" and match(sec) == true then
+			placed = true
+			want = view
+		end
+		if row.fb ~= want then row.fb = want; changed = true end
 	end
 	if changed then Bump(s) end                           -- never resolvedRev
 	return changed

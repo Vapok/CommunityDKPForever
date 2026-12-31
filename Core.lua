@@ -1115,6 +1115,8 @@ local DIRECT_ONLY = { SAY = true, YELL = true, CHANNEL = true }
 function CommDKP:SendChat(msg, chatType, languageID, target, prio)
 	if type(msg) ~= "string" or msg == "" then return false end
 	if issecretvalue and (issecretvalue(msg) or (target ~= nil and issecretvalue(target))) then return false end
+	local BA = chatType == "WHISPER" and CommDKP.BidAck
+	if BA and BA.ask then BA:NoteWhisper(msg, target) end   -- AD-97
 	-- AD-14.3: route group chat to a channel that exists; never raise "not in a raid/party" errors.
 	local requested = chatType
 	if chatType == "RAID_WARNING" and not (IsInRaid() and (UnitIsGroupLeader("player") or UnitIsGroupAssistant("player"))) then

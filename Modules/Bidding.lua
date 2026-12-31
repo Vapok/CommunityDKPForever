@@ -54,6 +54,18 @@ local function UpdateBidWindow()
   core.BiddingWindow.itemIcon:SetTexture(CurrItemIcon)
 end
 
+-- AD-98 §2: copies in this auction; 1 = the shipped single-item paths.
+local function Copies()
+  local MD = CommDKP.MultiDrop
+  return MD and MD:N() or 1
+end
+
+-- AD-98 §3.1: with 2+ copies BidInfo is always fully padded so the count is the 8th argument; x1 sends `shipped`.
+local function BidInfoWire(shipped, n, item, value, icon, max, roll, msos, plus1)
+  if n <= 1 then return shipped end
+  return table.concat({ "BidInfo", item, value, icon, max, roll or "", msos or "", plus1 or "", n }, "#")
+end
+
 -- AD-19.2 (012b) / BR-12.10.2: open, new item and Clear Window all reset the Boss dropdown to the last kill.
 -- Read-only: never writes bossargs / core.LastKilledBoss (PM-12.5).
 -- AD-51: loot source first (session), then the boss cursor (bossargs persisted, core.* fallback); never writes either.
@@ -1145,6 +1157,8 @@ function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
       CurrItemForBid = loot;
       CurrItemIcon = lootIcon
       CurZone = GetRealZoneText()
+      local MD = CommDKP.MultiDrop                 -- AD-98 §2.1: new item, new session; n stays 1 until the stepper
+      if MD then MD.Begin(1, MD.Detect(loot)) end
 
       
       if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
@@ -1327,6 +1341,10 @@ local function StartBidding()
   if core.AuctionPlus1 then core.AuctionMsOs = true end
   local msosTok = core.AuctionMsOs and "S" or nil
   if CommDKP.BidAck then CommDKP.BidAck:StartOwn(core.AuctionCtx, CurrItemForBid) end   -- AD-54: my window's auction = my auction
+  local session = CommDKP.MultiDrop and CommDKP.MultiDrop.state
+  if session then session.started, session.ctx = true, core.AuctionCtx end     -- AD-98 §6.4
+  local copies = Copies()
+  local qty = copies > 1 and copies or nil
 
   if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
     core.BiddingWindow.cost:SetNumber(CommDKP_round(core.BiddingWindow.minBid:GetNumber(), core.DB.modes.rounding))
@@ -1335,9 +1353,10 @@ local function StartBidding()
     else
       CommDKP:BroadcastBidTimer(core.BiddingWindow.bidTimer:GetText(), core.BiddingWindow.item:GetText().." Min Bid: "..core.BiddingWindow.minBid:GetText(), CurrItemIcon)
     end
-    CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.minBid:GetText().."#"..CurrItemIcon.."#"..core.BiddingWindow.maxBid:GetText()..(msosTok and "##S" or ""))
+    CommDKP.Sync:SendData("CommDKPCommand", BidInfoWire("BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.minBid:GetText().."#"..CurrItemIcon.."#"..core.BiddingWindow.maxBid:GetText()..(msosTok and "##S" or ""),
+      copies, core.BiddingWindow.item:GetText(), core.BiddingWindow.minBid:GetText(), CurrItemIcon, core.BiddingWindow.maxBid:GetText(), nil, msosTok))
     
-    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.minBid:GetText(), CurrItemIcon, core.BiddingWindow.maxBid:GetText(), nil, msosTok)
+    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.BiddingWindow.minBid:GetText(), CurrItemIcon, core.BiddingWindow.maxBid:GetText(), nil, msosTok, nil, qty)
 
     if core.DB.defaults.AutoOpenBid then  -- toggles bid window if option is set to
       CommDKP:BidInterface_Toggle()
@@ -1390,14 +1409,16 @@ local function StartBidding()
     if core.AuctionPlus1 then
       -- AD-84 §7.1: no cost in this mode: BidInfo#<item>#0#<icon>#0#R#S#P, title = the item text only
       CommDKP:BroadcastBidTimer(core.BiddingWindow.bidTimer:GetText(), core.BiddingWindow.item:GetText(), CurrItemIcon)
-      CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#0#"..CurrItemIcon.."#0#R#S#P")
+      CommDKP.Sync:SendData("CommDKPCommand", BidInfoWire("BidInfo#"..core.BiddingWindow.item:GetText().."#0#"..CurrItemIcon.."#0#R#S#P",
+        copies, core.BiddingWindow.item:GetText(), "0", CurrItemIcon, "0", "R", "S", "P"))
     else
       CommDKP:BroadcastBidTimer(core.BiddingWindow.bidTimer:GetText(), core.BiddingWindow.item:GetText().." Cost: "..core.BiddingWindow.cost:GetNumber()..perc, CurrItemIcon)
-      CommDKP.Sync:SendData("CommDKPCommand", "BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.cost:GetText()..perc.."#"..CurrItemIcon.."#0"..(isRoll and "#R" or "")..(msosTok and (isRoll and "#S" or "##S") or ""))
+      CommDKP.Sync:SendData("CommDKPCommand", BidInfoWire("BidInfo#"..core.BiddingWindow.item:GetText().."#"..core.BiddingWindow.cost:GetText()..perc.."#"..CurrItemIcon.."#0"..(isRoll and "#R" or "")..(msosTok and (isRoll and "#S" or "##S") or ""),
+        copies, core.BiddingWindow.item:GetText(), core.BiddingWindow.cost:GetText()..perc, CurrItemIcon, "0", isRoll and "R" or nil, msosTok))
     end
     CommDKP:BidInterface_Toggle()
     
-    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.AuctionPlus1 and "0" or (core.BiddingWindow.cost:GetText()..perc), CurrItemIcon, 0, isRoll and "R" or nil, msosTok, core.AuctionPlus1 and "P" or nil)
+    CommDKP:CurrItem_Set(core.BiddingWindow.item:GetText(), core.AuctionPlus1 and "0" or (core.BiddingWindow.cost:GetText()..perc), CurrItemIcon, 0, isRoll and "R" or nil, msosTok, core.AuctionPlus1 and "P" or nil, qty)
   end
 
   if core.BidInterface then                    -- AD-42 §4.1 (36F): my own Bid Interface shows this auction's team
@@ -1439,25 +1460,37 @@ local function StartBidding()
     end
     if teamAuction and channelText == "" then channelText = L["BIDCHANNEL_ADDON"] or "the CommunityDKP bid window" end
 
+    -- AD-98 §9: with 2+ copies the first line names the count instead of the price; the how-to-bid lines stay.
+    local function Opening(shipped)
+      if copies <= 1 then
+        CommDKP:SendChat(shipped, "RAID_WARNING")
+        return
+      end
+      local item = core.BiddingWindow.item:GetText()
+      local head = { L["MULTI_CHAT_OPEN"]:format(copies, item, copies),
+        L["MULTI_CHAT_OPEN"]:format(copies, (CommDKP:ParseItemLink(item)) or item, copies) }
+      for _, line in ipairs(CommDKP.MultiDrop.Lines(head)) do CommDKP:SendChat(line, "RAID_WARNING") end
+    end
+
     if core.AuctionPlus1 then
       -- AD-84 §8.7: item link stays unescaped (a doubled `|` breaks the link); over-long links fall back to the name
       local item = core.BiddingWindow.item:GetText()
       local head = L["PLUS1_ROLLFOR"]:format(item)
       if #head > 255 then head = L["PLUS1_ROLLFOR"]:format((CommDKP:ParseItemLink(item)) or item) end
-      CommDKP:SendChat(head, "RAID_WARNING")
+      Opening(head)
       CommDKP:SendChat(CommDKP.PlusOne.Chat(L["PLUS1_RULELINE"]), "RAID_WARNING")
     elseif CommDKP.RollRules.IsRollCapture(core.DB.modes) then
-      CommDKP:SendChat(L["ROLLFOR"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.cost:GetText()..perc..")", "RAID_WARNING")
+      Opening(L["ROLLFOR"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.cost:GetText()..perc..")")
       CommDKP:SendChat(L["TOBIDROLLRANGE"].." "..channelText.." "..L["WITH"].." !dkp", "RAID_WARNING")
     elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
       if core.BiddingWindow.maxBid:GetNumber() ~= 0 then
-        CommDKP:SendChat(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.minBid:GetText().." "..L["DKPMINBID"].." "..core.BiddingWindow.maxBid:GetText().." "..L["DKPMAXBID"]..")", "RAID_WARNING")
+        Opening(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.minBid:GetText().." "..L["DKPMINBID"].." "..core.BiddingWindow.maxBid:GetText().." "..L["DKPMAXBID"]..")")
       else
-        CommDKP:SendChat(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.minBid:GetText().." "..L["DKPMINBID"]..")", "RAID_WARNING")
+        Opening(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.minBid:GetText().." "..L["DKPMINBID"]..")")
       end
       CommDKP:SendChat(L["TOBIDUSE"].." "..channelText.." "..L["TOSEND"].." !bid <"..L["VALUE"].."> (ex: !bid "..core.BiddingWindow.minBid:GetText().."). "..L["OR"].." !bid cancel "..L["TOWITHDRAWBID"], "RAID_WARNING")
     elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-      CommDKP:SendChat(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.cost:GetText()..perc..")", "RAID_WARNING")
+      Opening(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.cost:GetText()..perc..")")
       CommDKP:SendChat(L["TOBIDUSE"].." "..channelText.." "..L["TOSEND"].." !bid. "..L["OR"].." !bid cancel "..L["TOWITHDRAWBID"], "RAID_WARNING")
     end
   end
@@ -1554,6 +1587,7 @@ function CommDKP:ClearBidWindow()
   core.AuctionPlus1 = nil                      -- AD-84 §8.1
   lastTie = nil
   slotSeed = nil                               -- AD-95
+  if CommDKP.MultiDrop then CommDKP.MultiDrop.End() end   -- AD-98 §2: no item, no session
   if core.DB.modes.BroadcastBids then
     ShareBids(true)
   end
@@ -1607,6 +1641,9 @@ end
 
 function CommDKP:BroadcastBidTimer(seconds, title, itemIcon)       -- broadcasts timer and starts it natively
   local title = title;
+  -- AD-98 §3.1: prefixed here, never by a caller (the anti-snipe body is pinned). A council timer is not this auction.
+  local copies = Copies()
+  if copies > 1 and not (CommDKP.LootCouncil and CommDKP.LootCouncil.session) then title = ("x%d "):format(copies)..title end
   CommDKP.Sync:SendData("CommDKPCommand", "StartBidTimer#"..seconds.."#"..title.."#"..itemIcon)
   CommDKP:StartBidTimer(seconds, title, itemIcon)
 

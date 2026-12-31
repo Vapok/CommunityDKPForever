@@ -672,7 +672,8 @@ local function Announce(batch, plan)
 	local winners = {}
 	for _, it in ipairs(items) do
 		local e = it.entry
-		if not CommDKP:IsSelf(e.player) then
+		-- a `Bank` or `DE` copy goes to a recipient, not a winner: no "You won" whisper for it
+		if e.lcr ~= "Bank" and e.lcr ~= "DE" and not CommDKP:IsSelf(e.player) then
 			local w
 			for _, x in ipairs(winners) do
 				if CommDKP:SamePlayer(x.player, e.player) then w = x break end

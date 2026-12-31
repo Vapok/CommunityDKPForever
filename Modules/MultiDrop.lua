@@ -16,7 +16,7 @@ MD.LIMIT = 10
 MD.LINE_MAX = 255
 -- LM only, session only; nil when no item is in the Bidding window.
 -- { gen, n, found, started, ctx, slots = { [k] = { player, spec, price, counted } | false }, tie, edited, stale,
---   anyway, ranked, opts, sig }
+--   anyway, ranked, opts, sig, held, seen, changed }
 MD.state = nil
 local gen = 0
 
@@ -315,12 +315,33 @@ function MD.Update(entries, o)
 	if not s then return end
 	s.ranked, s.opts = MD.Rank(entries), o
 	local sig = signature(s.ranked)
-	if not s.edited then
+	if s.held and sig ~= s.seen then s.changed = true end
+	if s.edited then
+		if sig ~= s.sig then s.stale = true end
+	elseif not s.held then
 		s.sig = sig
 		propose(s)
-	elseif sig ~= s.sig then
-		s.stale = true
 	end
+end
+
+-- The Confirm window freezes winners and prices while it is open; `changed` records that the bids moved since.
+function MD.Hold()
+	local s = MD.state
+	if not s then return end
+	s.held, s.changed, s.seen = true, false, signature(s.ranked)
+end
+
+-- Returns true when the bids moved while held. An untouched proposal then follows them again.
+function MD.Release()
+	local s = MD.state
+	if not (s and s.held) then return false end
+	local changed = s.changed
+	s.held, s.changed, s.seen = false, false, nil
+	if changed and not s.edited then
+		s.sig = signature(s.ranked)
+		propose(s)
+	end
+	return changed and true or false
 end
 
 function MD.Reset()

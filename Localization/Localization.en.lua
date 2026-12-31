@@ -2151,6 +2151,7 @@ core.L = {
   MULTI_TOTAL_NODKP = "%d of %d copies - no DKP",
   MULTI_ZEROSUM_NOTE = "Each price is banked once per copy.",
   MULTI_STALE = "New bids since your edit. Reset to include them.",
+  MULTI_CONFIRM_STALE = "Bids changed. Cancel to refresh.",
   MULTI_WARN_TIE = "Tie for copy %d. Nobody is preselected.",
   MULTI_WARN_EMPTY_1 = "%d copy has no winner and stays unawarded.",
   MULTI_WARN_EMPTY_N = "%d copies have no winner and stay unawarded.",

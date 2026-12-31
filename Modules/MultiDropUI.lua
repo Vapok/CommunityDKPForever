@@ -730,6 +730,9 @@ local function PaintConfirm(f, typing)
 	end
 	for i = #dups + 1, #f.DupChecks do f.DupChecks[i]:Hide() end
 
+	f.StaleNote:SetShown(s.changed and true or false)
+	if s.changed then place(f.StaleNote, 18) end
+
 	local cardH = 3 + W.CARD_HDR + y + 4 + 3
 	f.AwardCard:SetHeight(cardH)
 
@@ -825,7 +828,9 @@ local function CreateConfirm()
 		{ style = "plaque" })
 	f:SetPoint("TOP", UIParent, "TOP", 0, -200)
 	f:HookScript("OnHide", function(self)                     -- AD-40 §9A C15
-		if not self:IsShown() then CommDKP:CancelGate(self) end
+		if self:IsShown() then return end
+		CommDKP:CancelGate(self)
+		if MD().Release() then UI.Refresh() end
 	end)
 	if f.CloseButton then f.CloseButton:HookScript("OnClick", function() PlaySound(851) end) end
 
@@ -859,6 +864,7 @@ local function CreateConfirm()
 	f.rows, f.DupChecks = {}, {}
 	f.ShortNote = W.CreateText(a, "caption", nil, "LEFT", "textMuted")
 	f.DupNote = W.CreateText(a, "caption", L["MULTI_DUP_OFF_NOTE"], "LEFT", "warning")
+	f.StaleNote = W.CreateText(a, "caption", L["MULTI_CONFIRM_STALE"], "LEFT", "warning")
 
 	local function selector(key, name, i)
 		local x = W.PAD + (i - 1) * (CF.COL_W + 8)
@@ -983,6 +989,8 @@ function UI.OpenConfirm(loot, boss, zone)
 	FillDetails(f)
 
 	PlaySound(850)
+	MD().Release()                                                -- re-filling an open window takes a new snapshot
+	MD().Hold()
 	f.cdkpCtx = CommDKP.PRM:GetActiveContext()
 	f:Show()
 	W.RepaintWindowTeam(f)

@@ -1708,6 +1708,19 @@ function CommDKP:ResetBidToggle()
   if btn then btn:SetText(L["STARTBIDDING"]) end
 end
 
+-- AD-98 §9: an xN auction that ends with no bids at all says so instead of the closing line.
+local function AnnounceClosed()
+  local MD = CommDKP.MultiDrop
+  local n = MD and MD:N() or 1
+  if n < 2 or #Bids_Submitted > 0 then
+    CommDKP:SendChat(L["BIDDINGCLOSED"], "RAID_WARNING")
+    return
+  end
+  local head = { L["MULTI_CHAT_NOWINNER"]:format(n, CurrItemForBid),
+    L["MULTI_CHAT_NOWINNER"]:format(n, (CommDKP:ParseItemLink(CurrItemForBid)) or CurrItemForBid) }
+  for _, line in ipairs(MD.Lines(head)) do CommDKP:SendChat(line, "RAID_WARNING") end
+end
+
 local function ToggleTimerBtn(self)
   ApplyBidControls(core.BiddingWindow)             -- AD-45 §9.3.2 case 3 (D-39.1): validate against the live mode's controls
   mode = core.DB.modes.mode;
@@ -1737,7 +1750,7 @@ local function ToggleTimerBtn(self)
     core.BidInProgress = false;
     core.BidAuctioneer = false;
     self:SetText(L["STARTBIDDING"])
-    CommDKP:SendChat(L["BIDDINGCLOSED"], "RAID_WARNING")
+    AnnounceClosed()
     events:UnregisterEvent("CHAT_MSG_SYSTEM")
     CommDKP:BroadcastStopBidTimer()
   end
@@ -1942,7 +1955,7 @@ function CommDKP:StartBidTimer(seconds, title, itemIcon)
       -- AD-86: a Loot Council session holds BidInProgress; its Release ends the context later
       if not (CommDKP.LootCouncil and CommDKP.LootCouncil.session) then
         if CurrItemForBid and core.BidInProgress then
-          CommDKP:SendChat(L["BIDDINGCLOSED"], "RAID_WARNING")
+          AnnounceClosed()
           events:UnregisterEvent("CHAT_MSG_SYSTEM")
         end
         core.BidInProgress = false;

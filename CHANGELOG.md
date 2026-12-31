@@ -3,9 +3,9 @@
 All notable changes to CommunityDKP Forever are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.2.0] - 2026-12-31
+## [2.1.1] - 2026-12-31
 
-> **Multiple copies of one item, clearer bid feedback and reliable `!dkp` replies.** Multiple-copy auctions work best when everyone runs v2.2.0. Older versions can still bid in them.
+> **Multiple copies of one item, clearer bid feedback and reliable `!dkp` replies.** Multiple-copy auctions work best when everyone runs v2.1.1. Older versions can still bid in them.
 > Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
 
 ### Added

@@ -862,7 +862,7 @@ core.L = {
   MIGRATIONCANCELED     = "Migration canceled.|n|nPlease disable MonolithDKP and /reload the UI if you want to continue with CommunityDKP without using your current tables and settings.",
   MIGRATIONCOMPLETED    = "Migration complete.|n|nPlease disable MonolithDKP and /reload the UI.",
 
-  CHANGELOG1 = "CommunityDKP Forever v2.2.0 - Multiple Copies (xN), Bid Feedback and Reliable !dkp Replies for World of Warcraft: Forever 1.60.1 (Interface 16001)",
+  CHANGELOG1 = "CommunityDKP Forever v2.1.1 - Multiple Copies (xN), Bid Feedback and Reliable !dkp Replies for World of Warcraft: Forever 1.60.1 (Interface 16001)",
   CHANGELOG2 = "- Added: multiple copies (xN). When a boss drops two or more of the same item, one auction covers every copy. Bidders see the copy count, and the Loot Master picks each winner and price before anything is awarded.",
   CHANGELOG3 = "- Added: Multiple Copies (xN) settings under Modes. Choose the winner price, whether MS and OS get their own prices, and whether one player can win more than one copy. Officers set them once for the whole guild or team.",
   CHANGELOG4 = "- Changed: bid feedback. Submit Bid and Loot Drops show when a bid is being sent, accepted, refused with the reason, not sent during an encounter, or not confirmed.",

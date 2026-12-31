@@ -5,7 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [2.2.0] - 2026-12-31
 
-> **All-in ties under Decline Low Bids, and fixes for multiple copies and anti-snipe.** Thanks to \<Cult of the Boar\> (RP Alliance) for testing v2.1.1 and sending the feedback behind these changes.
+> **All-in ties under Decline Low Bids, and fixes for multiple copies and anti-snipe.** Thanks to \<Cult of the Boar\> (RP Alliance) for all of their testing and feedback on CommunityDKP Forever.
 > Officers who run loot should update to v2.2.0. Please report any issues on [GitHub Issues](https://github.com/Vapok/CommunityDKPForever/issues).
 
 ### Added

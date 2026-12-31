@@ -115,6 +115,9 @@ local function OwnAck(name)
   return nil, nil
 end
 
+-- AD-97: the ack value of name's standing entry (nil = none), for BidAck.lua.
+function CommDKP:OwnBidAck(name) return (OwnAck(name)) end
+
 -- AD-73 §3.1: the display tag for an announcement while the auction is MS/OS (G1-Q2): " (MS)" / " (OS)", else "".
 local function SpecTag(spec)
   if not (core.AuctionMsOs and spec) then return "" end
@@ -308,6 +311,8 @@ function CommDKP:ClassifyAndRefuse(name, text)
   end
   name = BidderName(name)
   if Host:Classify(name) ~= "ended" then return false end
+  local BA = CommDKP.BidAck
+  if BA and BA.ask then BA:NoteRefused(name) end          -- AD-97: answered even when only NAC is sent
   -- NotifyRefused (91-27b) returns true when it sent NAC; otherwise the shipped whisper
   if not (Host.NotifyRefused and Host:NotifyRefused(name, "ended")) then
     CommDKP:SendChat(L["INVALIDPLAYER"], "WHISPER", nil, name)
@@ -392,6 +397,17 @@ local function Roll_OnEvent(self, event, arg1, ...)
       end
       CommDKP:BidScrollFrame_Request()                 -- AD-63 §3.4.4
     end
+  end
+end
+
+-- AD-97 §3.2: every roll is answered, also one that changes nothing. A line that is not a roll sends no whisper.
+do
+  local inner = Roll_OnEvent
+  Roll_OnEvent = function(self, event, arg1, ...)
+    local BA = CommDKP.BidAck
+    if event ~= "CHAT_MSG_SYSTEM" or not core.BidInProgress or not (BA and BA.Answering)
+        or (issecretvalue and issecretvalue(arg1)) then return inner(self, event, arg1, ...) end
+    return BA:Answering("roll", nil, nil, function() inner(self, event, arg1) end)
   end
 end
 

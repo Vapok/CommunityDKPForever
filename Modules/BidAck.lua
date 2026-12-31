@@ -594,12 +594,10 @@ function BA:Sync(name, before, after)
 	self:Send(name, after)
 end
 
-function BA:Send(name, val)
-	local own = self.own
-	if not own or type(name) ~= "string" or name == "" then return false end
-	local x = BA.Encode(val, own.cid, own.itemKey)
-	local key = name:lower()
-	if val == nil then own.outstanding[key] = nil else own.outstanding[key] = name end
+-- The one transport for a reply. Marks the request being handled as answered when it belongs to that player.
+local function Deliver(self, name, x)
+	local own, ask = self.own, self.ask
+	if ask and (ask.name == nil or CommDKP:SamePlayer(ask.name, name)) then ask.name, ask.sent = name, true end
 	local via
 	if CommDKP:IsSelf(name) then
 		via = "local"
@@ -616,6 +614,15 @@ function BA:Send(name, val)
 		if p and p.routing and p.RunGM then p:RunGM(go) else go() end
 	end
 	Trace("SEND BIDACK to=%s k=%s via=%s", name, x.k, via)
+end
+
+function BA:Send(name, val)
+	local own = self.own
+	if not own or type(name) ~= "string" or name == "" then return false end
+	local x = BA.Encode(val, own.cid, own.itemKey)
+	local key = name:lower()
+	if val == nil then own.outstanding[key] = nil else own.outstanding[key] = name end
+	Deliver(self, name, x)
 	return true
 end
 
@@ -631,6 +638,73 @@ function BA:OnOwnEnd(why)
 	local cid = self.own.cid
 	self.own = nil
 	self:EndAuctionFrom(cid, CommDKP:GetPlayerName(), why)
+end
+
+------------------------------------------------------------------ one request being handled (AD-97 §3.1)
+
+local function WithStack(e) return (debugstack and (tostring(e) .. "\n" .. debugstack(2))) or e end
+
+-- Runs fn (the handler of one addon bid or one roll) and answers the player when fn changed nothing for them.
+-- kind: "bid" (name known) or "roll" (name = nil until NoteWhisper / NoteRefused / Deliver learns it).
+function BA:Answering(kind, name, data, fn)
+	if not self:IsOpen() then return fn() end
+	local prev, ask = self.ask, { kind = kind, name = name, data = data }
+	self.ask = ask
+	local ok, err = xpcall(fn, WithStack)
+	self.ask = prev
+	if not ok then error(err, 0) end                        -- same failure behaviour as without the wrapper
+	if self:IsOpen() and ask.name and not ask.sent then self:AnswerUnchanged(ask) end
+end
+
+-- The request being handled, when it is name's (learns the name if still unknown).
+local function AskFor(self, name)
+	local ask = self.ask
+	if not (ask and IsText(name)) then return nil end
+	if ask.name == nil then ask.name = name elseif not CommDKP:SamePlayer(ask.name, name) then return nil end
+	return ask
+end
+
+-- CommDKP:SendChat, for every whisper while a request is being handled: the last one wins.
+function BA:NoteWhisper(text, target)
+	local ask = AskFor(self, target)
+	if ask and IsText(text) then ask.text = text end
+end
+
+-- CommDKP:ClassifyAndRefuse (ended Guest Pass): refused, with or without a whisper.
+function BA:NoteRefused(name)
+	local ask = AskFor(self, name)
+	if ask then ask.refused = true end
+end
+
+local function Matches(after, pb)
+	if not (after and after.kind == "dkp") then return false end
+	local RR = CommDKP.RollRules
+	if not (RR and RR.BidStyle(core.DB.modes) == "static") and after.amount ~= pb.amount then return false end
+	local spec
+	if core.AuctionMsOs then spec = pb.spec or "MS" end
+	return after.spec == spec
+end
+
+-- The handler sent no reply: say what stands (AD-97 §3.1 table, in order).
+function BA:AnswerUnchanged(ask)
+	local name = ask.name
+	local after = CommDKP:OwnBidAck(name)
+	local code, num = BA.ReasonOf(ask.text)
+	local roll = ask.kind == "roll"
+	local pb = not roll and CommDKP.SpecTier.ParseBid(ask.data) or nil
+	local cancel = pb ~= nil and pb.kind == "cancel"
+	if cancel and after == nil then
+		self:Send(name, nil)
+	elseif pb and not ask.refused and code == "other" and Matches(after, pb) then
+		self:Send(name, after)
+	elseif roll and not ask.refused and after and ask.text ~= nil and ask.text == L["ONLYONEROLLWARN"] then
+		self:Send(name, after)
+	elseif roll and not (CommDKP:IsSelf(name) or CommDKP.PlusOne.InGroup(name)) then
+		return                                              -- a stranger rolling nearby
+	else
+		local own = self.own
+		Deliver(self, name, BA.EncodeRefusal(own.cid, own.itemKey, code, num, ask.text, cancel, after))
+	end
 end
 
 ------------------------------------------------------------------ roster lifecycle

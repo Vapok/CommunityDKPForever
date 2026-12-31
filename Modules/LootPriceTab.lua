@@ -139,6 +139,39 @@ function CommDKP:RefreshPriceTable(resetScroll)
 	if CommDKP.PriceTab_UpdateNote then CommDKP:PriceTab_UpdateNote() end
 end
 
+-- AD-98 §6.4: `DE` while N > 1 takes one unawarded copy off the auction; bids stay and bidding goes on.
+local function DisenchantCopy(loot, itemName, itemLink)
+	local MD = CommDKP.MultiDrop
+	local s = MD.state
+	local n = s.n
+	if s.edited then
+		local filled = 0
+		for k = 1, n do
+			if s.slots[k] then filled = filled + 1 end
+		end
+		if filled >= n then
+			CommDKP:Print(L["MULTI_ALL_FILLED"]:format(n))
+			return
+		end
+	end
+	if not CommDKP:CountDisenchant(loot) then return end
+	MD.SetN(n - 1)
+
+	local item = core.BiddingWindow.item:GetText()
+	if s.started then                              -- AD-98 §3.1: bidders learn the lower count
+		local function send()
+			CommDKP.Sync:SendData("CommDKPCommand", "BidQty#"..item.."#"..(n - 1))
+			if CommDKP.BidQty_Set then CommDKP:BidQty_Set(item, n - 1, CommDKP:GetPlayerName()) end   -- my own Submit Bid
+		end
+		local PRM = CommDKP.PRM
+		if PRM and s.ctx and PRM:IsPRMContext(s.ctx) then PRM:WithContext(s.ctx, send) else send() end
+	end
+	local head = { L["MULTI_CHAT_DISENCHANT_ONE"]:format(n, itemLink, n - 1),
+		L["MULTI_CHAT_DISENCHANT_ONE"]:format(n, itemName, n - 1) }
+	for _, line in ipairs(MD.Lines(head)) do CommDKP:SendChat(line, "RAID_WARNING") end
+	CommDKP:BidScrollFrame_Update()                -- re-proposes and repaints every surface
+end
+
 function CommDKP:ProcessDisenchant(loot)
 	-- AD-23.2.1: lockdown guard first; a refused call changes nothing and leaves the window open (matches Award).
 	if CommDKP.IsMessagingRestricted and CommDKP:IsMessagingRestricted() then
@@ -154,6 +187,9 @@ function CommDKP:ProcessDisenchant(loot)
 
 	-- AD-23.2.3: can only process through the bidding process
 	if not (core.BiddingWindow and core.BiddingWindow:IsShown()) then return end
+	if CommDKP.MultiDrop and CommDKP.MultiDrop:N() > 1 then
+		return DisenchantCopy(loot, itemName, itemLink)
+	end
 	local mode = core.DB.modes.mode
 	local staticStyle = mode == "Static Item Values" or mode == "Roll Based Bidding"
 		or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static")

@@ -81,6 +81,55 @@ function UI.CreateChip(parent)
 end
 
 ------------------------------------------------
+-- 098.2 / 098.12 `Copies - [n] +` (Bidding window; Loot Council reuses it)
+------------------------------------------------
+-- onPick(n) asks for a count; the owner clamps it and calls :SetValue(n, enabled, found) with the result.
+function UI.CreateStepper(parent, onPick)
+	local f = CreateFrame("Frame", nil, parent)
+	f:SetSize(122, W.H)
+	f.value, f.found, f.on = 1, 1, false
+	local function tooltip(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(L["MULTI_COPIES"], 0.25, 0.75, 0.90, 1, true)
+		GameTooltip:AddLine(L["MULTI_COPIES_TT"]:format(f.found), 1.0, 1.0, 1.0, true)
+		GameTooltip:Show()
+	end
+	local function hide() GameTooltip:Hide() end
+
+	f.Plus = W.CreateButton(f, "+", function() onPick(f.value + 1) end, { width = 20 })
+	f.Plus:SetPoint("RIGHT", f, "RIGHT", 0, 0)
+	f.Box = CreateFrame("EditBox", nil, f, "BackdropTemplate")
+	f.Box:SetSize(30, W.H)
+	f.Box:SetPoint("RIGHT", f.Plus, "LEFT", -2, 0)
+	f.Box:SetAutoFocus(false)
+	f.Box:SetMaxLetters(2)
+	f.Box:SetScript("OnEscapePressed", function(self) self:SetText(tostring(f.value)); self:ClearFocus() end)
+	f.Box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+	f.Box:SetScript("OnEditFocusLost", function(self)
+		local v = tonumber(self:GetText())
+		if f.on and v and v ~= f.value then onPick(v) else self:SetText(tostring(f.value)) end
+	end)
+	W.StyleEditBox(f.Box, { numeric = true })
+	f.Minus = W.CreateButton(f, "-", function() onPick(f.value - 1) end, { width = 20 })
+	f.Minus:SetPoint("RIGHT", f.Box, "LEFT", -2, 0)
+	f.Label = W.CreateText(f, "label", L["MULTI_COPIES"], "RIGHT")
+	f.Label:SetPoint("RIGHT", f.Minus, "LEFT", -4, 0)
+	for _, b in ipairs({ f.Plus, f.Minus, f.Box }) do
+		b:HookScript("OnEnter", tooltip)
+		b:HookScript("OnLeave", hide)
+	end
+
+	function f:SetValue(n, enabled, found)
+		self.value, self.found, self.on = n, found or n, enabled and true or false
+		self.Box:SetText(tostring(n))
+		self.Box:SetEnabled(self.on)
+		self.Minus:SetEnabled(self.on and n > 1)
+		self.Plus:SetEnabled(self.on and n < MD().LIMIT)
+	end
+	return f
+end
+
+------------------------------------------------
 -- Inputs shared with the Bidding window and the Confirm window
 ------------------------------------------------
 local function DKPRow(name)
@@ -940,7 +989,7 @@ local function SyncConfirm(typing)
 	local f = UI.confirm
 	if not (f and f:IsShown()) then return end
 	local s = MD() and MD().state
-	if not s or s.gen ~= f.cdkpGen then
+	if not s or s.gen ~= f.cdkpGen or s.n < 2 then
 		f:Hide()
 		return
 	end
@@ -951,6 +1000,7 @@ end
 -- call at any time. `typing` is the price box that caused the call.
 function UI.Refresh(typing)
 	SyncConfirm(typing)
+	if CommDKP.PaintMultiBidding then CommDKP:PaintMultiBidding() end   -- list marks and footer (Bidding.lua)
 	local bw, md = core.BiddingWindow, MD()
 	local s = md and md.state
 	if not (bw and s and s.n > 1) then

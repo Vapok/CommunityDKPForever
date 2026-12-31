@@ -1071,10 +1071,170 @@ local function ApplyBidHeaders(f)
   end
 end
 
+-- AD-98 §6.4: the xN Bidding window. Everything is painted from MultiDrop.state; x1 shows only the Copies stepper.
+local ApplyBidControls, PaintMultiFooter
+
+-- Feeds the current bids into the proposal (once per bid paint), then repaints panel, Confirm and this window.
+local function SyncMulti()
+  local MD, UI, bw = CommDKP.MultiDrop, CommDKP.MultiDropUI, core.BiddingWindow
+  if not (MD and UI and bw and bw.minBid) then return end
+  if MD:N() > 1 then
+    MD.Update(Bids_Submitted, UI.Options(bw.minBid:GetNumber(), bw.maxBid:GetNumber(), bw.cost:GetNumber()))
+  end
+  UI.Refresh()                                   -- calls CommDKP:PaintMultiBidding()
+end
+
+local function SetCopies(n)
+  local MD = CommDKP.MultiDrop
+  local s = MD and MD.state
+  if s and not s.started and not core.BidInProgress then MD.SetN(n) end
+  CommDKP:BidScrollFrame_Update()
+end
+
+local function PaintMultiHead(bw, n)
+  local s = CommDKP.MultiDrop.state
+  if bw.Copies then
+    bw.Copies:SetValue(s and s.n or 1, s ~= nil and not s.started and not core.BidInProgress, s and s.found or 1)
+  end
+  if n > 1 then
+    if not bw.CopyChip then
+      bw.CopyChip = CommDKP.MultiDropUI.CreateChip(bw.item:GetParent())
+      bw.CopyChip:SetPoint("LEFT", bw.itemIcon, "RIGHT", 8, 0)
+    end
+    bw.CopyChip:SetCount(n)
+    bw.item:ClearAllPoints()
+    bw.item:SetPoint("LEFT", bw.CopyChip, "RIGHT", 6, 0)
+    bw.item:SetSize(268, 28)
+    bw.StartBidding:SetText(L["MULTI_AWARD_BTN"]:format(n))
+    bw.cdkpMultiHead = true
+  elseif bw.cdkpMultiHead then
+    bw.cdkpMultiHead = nil
+    bw.CopyChip:Hide()
+    bw.item:ClearAllPoints()
+    bw.item:SetPoint("LEFT", bw.itemIcon, "RIGHT", 8, 0)
+    bw.item:SetSize(300, 28)
+    bw.StartBidding:SetText(L["AWARDITEM"])
+  end
+end
+
+local function MultiTotalText(s)
+  local filled, total = 0, 0
+  for k = 1, s.n do
+    local slot = s.slots[k]
+    if slot then filled, total = filled + 1, total + (tonumber(slot.price) or 0) end
+  end
+  if filled == 0 and #Bids_Submitted == 0 then return L["MULTI_FOOT_NOBIDS"] end
+  local key = filled < s.n and "MULTI_FOOT_SHORT" or "MULTI_FOOT_WINNERS"
+  if s.opts.dkp == false then
+    key = key.."_NODKP"
+    if filled < s.n then return L[key]:format(filled, s.n) end
+    return L[key]:format(filled)
+  end
+  local sum = tostring(total)
+  if s.opts.style ~= "min" and core.DB.modes.costvalue == "Percent" then sum = sum.."%" end
+  if filled < s.n then return L[key]:format(filled, s.n, sum) end
+  return L[key]:format(filled, sum)
+end
+
+-- D-98.7: from Start on the winners total takes the Item Cost box's place (before Start the box is the price).
+PaintMultiFooter = function(f)
+  local MD = CommDKP.MultiDrop
+  local s = MD and MD:N() > 1 and MD.state
+  if s and s.started then
+    if not f.MultiTotal then
+      f.MultiTotal = W.CreateText(f.cdkpFt, "body", nil, "LEFT")
+      f.MultiTotal:SetPoint("LEFT", f.cdkpFt, "LEFT", W.PAD, 0)
+    end
+    if f.CustomMinBid:GetParent() == f.cdkpFt and f.CustomMinBid:IsShown() then
+      f.cdkpHidCustom = true
+      f.CustomMinBid:Hide()
+    end
+    f.cost:Hide(); f.costHeader:Hide(); f.cost.perc:Hide()
+    f.MultiTotal:SetText(MultiTotalText(s))
+    f.MultiTotal:Show()
+    f.cdkpMultiFoot = true
+  elseif f.cdkpMultiFoot then
+    f.cdkpMultiFoot = nil
+    f.MultiTotal:Hide()
+    if f.cdkpHidCustom and MD.state then f.CustomMinBid:Show() end   -- not after Clear Window
+    f.cdkpHidCustom = nil
+    ApplyBidControls(f)
+  end
+end
+
+local TIE_AMBER = { 0.941, 0.635, 0.231 }        -- #f0a23b
+
+local function RowMark(row)
+  if row.Multi then return row.Multi end
+  local m = {}
+  m.Wash = row:CreateTexture(nil, "BACKGROUND", nil, 3)
+  m.Wash:SetAllPoints(row)
+  m.Rail = row:CreateTexture(nil, "OVERLAY")
+  m.Rail:SetWidth(3)
+  m.Rail:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+  m.Rail:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+  m.Chip = CommDKP.MultiDropUI.CreateChip(row)
+  m.Chip:SetPoint("RIGHT", row, "RIGHT", -3, 0)
+  row.Multi = m
+  return m
+end
+
+-- Proposed winners: gold wash, rail and `#k`. A tie for the last place: amber wash and `TIE`, none preselected.
+local function PaintMultiRows(bw, n)
+  local s = n > 1 and CommDKP.MultiDrop.state or nil
+  local rows = bw.bidTable and bw.bidTable.Rows
+  if not rows then return end
+  if s and SelectedBidder.player then              -- AD-98 §6.4: no single selection while N > 1
+    SelectedBidder = {}
+    for i = 1, numrows do W.SetRowSelected(rows[i], false) end
+  end
+  local openTie = false
+  if s and s.tie then
+    for k = s.tie.from, s.tie.to do
+      if s.slots[k] == false then openTie = true end
+    end
+  end
+  for i = 1, numrows do
+    local row, rank, tied = rows[i], nil, false
+    if s and row.player then
+      for k = 1, s.n do
+        if s.slots[k] and CommDKP:SamePlayer(s.slots[k].player, row.player) then rank = k; break end
+      end
+      if not rank and openTie then
+        for _, name in ipairs(s.tie.names) do
+          if CommDKP:SamePlayer(name, row.player) then tied = true; break end
+        end
+      end
+    end
+    if s then row.TieWash:Hide(); row.TieTag:Hide() end   -- the single-copy roll tie marks do not apply
+    if rank or tied then
+      local m = RowMark(row)
+      local c = tied and TIE_AMBER or (core.Palette and core.Palette.gold) or { 1, 0.82, 0 }
+      m.Wash:SetColorTexture(c[1], c[2], c[3], 0.17)
+      m.Rail:SetColorTexture(c[1], c[2], c[3], 1)
+      m.Chip:SetCount(n)                           -- paints and shows the chip; the text is this row's rank
+      m.Chip.Text:SetText(tied and L["MULTI_TIE_CHIP"] or L["MULTI_RANK"]:format(rank))
+      m.Wash:Show(); m.Rail:Show()
+    elseif row.Multi then
+      row.Multi.Wash:Hide(); row.Multi.Rail:Hide(); row.Multi.Chip:Hide()
+    end
+  end
+end
+
+-- Called by MultiDropUI.Refresh, so a panel or Confirm edit repaints the list and footer too.
+function CommDKP:PaintMultiBidding()
+  local bw = core.BiddingWindow
+  if not (bw and bw.minBid and CommDKP.MultiDrop) then return end   -- officer-built frames only
+  local n = CommDKP.MultiDrop:N()
+  PaintMultiHead(bw, n)
+  PaintMultiFooter(bw)
+  PaintMultiRows(bw, n)
+end
+
 -- AD-45 §9.3.3 (D-39.1): idempotent show/hide/re-anchor of the mode-only controls. The widgets are always created
 -- (CreateBidWindow); the live mode decides which are shown. Never touches OnClick, CustomMinBid's checked state, or
 -- the text of minBid / maxBid / cost.
-local function ApplyBidControls(f)
+ApplyBidControls = function(f)
   if not (f and f.minBid and f.minBidHeader) then return end   -- non-officers get a bare frame (widgets are built under core.IsOfficer)
   mode = core.DB.modes.mode                                   -- refresh the module upvalue
   local isMin = CommDKP.RollRules.BidStyle(core.DB.modes) == "min"
@@ -1098,6 +1258,7 @@ local function ApplyBidControls(f)
   else
     f.cost:Show(); f.costHeader:Show()
   end
+  PaintMultiFooter(f)                                          -- AD-98 §6.4: xN hides the cost row again
 end
 
 -- AD-85 §3: lazy registry (this file loads before CommunityDKP.lua, which defines the same table/method identically)
@@ -1157,8 +1318,11 @@ function CommDKP:ToggleBidWindow(loot, lootIcon, itemName)
       CurrItemForBid = loot;
       CurrItemIcon = lootIcon
       CurZone = GetRealZoneText()
-      local MD = CommDKP.MultiDrop                 -- AD-98 §2.1: new item, new session; n stays 1 until the stepper
-      if MD then MD.Begin(1, MD.Detect(loot)) end
+      local MD = CommDKP.MultiDrop                 -- AD-98 §2.1: new item, new session, prefilled from the loot
+      if MD then
+        local found = MD.Detect(loot)
+        MD.Begin(found, found)
+      end
 
       
       if mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
@@ -1461,14 +1625,16 @@ local function StartBidding()
     if teamAuction and channelText == "" then channelText = L["BIDCHANNEL_ADDON"] or "the CommunityDKP bid window" end
 
     -- AD-98 §9: with 2+ copies the first line names the count instead of the price; the how-to-bid lines stay.
-    local function Opening(shipped)
+    -- D-98.11: the xN line keeps the x1 line's parenthetical (`price`)
+    local function Opening(shipped, price)
+      price = price or ""
       if copies <= 1 then
-        CommDKP:SendChat(shipped, "RAID_WARNING")
+        CommDKP:SendChat(shipped..price, "RAID_WARNING")
         return
       end
       local item = core.BiddingWindow.item:GetText()
-      local head = { L["MULTI_CHAT_OPEN"]:format(copies, item, copies),
-        L["MULTI_CHAT_OPEN"]:format(copies, (CommDKP:ParseItemLink(item)) or item, copies) }
+      local head = { L["MULTI_CHAT_OPEN"]:format(copies, item, copies)..price,
+        L["MULTI_CHAT_OPEN"]:format(copies, (CommDKP:ParseItemLink(item)) or item, copies)..price }
       for _, line in ipairs(CommDKP.MultiDrop.Lines(head)) do CommDKP:SendChat(line, "RAID_WARNING") end
     end
 
@@ -1480,20 +1646,21 @@ local function StartBidding()
       Opening(head)
       CommDKP:SendChat(CommDKP.PlusOne.Chat(L["PLUS1_RULELINE"]), "RAID_WARNING")
     elseif CommDKP.RollRules.IsRollCapture(core.DB.modes) then
-      Opening(L["ROLLFOR"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.cost:GetText()..perc..")")
+      Opening(L["ROLLFOR"].." "..core.BiddingWindow.item:GetText(), " ("..core.BiddingWindow.cost:GetText()..perc..")")
       CommDKP:SendChat(L["TOBIDROLLRANGE"].." "..channelText.." "..L["WITH"].." !dkp", "RAID_WARNING")
     elseif mode == "Minimum Bid Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Minimum Bid") then
       if core.BiddingWindow.maxBid:GetNumber() ~= 0 then
-        Opening(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.minBid:GetText().." "..L["DKPMINBID"].." "..core.BiddingWindow.maxBid:GetText().." "..L["DKPMAXBID"]..")")
+        Opening(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText(), " ("..core.BiddingWindow.minBid:GetText().." "..L["DKPMINBID"].." "..core.BiddingWindow.maxBid:GetText().." "..L["DKPMAXBID"]..")")
       else
-        Opening(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.minBid:GetText().." "..L["DKPMINBID"]..")")
+        Opening(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText(), " ("..core.BiddingWindow.minBid:GetText().." "..L["DKPMINBID"]..")")
       end
       CommDKP:SendChat(L["TOBIDUSE"].." "..channelText.." "..L["TOSEND"].." !bid <"..L["VALUE"].."> (ex: !bid "..core.BiddingWindow.minBid:GetText().."). "..L["OR"].." !bid cancel "..L["TOWITHDRAWBID"], "RAID_WARNING")
     elseif mode == "Static Item Values" or (mode == "Zero Sum" and core.DB.modes.ZeroSumBidType == "Static") then
-      Opening(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText().." ("..core.BiddingWindow.cost:GetText()..perc..")")
+      Opening(L["TAKINGBIDSON"].." "..core.BiddingWindow.item:GetText(), " ("..core.BiddingWindow.cost:GetText()..perc..")")
       CommDKP:SendChat(L["TOBIDUSE"].." "..channelText.." "..L["TOSEND"].." !bid. "..L["OR"].." !bid cancel "..L["TOWITHDRAWBID"], "RAID_WARNING")
     end
   end
+  SyncMulti()                                  -- AD-98: lock the stepper, show the footer total
 end
 
 -- CDKP-034 (AD-40 §7.3): may an auction start? A Guild auction needs a guild. A Community Team is refused when the
@@ -1896,6 +2063,12 @@ local function BidRow_OnClick(self)
   -- AD-13.3: never split the row label on " " (multi-word Forever names such as "Bank Robbers").
   local player = self.player or (Bids_Submitted[self.index] and Bids_Submitted[self.index].player)
   if not player then return end
+  if Copies() > 1 then                             -- AD-98 §6.4: a click fills or empties a winner slot
+    local MD = CommDKP.MultiDrop
+    if MD:Toggle(player) == "full" then CommDKP:Print(L["MULTI_ALL_FILLED"]:format(MD:N())) end
+    CommDKP.MultiDropUI.Refresh()
+    return
+  end
   if SelectedBidder.player == player then
     for i=1, numrows do
       W.SetRowSelected(core.BiddingWindow.bidTable.Rows[i], false)
@@ -2297,6 +2470,7 @@ function CommDKP:BidScrollFrame_Update()
       local copy = {}; for i = 1, #Bids_Submitted do copy[i] = Bids_Submitted[i] end
       CommDKP:Bids_Set(copy)
     end
+    SyncMulti()                                   -- AD-98 §6.3: the proposal follows each bid paint
     --FauxScrollFrame_Update(core.BiddingWindow.bidTable, numOptions, numrows, height, nil, nil, nil, nil, nil, nil, true) -- alwaysShowScrollBar= true to stop frame from hiding
 end
 
@@ -2499,7 +2673,7 @@ function CommDKP:CreateBidWindow()
 
     f.boss = DD:Create_UIDropDownMenu("CommDKPBiddingBossDropDown", ib)      -- kit Forever dropdown (has :SetText/:GetText)
     f.boss:SetPoint("TOPLEFT", ib, "TOPLEFT", 52, -48)                       -- same footprint as the EditBox (UX §13.6.2)
-    DD:UIDropDownMenu_SetWidth(f.boss, 200)
+    DD:UIDropDownMenu_SetWidth(f.boss, 176)
     f.bossDropDown = f.boss                                                   -- UX §13.6.2 name alias
     do  -- AD-19 compat shim: plain SetText(v) keeps the checked mark in sync; the zone is left as is.
       local rawSetText = f.boss.SetText
@@ -2512,6 +2686,13 @@ function CommDKP:CreateBidWindow()
     DD:UIDropDownMenu_Initialize(f.boss, function(self, level, menuList)
       CommDKP:PopulateBossDropdown(self, level, menuList, f.boss.cdkpBoss, f.boss.cdkpZone)
     end)
+
+    -- AD-98 §6.4: Copies stepper on the Boss row, shown at x1 too (the only way to raise the count)
+    if CommDKP.MultiDropUI then
+      f.Copies = CommDKP.MultiDropUI.CreateStepper(ib, SetCopies)
+      f.Copies:SetPoint("RIGHT", ib, "TOPRIGHT", -W.PAD, -59)
+      f.Copies:SetValue(1, false, 1)
+    end
 
     -- Auction card, row 1: Minimum Bid (60, right) + Custom · at x 180: Maximum Bid (60) + Custom (labels above)
     f.minBidHeader = W.CreateText(ab, "label", nil, "LEFT")
@@ -2824,7 +3005,8 @@ function CommDKP:CreateBidWindow()
         return
       end
       CommDKP:BidScrollFrame_Flush()                   -- AD-63 §3.4.5 (I-63.5): cost / row order current before they are read
-      if SelectedBidder["player"] then
+      local multi = Copies() > 1                       -- AD-98 §6.4: winners come from the proposal, not a selection
+      if multi or SelectedBidder["player"] then
         if strlen(strtrim(core.BiddingWindow.boss:GetText(), " ")) < 1 then       -- verifies there is a boss name
           StaticPopupDialogs["VALIDATE_BOSS"] = {
             text = L["INVALIDBOSSNAME"],
@@ -2836,6 +3018,12 @@ function CommDKP:CreateBidWindow()
           }
           CommDKP:ShowPopupOverFloaters("VALIDATE_BOSS", core.BiddingWindow)
           return;
+        end
+
+        if multi then
+          SyncMulti()                                  -- min / max boxes may have changed since the last paint
+          CommDKP.MultiDropUI.OpenConfirm(CurrItemForBid, f.boss:GetText(), f.boss.cdkpZone or core.DB.bossargs.CurrentRaidZone)
+          return
         end
 
         CommDKP:AwardConfirm(SelectedBidder["player"], core.AuctionPlus1 and 0 or tonumber(f.cost:GetText()), f.boss:GetText(), f.boss.cdkpZone or core.DB.bossargs.CurrentRaidZone, CurrItemForBid)   -- BR-12.10.3

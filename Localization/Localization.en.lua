@@ -827,6 +827,7 @@ core.L = {
   VALIDATIONCOMPLETE1 = "Validation Completed. All profiles are accurate!",
   VALIDATIONCOMPLETE2 = "Validation Completed. %s profiles were rebuilt!",
   BIDEQUALORLESS = "You already have a bid that is equal to or less than that bid.",
+  BIDDECLINED_COPIES = "Bid Declined! With %d copies, you must bid more than %s to win one.",
   OPENAUCWINHELP = "Opens Auction Window with linked item (Officers Only)",
   RECOMMENDRELOAD = "DKP Settings have been changed. It is recommended you reload your interface to ensure no errors occur.",
   SYNCCOMPLETE2 = "Sync Complete. All players are up to date.",

@@ -140,6 +140,25 @@ end
 local function InnerBid(a, b) return (tonumber(a.bid) or 0) > (tonumber(b.bid) or 0) end
 local function InnerDkp(a, b) return (tonumber(a.dkp) or 0) > (tonumber(b.dkp) or 0) end
 
+-- AD-101: other players' bids in the same tier decide. Returns nil when `bid` can still win a copy, else the amount to
+-- beat (the N-th best of them) and N.
+local function LowBidFloor(rank, name, bid)
+  local S, n = CommDKP.SpecTier, Copies()
+  local above, tied, values = 0, {}, {}
+  for i = 1, #Bids_Submitted do
+    local e = Bids_Submitted[i]
+    if e and S.Rank(e) == rank and not CommDKP:SamePlayer(e.player, name) then
+      local v = tonumber(e.bid) or 0
+      values[#values + 1] = v
+      if v > bid then above = above + 1 elseif v == bid then tied[#tied + 1] = e end
+    end
+  end
+  if above + #tied < n then return nil end
+  -- AD-102 inserts its test here (chunk 102A)
+  table.sort(values, function(a, b) return a > b end)
+  return values[n], n
+end
+
 -- AD-84 §7.2: p1 snapshot on an entry of a `#P` auction (the latched team). OS with Track OFF: 0 + p1x (en dash).
 local function StampP1(e)
   local a = core.AuctionPlus1
@@ -596,11 +615,11 @@ function CommDKP_CHAT_MSG_WHISPER(text, ...)
                   return
                 end
                 local declined
-                if core.DB.modes.DeclineLowerBids then       -- declines bids not above the best bid of the same tier (R-73-3: scan, not [1])
-                  local top = S.BestInTier(Bids_Submitted, InnerBid, newRank, name)
-                  if top and cmd <= (tonumber(top.bid) or 0) then
+                if core.DB.modes.DeclineLowerBids then       -- AD-101: declines a bid that cannot win a copy in its tier
+                  local beat, copies = LowBidFloor(newRank, name, cmd)
+                  if beat then
                     declined = true
-                    response = "Bid Declined! Current highest bid is "..top.bid;
+                    response = copies > 1 and L["BIDDECLINED_COPIES"]:format(copies, tostring(beat)) or "Bid Declined! Current highest bid is "..beat;
                   end
                 end
                 if not declined then

@@ -39,6 +39,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Officers answer `!dkp` whichever Community Team view is open. When an officer is viewing a team they only play in as a member, the reply comes from guild data.
   - A reply blocked by an encounter is sent once the encounter ends.
   - Turning the whisper channel back on takes effect straight away, without a `/reload`.
+- **Manual Adjustment hints match the window.** The help text now points to right-click **Select All** and the Filters tab's **In Party/Raid** option, which are the controls you actually use.
 
 ### Upgrade Notes
 

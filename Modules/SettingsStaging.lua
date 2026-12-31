@@ -118,6 +118,7 @@ local ORDER_LIST = {
 	"modes.AnnounceLoot", "modes.AnnounceQuality",   -- CDKP-044 (AD-48 §6.2): after SameZoneOnly, T42 order unchanged
 	"modes.Plus1TrackOS",                            -- CDKP-081 (AD-84 §2.1): appended, existing order unchanged
 	"modes.LCTiebreak", "modes.LCTiebreakMethod",    -- CDKP-084 (AD-86 §2.4)
+	"modes.MultiPrice", "modes.MultiTier", "modes.MultiDup",   -- CDKP-098 (AD-98 §4.2)
 }
 for _, k in ipairs(S.DKP_BONUS) do ORDER_LIST[#ORDER_LIST + 1] = "DKPBonus." .. k end
 for _, s in ipairs(S.SLOTS) do ORDER_LIST[#ORDER_LIST + 1] = "MinBidBySlot." .. s end
@@ -152,6 +153,8 @@ local LABEL_KEY = {
 	["modes.AnnounceLoot"] = "MODES_ANNOUNCE_CHECK", ["modes.AnnounceQuality"] = "MODES_QUALITY_LABEL",
 	["modes.Plus1TrackOS"] = "MODES_PLUS1_TRACK",
 	["modes.LCTiebreak"] = "LC_TIEBREAK", ["modes.LCTiebreakMethod"] = "LC_TB_METHOD",
+	["modes.MultiPrice"] = "MULTI_SET_PRICE", ["modes.MultiTier"] = "MULTI_SET_TIER",
+	["modes.MultiDup"] = "MULTI_SET_DUP",
 	["DKPBonus.OnTimeBonus"] = "ONTIMEBONUS", ["DKPBonus.BossKillBonus"] = "BOSSKILLBONUS",
 	["DKPBonus.CompletionBonus"] = "RAIDCOMPLETIONBONUS", ["DKPBonus.NewBossKillBonus"] = "NEWBOSSKILLBONUS",
 	["DKPBonus.UnexcusedAbsence"] = "UNEXCUSEDABSENCE", ["DKPBonus.DecayPercentage"] = "DECAYPERCENTAGE",
@@ -207,6 +210,10 @@ function P.Format(path, v)
 		key = "MODES_QUALITY_" .. tostring(v)
 	elseif path == "modes.LCTiebreakMethod" then
 		key = (v == "player") and "LC_TB_PLAYER" or "LC_TB_AUTO"
+	elseif path == "modes.MultiPrice" then
+		key = "MULTI_PRICE_" .. string.upper(tostring(v))
+	elseif path == "modes.MultiTier" then
+		key = "MULTI_TIER_" .. string.upper(tostring(v))
 	end
 	if key and L[key] then return tostring(L[key]) end
 	return tostring(v)

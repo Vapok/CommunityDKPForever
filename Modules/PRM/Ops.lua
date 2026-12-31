@@ -384,8 +384,8 @@ local PAYLOAD = {
 
 -- Standalone size of an op, measured the same way on every client: canonical bytes, compressed, print-safe
 -- (the larger of the two codecs), so an accepted op always fits a page whichever codec a sender uses.
-local function FitsWire(op)
-	local max = PRM.Wire.MAX_OP
+local function FitsWire(op, spare)
+	local max = PRM.Wire.MAX_OP - (spare or 0)
 	local raw = PRM.Hash.CanonicalEncode(Ops.CoreOf(op))
 	if ceil(#raw * 4 / 3) + 16 <= max then return true end
 	return #LibDeflate:EncodeForPrint(LibDeflate:CompressDeflate(raw, { level = 9 })) <= max
@@ -2652,6 +2652,35 @@ local function Record(teamId, m, data)
 	end
 end
 
+-- AD-98 §5.3: bytes a dry run keeps free. The compressed size moves with s, L and the previous hash, which differ for
+-- every copy of a batch, so a row that only just fits now could be refused when it is appended.
+local DRY_SPARE = 64
+
+-- AD-98 §5.3: read-only. Can the op that Record would author from this row be built? Nothing is stored, sent or
+-- printed. Returns true, or false, why ("op_too_large" when only its size refuses it). Kinds that Append may split
+-- into several ops are not modelled ("kind").
+function Ops:DryRun(teamId, ok, data)
+	local team, whyTeam = WritableTeam(teamId)
+	if not team then return false, whyTeam end
+	if not PRM.Store:GetMyCharKey() then return false, "not_ready" end
+	local a = PRM.Store.CanonicalName(CommDKP:GetPlayerName())
+	if not a or not PRM.Store.IsFullName(a) then return false, "not_ready" end
+	local from = not PLANS[ok] and PAYLOAD_FROM[ok]
+	if not from then return false, "kind" end
+	if type(data) ~= "table" then return false, "payload" end
+	local ran, x, why = pcall(from, data, { op = ok }, team)
+	if not (ran and x) then return false, ran and why or "payload" end
+	local copied, own = pcall(PRM.Wire.StripLocal, x)
+	if not copied then return false, "x" end
+
+	local L = math.min(math.max(team.lamport or 0, TopL(team, a)) + 1, MAX_INT)
+	local s = math.max(NewestSeq(team.log[a]), BaseSeq(team, a).s) + 1
+	local op, whyBuild = Build(teamId, a, s, PRM.Hash.ZERO, L, GetServerTime(), team.roles.rv, ok, own)
+	if not op then return false, TooLarge(whyBuild) and "op_too_large" or whyBuild end
+	if not FitsWire(op, DRY_SPARE) then return false, "op_too_large" end
+	return true
+end
+
 ------------------------------------------------
 -- CDKP-038 D-38.7 (AD-44 §5): team rule edits made in place (DKP Modes, Options) are recorded as SETTINGS ops.
 ------------------------------------------------
@@ -2708,7 +2737,7 @@ end
 -- What DKP Modes fills in for a key a new team does not have (AD-44 §6.2): only comparisons see these.
 local MODE_DEFAULTS = { CostSelection = "Second Bidder", Inflation = 0, OnlineOnly = false, RollMode = "Default",
 	SameZoneOnly = false, AnnounceLoot = false, AnnounceQuality = "EPIC", EnableMsOs = true, Plus1TrackOS = false,
-	LCTiebreak = false, LCTiebreakMethod = "auto" }
+	LCTiebreak = false, LCTiebreakMethod = "auto", MultiTier = "tier", MultiDup = false }
 
 local function Comparable(t, isModes)
 	local out = Recordable(t, isModes)
@@ -2716,6 +2745,9 @@ local function Comparable(t, isModes)
 		for k, v in pairs(MODE_DEFAULTS) do
 			if out[k] == nil then out[k] = v end
 		end
+		-- AD-98 §4.2: the unset winner price follows CostSelection, so it is filled after the defaults above
+		local RR = CommDKP.RollRules
+		if out.MultiPrice == nil and RR and RR.MultiPrice then out.MultiPrice = RR.MultiPrice(out) end
 	end
 	return out
 end
